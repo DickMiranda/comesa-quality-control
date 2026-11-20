@@ -98,30 +98,51 @@ Use la cuenta **dickmiranda17@gmail.com**, que tiene edición sobre el Excel.
 ## 3. Generar el APK (GitHub Actions), unos 10 minutos
 
 1. Cree un repositorio **privado** en GitHub y suba todo el contenido de esta carpeta. El archivo `.github/workflows/build-apk.yml` debe quedar en esa ruta exacta. Si el navegador omite la carpeta oculta `.github`, créela con *Add file → Create new file* y pegue el contenido.
-2. Vaya a **Settings → Secrets and variables → Actions → New repository secret** y cree:
+2. **Cree el keystore de producción, una sola vez.** Es la «firma» permanente de la app: todas las versiones futuras deben firmarse con él para que los celulares acepten la actualización. Se necesita Java; `keytool` viene incluido con Java o con Android Studio.
+
+   En **Windows (PowerShell)**:
+   ```powershell
+   keytool -genkeypair -v -keystore comesa-release.jks -storetype PKCS12 -alias comesa `
+     -keyalg RSA -keysize 2048 -validity 10000 `
+     -dname "CN=COMESA Quality Control, O=CONSORCIO METALURGICO S.A., L=Lima, C=PE"
+   # Pedirá una contraseña: anótela (será KEYSTORE_PASSWORD).
+   [Convert]::ToBase64String([IO.File]::ReadAllBytes("$PWD\comesa-release.jks")) | Set-Clipboard
+   # El Base64 queda copiado: péguelo en el secreto KEYSTORE_BASE64.
+   ```
+   En **Linux/macOS**: el mismo `keytool …`, luego `base64 -w0 comesa-release.jks` (en macOS: `base64 -i comesa-release.jks`).
+
+   > ⚠ **Guarde `comesa-release.jks` y su contraseña en dos lugares seguros** (por ejemplo, una USB y un Drive personal privado). **Nunca** lo suba al repositorio (`.gitignore` ya bloquea `*.jks`). Si se pierde, ninguna versión nueva podrá instalarse como actualización: habría que desinstalar la app en los cinco celulares.
+
+3. Vaya a **Settings → Secrets and variables → Actions → Secrets → New repository secret** y cree:
 
    | Secreto | Valor |
    |---|---|
    | `BACKEND_URL` | URL `/exec` del paso 1.5 |
    | `APP_KEY` | APP_KEY del paso 1.4 |
-   | `GOOGLE_SERVICES_JSON` **(obligatorio)** | contenido completo de `google-services.json` (abrirlo con el Bloc de notas y copiar todo) |
-   | `KEYSTORE_BASE64` *(recomendado)* | firma fija para poder **actualizar** la app sin desinstalar (ver abajo) |
-   | `KEYSTORE_PASSWORD` *(recomendado)* | contraseña de ese keystore |
+   | `GOOGLE_SERVICES_JSON` | contenido completo de `google-services.json` (abrirlo con el Bloc de notas y copiar todo) |
+   | `KEYSTORE_BASE64` | Base64 del keystore (paso 2) |
+   | `KEYSTORE_PASSWORD` | contraseña del keystore |
+   | `KEY_ALIAS` | `comesa` |
+   | `KEY_PASSWORD` *(opcional)* | solo si la clave tiene una contraseña distinta a la del keystore. Con `-storetype PKCS12` son la misma: no lo cree |
 
-   Para crear el keystore una sola vez (requiere Java):
-   ```bash
-   keytool -genkey -v -keystore comesa-release.jks -alias comesa -keyalg RSA -keysize 2048 -validity 10000
-   base64 -w0 comesa-release.jks     # copie el resultado en KEYSTORE_BASE64
-   ```
-3. En **Actions → Compilar APK → Run workflow**, espere unos 8 minutos. Al terminar, abra la ejecución y descargue **Artifacts → COMESA-QC-apk** (un zip que contiene `COMESA-QC.apk`).
+   Si falta alguno, el primer paso del workflow, **«Validar secretos y keystore de producción»**, se detiene y lista **exactamente** cuáles faltan. También avisa si la contraseña o el alias son incorrectos, o si el keystore es de depuración.
+
+4. **Ejecute el workflow:** *Actions → Compilar APK → Run workflow → Run workflow*. También se ejecuta solo con cada `push` a `main`. Tarda unos 8–10 minutos.
+
+5. **Fije la huella de la firma (recomendado, una vez):** en la primera ejecución correcta, el paso «Validar secretos…» muestra un aviso `CERT_SHA256 = …`. Créela en *Settings → Secrets and variables → Actions → **Variables** → New repository variable* con nombre `CERT_SHA256` y ese valor. Desde entonces, si alguien cambia el keystore por error, el workflow se detiene en lugar de producir un APK que no actualiza.
+
+6. **Descargue el APK:** abra la ejecución (✔ verde) → sección **Artifacts** → **COMESA-QC-apk**. Es un zip con `COMESA-QC-v1.0.0-buildN.apk` y su `.sha256`. El resumen de la ejecución muestra el certificado y la huella SHA-256 de la firma.
+
+> **Si ya instaló un APK anterior firmado con la clave de depuración:** desinstálelo **una sola vez** antes de instalar el primero firmado con la clave de producción, porque Android no permite cambiar de firma. Desde entonces, cada nueva versión se instala encima conservando los ajustes. El `versionCode` es el número de ejecución y siempre crece.
 
 El workflow se detiene con la causa exacta si falla cualquiera de estos pasos:
-1. `google-services.json` corresponde a `pe.comesa.comesa_qc`.
-2. Prueba de `patch_android.py` con todas las combinaciones de permisos (`tool/test_patch_android.py`).
-3. `flutter analyze` y `flutter test`.
-4. Compilación del **APK release**.
-5. **Verificación del APK compilado** (`tool/verify_apk.py`): permisos INTERNET y POST_NOTIFICATIONS, servicio FCM, canal `nuevas_solicitudes`, ícono `ic_stat_comesa` presente en el release, APK no depurable y **ninguna clave privada ni cuenta de servicio dentro del APK**.
-6. Certificado de firma.
+1. Secretos completos y keystore de producción válido (`tool/prepare_keystore.py`).
+2. `google-services.json` corresponde a `pe.comesa.comesa_qc`.
+3. Prueba de `patch_android.py` con todas las combinaciones de permisos y la firma de producción (`tool/test_patch_android.py`).
+4. `flutter analyze` y `flutter test`.
+5. Compilación del **APK release**.
+6. **Verificación del APK compilado** (`tool/verify_apk.py`): applicationId `pe.comesa.comesa_qc`, permisos INTERNET y POST_NOTIFICATIONS, servicio FCM, canal `nuevas_solicitudes`, ícono `ic_stat_comesa` presente en el release, APK no depurable y **ninguna clave privada ni cuenta de servicio dentro del APK**.
+7. **Firma de producción** con apksigner (`tool/verify_signing.py`): firma válida con esquema v2 o superior, **sin clave de depuración** y certificado idéntico al keystore de GitHub Secrets.
 
 Solo si todo pasa se publica el artifact `COMESA-QC-apk`.
 
