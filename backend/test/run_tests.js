@@ -59,6 +59,7 @@ class MockRange {
     }
     return null;
   }
+  canEdit() { return !(this.sh.protegidas || []).some(c => c >= this.c && c < this.c + this.nc); }
   clear() { throw new Error('PROHIBIDO: clear()'); }
   clearContent() { throw new Error('PROHIBIDO: clearContent()'); }
   deleteCells() { throw new Error('PROHIBIDO: deleteCells()'); }
@@ -66,6 +67,7 @@ class MockRange {
 class MockSS {
   constructor(id, name, sheets) { this.id = id; this.name = name; this.sheets = sheets; }
   getId() { return this.id; }
+  getName() { return this.name; }
   getUrl() { return 'https://docs.google.com/spreadsheets/d/' + this.id; }
   getSheets() { return this.sheets; }
   getSheetByName(n) { return this.sheets.find(s => s.getName() === n) || null; }
@@ -80,12 +82,13 @@ function buildOriginal() {
 
 /* ---------------- Contexto Apps Script ---------------- */
 const TEST_ID = '1k7WU2mX62Zs2OonfcZNHzhtA4T1DMMWqqCd7v0MRLoc';
+const ORIG_ID = '1vMPySaCKDNzZVLfpTunzAKmS3QiBFLE9EK0Ux7mWea0';
 let ORIG, FILES, PROPS, FCM_SENT, FCM_FAIL = 0;
 const { privateKey } = crypto.generateKeyPairSync('rsa', { modulusLength: 2048 });
 const PEM = privateKey.export({ type: 'pkcs8', format: 'pem' });
 
 function makeContext() {
-  WRITES.length = 0; ORIG = buildOriginal(); FILES = { [TEST_ID]: ORIG }; PROPS = {}; FCM_SENT = [];
+  WRITES.length = 0; ORIG = buildOriginal(); FILES = { [TEST_ID]: ORIG, [ORIG_ID]: ORIG }; PROPS = {}; FCM_SENT = [];
   const toBytes = b => Array.from(b).map(x => (x > 127 ? x - 256 : x));
   const fmt = (d, tz, f) => {
     const t = new Date(d.getTime() - 5 * 3600 * 1000); const p = n => String(n).padStart(2, '0');
@@ -123,6 +126,7 @@ function makeContext() {
         return { getResponseCode: () => 200, getContentText: () => '{"name":"projects/comesa-qc/messages/1"}' };
       }
     },
+    Session: { getEffectiveUser: () => ({ getEmail: () => 'dickmiranda17@gmail.com' }) },
     ContentService: { MimeType: { JSON: 'json' }, createTextOutput: s => ({ s, setMimeType() { return this; } }) },
     ScriptApp: { getProjectTriggers: () => [], deleteTrigger: () => {}, newTrigger: () => ({ timeBased: () => ({ everyMinutes: () => ({ create: () => {} }) }) }) }
   };
@@ -389,6 +393,23 @@ console.log('\n[9b] Migración de base auxiliar de la versión anterior');
   ok(rs.cell(1, 10).v === 'ENVIO_INICIO' && rs.cell(1, 11).v === 'ENVIO_PREVIO' && rs.getLastRow() === n0 && rs.cell(1, 1).v === 'ID',
     'Agrega ENVIO_INICIO y ENVIO_PREVIO sin tocar datos existentes');
   ok(origWrites().length === 0, 'Tras migrar, la detección sigue sin escribir en el Excel original');
+}
+
+console.log('\n[9c] verificarProduccion(): solo lectura');
+{
+  const V = makeContext(); V.instalar();
+  const before = snapshot(); const regAntes = JSON.stringify(FILES[PROPS.AUX_ID].getSheetByName('REGISTROS').g.map(r => r.map(x => x.v)));
+  const modoAntes = PROPS.MODO, regSheetAntes = PROPS.REG_SHEET;
+  let r = V.verificarProduccion();
+  ok(r.resultado === 'LISTO PARA PRODUCCION' && r.hoja === '2026' && r.filasConDatos > 2700 && r.columnasCalidadNoReconocidas.length === 0,
+    'Informa hoja 2026, ' + r.filasConDatos + ' filas, ' + r.pendientesPorLiberar + ' pendientes, columnas de Calidad reconocidas');
+  ok(Object.values(r.permisosEscritura).every(v => v === 'PUEDE EDITAR'), 'Permisos por columna: ' + JSON.stringify(r.permisosEscritura));
+  ok(PROPS.MODO === modoAntes && PROPS.REG_SHEET === regSheetAntes && modoAntes === 'PRUEBA', 'No cambia MODO ni REG_SHEET (sigue PRUEBA)');
+  ok(snapshot() === before && origWrites().length === 0, 'No escribe en el Excel');
+  ok(JSON.stringify(FILES[PROPS.AUX_ID].getSheetByName('REGISTROS').g.map(r => r.map(x => x.v))) === regAntes, 'No modifica la base auxiliar');
+  sheet2026().protegidas = [V.loadSource_().fields.LIB_POR + 1];
+  r = V.verificarProduccion();
+  ok(r.resultado === 'NO ACTIVAR PRODUCCION' && r.permisosEscritura.LIB_POR === 'SIN PERMISO', 'Columna protegida → "NO ACTIVAR PRODUCCION" (LIB_POR: SIN PERMISO)');
 }
 
 console.log('\n[10] Auditoría estática del código');

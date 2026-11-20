@@ -828,6 +828,47 @@ function instalar() {
   Logger.log('Advertencias: %s', JSON.stringify(d.advertencias));
 }
 
+/**
+ * Verificación PREVIA al paso a producción. SOLO LECTURA: no cambia MODO, no toca REGISTROS
+ * y no escribe en ningún Excel. Abre el ORIGINAL e informa:
+ *   hoja y encabezados detectados, columnas de Calidad reconocidas, total de filas, últimas
+ *   solicitudes, pendientes, y si la cuenta del backend PUEDE EDITAR (Range.canEdit) cada
+ *   columna autorizada de Calidad (incluye rangos protegidos).
+ */
+function verificarProduccion() {
+  var ss = SpreadsheetApp.openById(QC.SHEET_ID_ORIGINAL);
+  var found = findSheet_(ss);
+  var sh = found.sheet, hd = found.header;
+  var lastRow = sh.getLastRow();
+  var n = Math.max(0, lastRow - hd.row);
+  var F = hd.fields;
+  var faltan = QC_REQUIRED_FOR_WRITE.filter(function (f) { return F[f] == null; });
+  var permisos = {};
+  QC_WRITABLE.forEach(function (f) {
+    if (F[f] == null) { permisos[f] = 'COLUMNA NO RECONOCIDA'; return; }
+    permisos[f] = n > 0 && sh.getRange(hd.row + 1, F[f] + 1, n, 1).canEdit() ? 'PUEDE EDITAR' : 'SIN PERMISO';
+  });
+  var pend = 0, ultimas = [];
+  if (n > 0) {
+    var disp = sh.getRange(hd.row + 1, 1, n, sh.getLastColumn()).getDisplayValues();
+    var pendientes = splitList_(DEFAULT_CONFIG.ESTADOS_PENDIENTES).map(norm_).concat(['']);
+    disp.forEach(function (d) {
+      if (hasAll_(d, F, READY_FIELDS) && pendientes.indexOf(norm_(d[F.ESTADO])) >= 0) pend++;
+    });
+    ultimas = disp.slice(-5).map(function (d) { return d[F.FECHA] + ' | OT ' + d[F.OT] + ' | ' + d[F.CODIGO] + ' | ' + d[F.ESTADO]; });
+  }
+  var ok = faltan.length === 0 && Object.keys(permisos).every(function (k) { return permisos[k] === 'PUEDE EDITAR'; });
+  var r = {
+    resultado: ok ? 'LISTO PARA PRODUCCION' : 'NO ACTIVAR PRODUCCION',
+    modoActual: modo_(), cuentaBackend: Session.getEffectiveUser().getEmail() || '(propietario del proyecto Apps Script)',
+    archivo: ss.getName(), hoja: sh.getName(), filaEncabezado: hd.row, filasConDatos: n,
+    pendientesPorLiberar: pend, columnasCalidadNoReconocidas: faltan, permisosEscritura: permisos,
+    advertencias: hd.warnings, ultimasSolicitudes: ultimas
+  };
+  Logger.log(JSON.stringify(r, null, 2));
+  return r;
+}
+
 /** 2) Para pasar al Excel original cuando las pruebas estén conformes. */
 function activarProduccion() { setProp_('MODO', 'PRODUCCION'); Logger.log(JSON.stringify(apiDiagnostico_())); }
 function volverAPrueba() { setProp_('MODO', 'PRUEBA'); Logger.log(JSON.stringify(apiDiagnostico_())); }
