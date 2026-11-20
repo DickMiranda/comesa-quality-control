@@ -4,6 +4,7 @@ import '../main.dart';
 import '../models.dart';
 import '../state.dart';
 import '../theme.dart';
+import '../widgets/estado_sync.dart';
 import 'dashboard.dart';
 import 'detalle.dart';
 
@@ -54,15 +55,10 @@ class _SolicitudesScreenState extends State<SolicitudesScreen> {
                 ),
                 onPressed: d == null ? null : () => _filtros(context, d),
               ),
-              IconButton(
-                tooltip: 'Sincronizar',
-                icon: const Icon(Icons.sync),
-                onPressed: appState.loading ? null : () => appState.refresh(),
-              ),
+              const BotonSync(),
             ],
           ),
           body: Column(children: [
-            if (appState.loading) const LinearProgressIndicator(minHeight: 2),
             Padding(
               padding: const EdgeInsets.fromLTRB(12, 10, 12, 4),
               child: TextField(

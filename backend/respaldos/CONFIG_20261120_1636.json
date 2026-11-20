@@ -1,0 +1,60 @@
+{
+ "origen": "Base auxiliar 1gMYcyYakbKVeO1eqCeVb2pcjR2GdgdAAFx0dOsE2ECQ, hoja CONFIG",
+ "fecha_lima": "2026-11-20 16:36",
+ "nota": "Respaldo de configuración previo a v1.3.0. Las propiedades del script (MODO=PRODUCCION, APP_KEY, FCM, AUX_ID, REG_SHEET) no se leen ni se modifican: clasp no las toca.",
+ "backend_desplegado": "v1.2.2 (versión 6 del Web App)",
+ "config": [
+  [
+   "CLAVE",
+   "VALOR"
+  ],
+  [
+   "INSPECTORES",
+   "Jesús Ccala;Dick Miranda;Victor Terry;Levi Dominguez;Paul Perez"
+  ],
+  [
+   "ESTADO_LIBERADO",
+   "Liberado"
+  ],
+  [
+   "ESTADO_OBSERVADO",
+   "Observado"
+  ],
+  [
+   "ESTADO_PARCIAL",
+   "Liberado"
+  ],
+  [
+   "ESTADOS_PENDIENTES",
+   ";Por Liberar"
+  ],
+  [
+   "PALABRAS_FUNDICION",
+   "FUNDICION;MODELERIA;MOLDEO;COLADO"
+  ],
+  [
+   "PALABRAS_METALMECANICA",
+   "MONTAJE;MAESTRANZA;MESTRANZA;TORNERIA;MECANIZADO;SOLDADURA;CALDERERIA;MAQUINADO"
+  ],
+  [
+   "HORAS_NUEVA",
+   "24"
+  ],
+  [
+   "VERIFICAR_PRODUCCION",
+   "HECHO 2026-11-20T15:59:46 → LISTO PARA PRODUCCION"
+  ],
+  [
+   "RESPALDAR_AHORA",
+   "SI (respaldo previo a v1.3.0 solicitado 16:36)"
+  ],
+  [
+   "PREPARAR_PRODUCCION",
+   "HECHO 2026-11-20T15:55:26 → respaldo OK, verificación LISTO PARA PRODUCCION, MODO PRUEBA (sin cambios)"
+  ],
+  [
+   "ACTIVAR_PRODUCCION",
+   "HECHO 2026-11-20T16:10:40 → MODO PRODUCCION (respaldo 1cfyZ-wunzpNUIROtlcu2jdh9_Derwd0mBGsAhRUp82k)"
+  ]
+ ]
+}

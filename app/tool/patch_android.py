@@ -73,18 +73,47 @@ def p_manifest(s):
     return s
 
 
+QUERY_VIEW = ('    <!-- url_launcher (v1.3.0): permite abrir el Excel oficial de PCP en el navegador / Google Sheets -->\n'
+              '    <queries>\n'
+              '        <intent>\n'
+              '            <action android:name="android.intent.action.VIEW"/>\n'
+              '            <data android:scheme="https"/>\n'
+              '        </intent>\n'
+              '    </queries>\n')
+
+
+def tiene_query_view(s):
+    for q in re.findall(r'<queries>[\s\S]*?</queries>', s):
+        if 'android.intent.action.VIEW' in q and 'android:scheme="https"' in q:
+            return True
+    return False
+
+
+def p_queries(s):
+    if not tiene_query_view(s):
+        m = re.search(r'^</manifest>', s, re.M)
+        if not m:
+            sys.exit("AndroidManifest sin </manifest>")
+        s = s[:m.start()] + QUERY_VIEW + s[m.start():]
+        print("  + <queries> VIEW https (url_launcher)")
+    return s
+
+
 def verificar_manifest(s):
     faltan = [p for p in PERMISOS if not tiene_permiso(s, p)] + [n for n, _ in META_FCM if not tiene_meta(s, n)]
     for n, attr in META_FCM:
         bloque = re.search(r'<meta-data[^>]*android:name="%s"[^>]*>' % re.escape(n), s)
         if bloque and attr not in bloque.group(0):
             faltan.append(n + " (valor incorrecto)")
+    if not tiene_query_view(s):
+        faltan.append("<queries> VIEW https")
     if faltan:
         sys.exit("ERROR AndroidManifest incompleto: " + ", ".join(faltan))
-    print("  verificado: INTERNET, POST_NOTIFICATIONS, canal, ícono y color FCM")
+    print("  verificado: INTERNET, POST_NOTIFICATIONS, canal, ícono y color FCM, <queries> https")
 
 
 edit(man, p_manifest)
+edit(man, p_queries)
 verificar_manifest(open(man, encoding='utf-8').read())
 
 # 2) settings.gradle(.kts): plugin google-services + Kotlin 1.9.24

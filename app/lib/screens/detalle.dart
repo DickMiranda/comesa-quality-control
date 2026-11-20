@@ -65,6 +65,7 @@ class DetalleScreen extends StatelessWidget {
                 ]),
               ]),
             ),
+            _Tiempos(d: d, s: s),
             if (bloqueo != null)
               Container(
                 margin: const EdgeInsets.symmetric(horizontal: 12),
@@ -124,4 +125,56 @@ class DetalleScreen extends StatelessWidget {
           Text(v.isEmpty ? '0' : v, style: const TextStyle(color: Colors.white, fontSize: 22, fontWeight: FontWeight.w800)),
         ]),
       );
+}
+
+/// Trazabilidad para Control de Calidad: hora escrita por PCP en el Excel (columnas A y B)
+/// frente a la hora real en que el sistema detectó la solicitud.
+class _Tiempos extends StatelessWidget {
+  final SheetData d;
+  final Solicitud s;
+  const _Tiempos({required this.d, required this.s});
+
+  String _fmtDetectado(String iso) {
+    final m = RegExp(r'^(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2}):?(\d{2})?').firstMatch(iso);
+    if (m == null) return iso.isEmpty ? '—' : iso;
+    return '${m.group(3)}/${m.group(2)}/${m.group(1)} ${m.group(4)}:${m.group(5)}${m.group(6) != null ? ':${m.group(6)}' : ''}';
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final fecha = d.val(s, 'FECHA'), hora = d.val(s, 'HORA_SOL');
+    final excel = [fecha, hora].where((x) => x.isNotEmpty).join(' ');
+    final retraso = s.lineaBase ? null : retrasoDeteccion(fecha, hora, s.detectado);
+    final muted = Theme.of(context).textTheme.bodySmall;
+    Widget fila(IconData i, String t, String v, {Color? c, String? nota}) => Padding(
+          padding: const EdgeInsets.symmetric(vertical: 5),
+          child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Icon(i, size: 20, color: c ?? Theme.of(context).colorScheme.primary),
+            const SizedBox(width: 10),
+            Expanded(
+              child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                Text(t, style: muted),
+                Text(v, style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 15)),
+                if (nota != null) Text(nota, style: muted),
+              ]),
+            ),
+          ]),
+        );
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(14, 10, 14, 10),
+        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          Text('TRAZABILIDAD DE TIEMPOS',
+              style: TextStyle(fontWeight: FontWeight.w800, fontSize: 12, letterSpacing: 1, color: Theme.of(context).colorScheme.primary)),
+          fila(Icons.edit_calendar, 'Registrado en el Excel por PCP (columnas A y B)', excel.isEmpty ? 'Sin fecha/hora' : excel),
+          fila(Icons.radar, 'Detectado por el sistema (hora de Lima)', s.detectado.isEmpty ? '—' : _fmtDetectado(s.detectado),
+              c: verdeComesa,
+              nota: s.lineaBase ? 'Ya existía al iniciar producción (línea base): no es la hora de creación.' : null),
+          if (!s.lineaBase)
+            fila(Icons.timer_outlined, 'Diferencia entre ambas horas', textoRetraso(retraso),
+                c: (retraso ?? 0) > 30 ? ambar : verdeComesa),
+        ]),
+      ),
+    );
+  }
 }

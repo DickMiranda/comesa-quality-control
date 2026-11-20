@@ -28,12 +28,20 @@ for nombre, perms, meta, espera_ok in [
     r1 = subprocess.run([sys.executable, "tool/patch_android.py"], capture_output=True, text=True)
     r2 = subprocess.run([sys.executable, "tool/patch_android.py"], capture_output=True, text=True)
     s = open(M).read()
-    cuentas = [len(re.findall(x, s)) for x in ("permission.INTERNET", "POST_NOTIFICATIONS", "default_notification_channel_id", "default_notification_icon", "default_notification_color")]
-    exito = r1.returncode == 0 and r2.returncode == 0 and cuentas == [1]*5
+    cuentas = [len(re.findall(x, s)) for x in ("permission.INTERNET", "POST_NOTIFICATIONS", "default_notification_channel_id", "default_notification_icon", "default_notification_color", "android:scheme=\"https\"")]
+    exito = r1.returncode == 0 and r2.returncode == 0 and cuentas == [1]*6
     bien = exito == espera_ok
     ok &= bien
     print(("✔" if bien else "✘"), nombre, "| exit", r1.returncode, r2.returncode, "| conteos", cuentas,
           "" if r1.returncode == 0 else "| " + (r1.stderr or r1.stdout).strip().splitlines()[-1])
+# <queries> existente de Flutter (PROCESS_TEXT) no impide agregar VIEW https; no se duplica
+open(M, "w").write('<manifest xmlns:android="http://schemas.android.com/apk/res/android">\n    <application android:label="x">\n    </application>\n'
+  '    <queries>\n        <intent>\n            <action android:name="android.intent.action.PROCESS_TEXT"/>\n            <data android:mimeType="text/plain"/>\n        </intent>\n    </queries>\n</manifest>\n')
+r = [subprocess.run([sys.executable, "tool/patch_android.py"], capture_output=True, text=True).returncode for _ in range(2)]
+s = open(M).read()
+cond = r == [0, 0] and s.count('android:scheme="https"') == 1 and "PROCESS_TEXT" in s
+print(("✔" if cond else "✘"), "queries: VIEW https agregado una sola vez y se conserva PROCESS_TEXT")
+ok &= cond
 # Firma: release usa SOLO la configuración de producción y el keystore viene de KEYSTORE_PATH
 g = open("android/app/build.gradle").read()
 rel = re.search(r"buildTypes\s*\{[\s\S]*?release\s*\{([\s\S]*?)\}", g).group(1)

@@ -56,7 +56,22 @@ class _HistorialScreenState extends State<HistorialScreen> {
             onChanged: (t) => setState(() => _q = t),
           ),
         ),
-        if (_error != null) Padding(padding: const EdgeInsets.all(12), child: Text(_error!, style: const TextStyle(color: rojo))),
+        // v1.3.0: aviso discreto; la lista anterior se mantiene visible si la consulta falla.
+        if (_error != null)
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+            child: Row(children: [
+              const Icon(Icons.cloud_off, size: 16, color: ambar),
+              const SizedBox(width: 6),
+              Expanded(
+                child: Text(
+                    _items == null
+                        ? 'No se pudo cargar el historial. Deslice hacia abajo para reintentar.'
+                        : 'Sin conexión: se muestra el último historial cargado.',
+                    style: const TextStyle(fontSize: 12.5)),
+              ),
+            ]),
+          ),
         Expanded(
           child: RefreshIndicator(
             onRefresh: _cargar,

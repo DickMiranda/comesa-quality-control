@@ -15,7 +15,7 @@
  */
 
 var QC = {
-  VERSION: '1.2.2',
+  VERSION: '1.3.0',
   TZ: 'America/Lima',
   TOPIC: 'nuevas_solicitudes',
   CANAL_ANDROID: 'nuevas_solicitudes',
@@ -29,6 +29,11 @@ var QC = {
   // Un envío en curso nunca dura más que el límite de ejecución de Apps Script (6 min).
   // Pasado este plazo, un ENVIANDO es de una ejecución interrumpida y se recupera.
   ENVIO_TIMEOUT_MS: 10 * 60 * 1000,
+  // Escaneo cada 1 minuto con presupuesto diario (cuota gratuita de disparadores: 90 min/día).
+  ESCANEO_MINUTOS: 1,
+  PRESUPUESTO_MS_DIA: 70 * 60 * 1000,   // al superar 70 min/día se escanea cada 5 min hasta el día siguiente
+  CACHE_TTL_S: 6 * 3600,               // instantáneas para consultas incrementales (máximo de CacheService)
+  CACHE_TROZO: 90000,
   FORMULA_LOOKBACK: 300
 };
 
@@ -80,7 +85,9 @@ var DEFAULT_CONFIG = {
 
 // ENVIO_INICIO: fecha-hora (ms epoch) en que se marcó ENVIANDO; ENVIO_PREVIO: estado anterior al envío.
 var REG_COLS = ['ID', 'HUELLA', 'CLAVE', 'FILA', 'PRIMERA_VEZ', 'NOTIFICADO', 'ESTADO_REG', 'OT', 'CODIGO',
-  'ENVIO_INICIO', 'ENVIO_PREVIO'];
+  'ENVIO_INICIO', 'ENVIO_PREVIO', 'DETECTADO_LIMA'];
+// DETECTADO_LIMA: fecha-hora (America/Lima) en que el sistema vio la solicitud por PRIMERA vez. Se fija una
+// sola vez y nunca se sobrescribe (no depende de la fecha/hora que PCP escribe en las columnas A y B).
 var RESP_COLS = ['FECHA', 'MOTIVO', 'RESULTADO', 'ARCHIVO_ID', 'URL', 'HOJAS', 'FILAS', 'HUELLA_MD5',
   'LEGIBLE', 'RESTAURACION', 'SEGUNDOS', 'DETALLE'];
 var HIST_COLS = ['REGISTRADO_EN', 'ID', 'FILA', 'OT', 'CODIGO', 'DESCRIPCION', 'CANT_SOLICITADA',
@@ -98,6 +105,7 @@ function doGet(e) {
     switch (p.action || 'ping') {
       case 'ping': return { ok: true, version: QC.VERSION, modo: modo_(), serverTime: nowIso_() };
       case 'data': return apiData_();
+      case 'cambios': return apiCambios_(String(p.base || ''));
       case 'historial': return apiHistorial_(Number(p.limit) || 300);
       case 'diagnostico': return apiDiagnostico_();
       default: throw qcErr_('ACCION_DESCONOCIDA', 'Acción no soportada: ' + p.action);
@@ -135,38 +143,112 @@ function handle_(fn) {
 
 function apiData_() {
   return withLock_(function () {
-    var ctx = loadSource_();
-    var reg = syncRegistry_(ctx);
-    var cfg = getConfig_();
-    var horasNueva = Number(cfg.HORAS_NUEVA) || 24;
-    var limite = Date.now() - horasNueva * 3600 * 1000;
-    var rows = ctx.rows.map(function (r) {
-      var rec = reg.byFila[r.fila];
-      return {
-        id: rec ? rec.ID : null,
-        fila: r.fila,
-        huella: r.huella,
-        lista: r.ready,
-        nuevo: !!(rec && rec.NOTIFICADO !== 'BASE' && Number(rec.PRIMERA_VEZ) >= limite),
-        v: r.display
-      };
-    });
-    return {
-      ok: true,
-      version: QC.VERSION,
-      modo: modo_(),
-      serverTime: nowIso_(),
-      hoja: { nombre: ctx.sheetName, filaEncabezado: ctx.headerRow, ultimaFila: ctx.lastRow },
-      columnas: ctx.headers,
-      campos: ctx.fields,
-      advertencias: ctx.warnings,
-      escrituraHabilitada: ctx.missingForWrite.length === 0,
-      faltantesEscritura: ctx.missingForWrite,
-      config: publicConfig_(cfg),
-      resumen: { liberacionesHoy: countLiberacionesHoy_() },
-      filas: rows
-    };
+    var e = estadoActual_();
+    return respuestaCompleta_(e);
   });
+}
+
+/**
+ * Consulta INCREMENTAL para la app (v1.3.0+). La app envía la versión que ya tiene (base):
+ *  - si nada cambió → respuesta mínima {sinCambios:true}
+ *  - si cambiaron filas → solo esas filas (cambios) y las claves que ya no existen (eliminados)
+ *  - si cambió la estructura (encabezados, configuración) o la base no está en caché → respuesta completa.
+ * Siempre se lee el Excel en el momento: la exactitud no depende de la caché.
+ */
+function apiCambios_(base) {
+  return withLock_(function () {
+    var e = estadoActual_();
+    var resumen = resumenRapido_(e);
+    if (base && base === e.version) {
+      return { ok: true, version: QC.VERSION, datosVersion: e.version, sinCambios: true, modo: modo_(), serverTime: nowIso_(),
+        resumen: resumen, backend: QC.VERSION };
+    }
+    var prev = base && String(base).split('.')[0] === e.meta ? leerInstantanea_(base) : null;
+    if (!prev) { var full = respuestaCompleta_(e); full.completo = true; return full; }
+    var cambios = e.filas.filter(function (r) { return prev[r.k] !== e.hashes[r.k]; });
+    var eliminados = Object.keys(prev).filter(function (k) { return !(k in e.hashes); });
+    return { ok: true, version: QC.VERSION, datosVersion: e.version, base: base, completo: false, cambios: cambios, eliminados: eliminados,
+      modo: modo_(), serverTime: nowIso_(), resumen: resumen, backend: QC.VERSION,
+      hoja: { nombre: e.ctx.sheetName, filaEncabezado: e.ctx.headerRow, ultimaFila: e.ctx.lastRow } };
+  });
+}
+
+/** Lee el Excel, reconcilia IDs y arma las filas que ve la app, con su huella por fila y la versión global. */
+function estadoActual_() {
+  var ctx = loadSource_({ soloMostrados: true });
+  var reg = syncRegistry_(ctx);
+  var cfg = getConfig_();
+  var horasNueva = Number(cfg.HORAS_NUEVA) || 24;
+  var limite = Date.now() - horasNueva * 3600 * 1000;
+  var hashes = {};
+  var filas = ctx.rows.map(function (r) {
+    var rec = reg.byFila[r.fila];
+    var o = {
+      id: rec ? rec.ID : null,
+      fila: r.fila,
+      huella: r.huella,
+      lista: r.ready,
+      nuevo: !!(rec && rec.NOTIFICADO !== 'BASE' && Number(rec.PRIMERA_VEZ) >= limite),
+      d: rec ? (rec.DETECTADO_LIMA || fechaLima_(Number(rec.PRIMERA_VEZ))) : '',   // hora de detección del sistema
+      b: !!(rec && rec.NOTIFICADO === 'BASE'),                                     // existía en la línea base
+      v: r.display
+    };
+    o.k = o.id || ('f' + o.fila);
+    hashes[o.k] = md5_(JSON.stringify([o.fila, o.huella, o.lista, o.nuevo, o.d, o.b, o.v])).slice(0, 16);
+    return o;
+  });
+  var pc = publicConfig_(cfg);
+  var meta = md5_(JSON.stringify([QC.VERSION, modo_(), ctx.headers, ctx.fields, pc, ctx.missingForWrite, ctx.warnings, ctx.sheetName])).slice(0, 12);
+  var version = meta + '.' + md5_(filas.map(function (o) { return o.k + ':' + hashes[o.k]; }).join('|')).slice(0, 16);
+  guardarInstantanea_(version, hashes);
+  return { ctx: ctx, cfg: cfg, publicCfg: pc, filas: filas, hashes: hashes, meta: meta, version: version };
+}
+
+function resumenRapido_(e) { return { liberacionesHoy: countLiberacionesHoy_(), total: e.filas.length }; }
+
+function respuestaCompleta_(e) {
+  var ctx = e.ctx;
+  return {
+    ok: true,
+    version: QC.VERSION,
+    datosVersion: e.version,
+    backend: QC.VERSION,
+    modo: modo_(),
+    serverTime: nowIso_(),
+    hoja: { nombre: ctx.sheetName, filaEncabezado: ctx.headerRow, ultimaFila: ctx.lastRow },
+    columnas: ctx.headers,
+    campos: ctx.fields,
+    advertencias: ctx.warnings,
+    escrituraHabilitada: ctx.missingForWrite.length === 0,
+    faltantesEscritura: ctx.missingForWrite,
+    config: e.publicCfg,
+    resumen: resumenRapido_(e),
+    filas: e.filas
+  };
+}
+
+/** Instantánea {clave: huella} en CacheService (en trozos < 100 KB), compartida por todos los celulares. */
+function guardarInstantanea_(version, hashes) {
+  try {
+    var cache = CacheService.getScriptCache();
+    if (cache.get('snap_' + version)) return;
+    var txt = JSON.stringify(hashes), n = Math.ceil(txt.length / QC.CACHE_TROZO), obj = {};
+    for (var i = 0; i < n; i++) obj['snap_' + version + '_' + i] = txt.slice(i * QC.CACHE_TROZO, (i + 1) * QC.CACHE_TROZO);
+    obj['snap_' + version] = String(n);
+    cache.putAll(obj, QC.CACHE_TTL_S);
+  } catch (e) { /* sin caché: la próxima consulta será completa */ }
+}
+
+function leerInstantanea_(version) {
+  try {
+    var cache = CacheService.getScriptCache();
+    var n = Number(cache.get('snap_' + version) || 0);
+    if (!n) return null;
+    var keys = []; for (var i = 0; i < n; i++) keys.push('snap_' + version + '_' + i);
+    var got = cache.getAll(keys), txt = '';
+    for (var j = 0; j < n; j++) { if (got[keys[j]] == null) return null; txt += got[keys[j]]; }
+    return JSON.parse(txt);
+  } catch (e) { return null; }
 }
 
 function apiDiagnostico_() {
@@ -176,7 +258,10 @@ function apiDiagnostico_() {
     hoja: ctx.sheetName, filaEncabezado: ctx.headerRow,
     totalFilas: ctx.rows.length, campos: ctx.fields, advertencias: ctx.warnings,
     escrituraHabilitada: ctx.missingForWrite.length === 0, faltantesEscritura: ctx.missingForWrite,
-    columnas: ctx.headers
+    columnas: ctx.headers,
+    cuota: { usoHoyMs: Number(prop_('USO_MS_' + Utilities.formatDate(new Date(Date.now()), QC.TZ, 'yyyyMMdd')) || 0),
+      presupuestoMs: QC.PRESUPUESTO_MS_DIA, disparadorMinutos: prop_('DISPARADOR_MINUTOS') || '',
+      disparadores: ScriptApp.getProjectTriggers().filter(function (t) { return t.getHandlerFunction() === 'revisarNuevasSolicitudes'; }).length }
   };
 }
 
@@ -364,7 +449,8 @@ function snapshotRow_(sh, fila, lastCol) {
  * LECTURA DINÁMICA DEL EXCEL
  * ================================================================= */
 
-function loadSource_() {
+function loadSource_(opts) {
+  opts = opts || {};
   var id = modo_() === 'PRODUCCION' ? QC.SHEET_ID_ORIGINAL : QC.SHEET_ID_PRUEBA;
   id = prop_('SHEET_ID') || id;
   var ss = SpreadsheetApp.openById(id);
@@ -374,9 +460,10 @@ function loadSource_() {
   var rows = [];
   if (lastRow > hd.row) {
     var rg = sh.getRange(hd.row + 1, 1, lastRow - hd.row, lastCol);
-    var vals = rg.getValues(), disp = rg.getDisplayValues();
+    var disp = rg.getDisplayValues();
+    var vals = opts.soloMostrados ? disp : rg.getValues();   // las escrituras siempre leen getValues()
     var F = hd.fields;
-    for (var i = 0; i < vals.length; i++) {
+    for (var i = 0; i < disp.length; i++) {
       var d = disp[i];
       if (!hasAny_(d, F, ['OT', 'CODIGO', 'DESCRIPCION'])) continue;
       rows.push({
@@ -500,6 +587,8 @@ function loadRegistry_() {
     var o = {};
     REG_COLS.forEach(function (k, i) { o[k] = r[i]; });
     o.FILA = Number(o.FILA);
+    if (o.DETECTADO_LIMA instanceof Date) o.DETECTADO_LIMA = Utilities.formatDate(o.DETECTADO_LIMA, QC.TZ, 'yyyy-MM-dd HH:mm:ss');
+    o.DETECTADO_LIMA = String(o.DETECTADO_LIMA || '').replace(/^'/, '');
     return o;
   });
 }
@@ -507,6 +596,7 @@ function loadRegistry_() {
 function saveRegistry_(list) {
   if (!list.length) return;
   var sh = auxSheet_('REGISTROS'); // hoja auxiliar propia (no es el Excel de PCP)
+  sh.getRange(2, REG_COLS.indexOf('DETECTADO_LIMA') + 1, list.length, 1).setNumberFormat('@');
   sh.getRange(2, 1, list.length, REG_COLS.length).setValues(list.map(function (o) {
     return REG_COLS.map(function (k) { return o[k] == null ? '' : o[k]; });
   }));
@@ -553,12 +643,15 @@ function syncRegistry_(ctx) {
     var rec = {
       ID: Utilities.getUuid(), HUELLA: row.huella, CLAVE: row.clave, FILA: row.fila, PRIMERA_VEZ: now,
       NOTIFICADO: baseline ? 'BASE' : 'NO', ESTADO_REG: 'ACTIVO',
-      OT: row.display[F.OT], CODIGO: row.display[F.CODIGO]
+      OT: row.display[F.OT], CODIGO: row.display[F.CODIGO],
+      DETECTADO_LIMA: fechaLima_(now)
     };
+    if (!baseline) setProp_('PEND_NOTIF', '1'); // el escaneo rápido no debe saltarse esta solicitud
     reg.push(rec); used[rec.ID] = true; assigned[row.fila] = rec; rec._match = 'NUEVO'; changed = true;
   });
   reg.forEach(function (r) {
     if (!used[r.ID] && r.ESTADO_REG !== 'NO_ENCONTRADO') { r.ESTADO_REG = 'NO_ENCONTRADO'; changed = true; }
+    if (!r.DETECTADO_LIMA && Number(r.PRIMERA_VEZ)) { r.DETECTADO_LIMA = fechaLima_(Number(r.PRIMERA_VEZ)); changed = true; }
   });
   if (changed) saveRegistry_(reg);
   var byId = {}, byFila = {}, rowByFila = {};
@@ -669,10 +762,27 @@ function apiSetInspectores_(b) {
  * Solo LEE el Excel original: no escribe nada en él.
  */
 function revisarNuevasSolicitudes() {
-  try { tareasRemotas_(); } catch (e) { logAux_('TAREA_REMOTA_ERROR', String(e && e.stack || e)); }
-  try { respaldoDiarioSiCorresponde_(); } catch (e) { logAux_('RESPALDO_ERROR', String(e && e.stack || e)); }
+  var t0 = Date.now();
+  try { asegurarDisparador_(); } catch (e) { logAux_('DISPARADOR_ERROR', String(e && e.stack || e)); }
+  if (!presupuestoPermite_(t0)) return;          // cuota: pasa a cada 5 min si el día se acerca al límite
+  try {
+    try { tareasRemotas_(); } catch (e) { logAux_('TAREA_REMOTA_ERROR', String(e && e.stack || e)); }
+    try { respaldoDiarioSiCorresponde_(); } catch (e) { logAux_('RESPALDO_ERROR', String(e && e.stack || e)); }
+    escanearYNotificar_();
+  } finally {
+    sumarPresupuesto_(Date.now() - t0);
+  }
+}
+
+/**
+ * Escaneo: primero una lectura LIVIANA (solo columnas clave de PCP) que detecta si pudo haber
+ * solicitudes nuevas o cambios de identificación. Si nada cambió y no hay avisos pendientes, termina.
+ */
+function escanearYNotificar_() {
+  var firma = firmaClave_();
+  if (firma && firma === prop_('SCAN_FIRMA') && prop_('PEND_NOTIF') !== '1') return;
   withLock_(function () {
-    var ctx = loadSource_();
+    var ctx = loadSource_({ soloMostrados: true });
     var reg = syncRegistry_(ctx);
     var ahora = Date.now();
 
@@ -695,9 +805,15 @@ function revisarNuevasSolicitudes() {
     }
 
     var pend = reg.list.filter(function (r) { return r.ESTADO_REG === 'ACTIVO' && esPendienteNotif_(r.NOTIFICADO); });
-    if (!pend.length) return;
+    var quedan = function () {
+      var hay = reg.list.some(function (r) { return r.ESTADO_REG === 'ACTIVO' && (esPendienteNotif_(r.NOTIFICADO) || r.NOTIFICADO === 'ENVIANDO'); });
+      setProp_('PEND_NOTIF', hay ? '1' : '0');
+      if (firma) setProp_('SCAN_FIRMA', firma);
+    };
+    if (!pend.length) { quedan(); return; }
     if (!prop_('FCM_SERVICE_ACCOUNT')) {
       logAux_('FCM', 'Falta la propiedad FCM_SERVICE_ACCOUNT: ' + pend.length + ' solicitudes nuevas esperan aviso.');
+      quedan();
       return;
     }
     // 2) Marca ANTES de enviar, con fecha-hora de inicio y estado previo.
@@ -709,21 +825,112 @@ function revisarNuevasSolicitudes() {
     grupos.forEach(function (g) {
       var res;
       if (g.length === 1) {
-        var r = g[0];
-        res = sendFcm_('COMESA QC', 'Nueva solicitud de liberación. OT ' + r.OT + '. Código ' + r.CODIGO,
-          { tipo: 'nueva', id: String(r.ID), fila: String(r.FILA), ot: String(r.OT), codigo: String(r.CODIGO) }, String(r.ID));
+        var n = contenidoNotificacion_(g[0], reg.rowByFila[g[0].FILA], ctx.fields);
+        res = sendFcm_(n.titulo, n.cuerpo, n.datos, String(g[0].ID));
       } else {
-        res = sendFcm_('COMESA QC', g.length + ' nuevas solicitudes de liberación. Ej.: OT ' + g[0].OT + ' · Código ' + g[0].CODIGO,
-          { tipo: 'lote', cantidad: String(g.length),
-            ids: g.slice(0, QC.MAX_IDS_LOTE).map(function (x) { return String(x.ID); }).join(',') },
-          'lote_' + Utilities.formatDate(new Date(), QC.TZ, 'yyyyMMdd_HHmm'));
+        var l = contenidoLote_(g, reg.rowByFila, ctx.fields);
+        res = sendFcm_(l.titulo, l.cuerpo, l.datos, 'lote_' + Utilities.formatDate(new Date(), QC.TZ, 'yyyyMMdd_HHmm'));
       }
       g.forEach(function (r) { r.NOTIFICADO = res.ok ? 'SI' : siguienteIntento_(r.ENVIO_PREVIO); });
       logAux_(res.ok ? 'FCM_OK' : 'FCM_ERROR', (res.ok ? 'Enviado: ' : 'Fallo: ') + g.map(function (r) { return r.OT + '/' + r.CODIGO; }).join(', ') +
         (res.ok ? '' : ' | ' + res.detalle));
     });
     saveRegistry_(reg.list);
+    quedan();
   });
+}
+
+/* ---------- Contenido de notificaciones: hora del Excel (A/B) vs. hora de detección del sistema ---------- */
+
+function camposSolicitud_(rec, row, F) {
+  var v = function (f) { return row && F[f] != null ? String(row.display[F[f]] || '').trim() : ''; };
+  var detMs = Number(rec.PRIMERA_VEZ) || Date.now();
+  var excelMs = instanteExcel_(v('FECHA'), v('HORA_SOL'), detMs);
+  return {
+    ot: v('OT') || String(rec.OT || ''), item: v('ITEM'), codigo: v('CODIGO') || String(rec.CODIGO || ''),
+    descripcion: v('DESCRIPCION'), solicitadoPor: v('SOLICITADO_POR'), fechaExcel: v('FECHA'), horaExcel: v('HORA_SOL'),
+    detectado: rec.DETECTADO_LIMA || fechaLima_(detMs), detMs: detMs,
+    retrasoMin: excelMs == null ? null : Math.round((detMs - excelMs) / 60000)
+  };
+}
+
+function textoRetraso_(min) {
+  if (min == null) return '';
+  if (min < 0) return ' (hora del Excel posterior a la detección)';
+  if (min < 60) return ' (+' + min + ' min)';
+  return ' (+' + Math.floor(min / 60) + ' h ' + (min % 60) + ' min)';
+}
+
+function contenidoNotificacion_(rec, row, F) {
+  var c = camposSolicitud_(rec, row, F);
+  var det = Utilities.formatDate(new Date(c.detMs), QC.TZ, 'dd/MM HH:mm');
+  var excel = (c.fechaExcel || 's/f') + ' ' + (c.horaExcel || 's/h');
+  var cuerpo = ['OT ' + c.ot + (c.item ? ' · Ítem ' + c.item : '') + ' · ' + c.codigo,
+    c.descripcion ? c.descripcion.slice(0, 90) : '',
+    c.solicitadoPor ? 'Solicitado por: ' + c.solicitadoPor : '',
+    'Excel: ' + excel + ' · Detectado: ' + det + textoRetraso_(c.retrasoMin)].filter(String).join('\n');
+  return {
+    titulo: 'NUEVA SOLICITUD DE LIBERACIÓN',
+    cuerpo: cuerpo,
+    datos: { tipo: 'nueva', id: String(rec.ID), fila: String(rec.FILA), ot: c.ot, item: c.item, codigo: c.codigo,
+      descripcion: c.descripcion.slice(0, 120), solicitadoPor: c.solicitadoPor, fechaExcel: c.fechaExcel, horaExcel: c.horaExcel,
+      detectado: c.detectado, retrasoMin: c.retrasoMin == null ? '' : String(c.retrasoMin) }
+  };
+}
+
+function contenidoLote_(g, rowByFila, F) {
+  var lineas = g.slice(0, 3).map(function (r) {
+    var c = camposSolicitud_(r, rowByFila[r.FILA], F);
+    return 'OT ' + c.ot + ' · ' + c.codigo + ' · Excel ' + (c.horaExcel || 's/h');
+  });
+  if (g.length > 3) lineas.push('… y ' + (g.length - 3) + ' más');
+  lineas.push('Detectadas: ' + Utilities.formatDate(new Date(), QC.TZ, 'dd/MM HH:mm'));
+  return {
+    titulo: g.length + ' NUEVAS SOLICITUDES DE LIBERACIÓN',
+    cuerpo: lineas.join('\n'),
+    datos: { tipo: 'lote', cantidad: String(g.length), detectado: fechaLima_(Date.now()),
+      ids: g.slice(0, QC.MAX_IDS_LOTE).map(function (x) { return String(x.ID); }).join(',') }
+  };
+}
+
+/* ---------- Escaneo rápido, disparador único y presupuesto de cuota ---------- */
+
+/** Firma de las columnas que identifican solicitudes (no incluye las de Calidad). Solo lectura. */
+function firmaClave_() {
+  try {
+    var id = modo_() === 'PRODUCCION' ? QC.SHEET_ID_ORIGINAL : QC.SHEET_ID_PRUEBA;
+    id = prop_('SHEET_ID') || id;
+    var found = findSheet_(SpreadsheetApp.openById(id));
+    var sh = found.sheet, F = found.header.fields;
+    var cols = KEY_FIELDS.concat(READY_FIELDS).map(function (f) { return F[f]; }).filter(function (c) { return c != null; });
+    if (!cols.length) return '';
+    var c0 = Math.min.apply(null, cols), c1 = Math.max.apply(null, cols);
+    var lr = sh.getLastRow();
+    var d = lr > found.header.row ? sh.getRange(found.header.row + 1, c0 + 1, lr - found.header.row, c1 - c0 + 1).getDisplayValues() : [];
+    return md5_(modo_() + '|' + sh.getName() + '|' + JSON.stringify(F) + '|' + lr + '|' + d.map(function (r) { return r.join('\u0001'); }).join('\u0002'));
+  } catch (e) { return ''; }   // ante cualquier duda, escaneo completo
+}
+
+/** Exactamente UN disparador de revisarNuevasSolicitudes, cada QC.ESCANEO_MINUTOS. Crea antes de borrar. */
+function asegurarDisparador_() {
+  var mios = ScriptApp.getProjectTriggers().filter(function (t) { return t.getHandlerFunction() === 'revisarNuevasSolicitudes'; });
+  var deseado = String(QC.ESCANEO_MINUTOS);
+  if (mios.length === 1 && prop_('DISPARADOR_MINUTOS') === deseado) return;
+  var nuevo = ScriptApp.newTrigger('revisarNuevasSolicitudes').timeBased().everyMinutes(QC.ESCANEO_MINUTOS).create();
+  mios.forEach(function (t) { if (t.getUniqueId() !== nuevo.getUniqueId()) ScriptApp.deleteTrigger(t); });
+  setProp_('DISPARADOR_MINUTOS', deseado);
+  logAux_('DISPARADOR', 'Disparador único cada ' + deseado + ' min (antes: ' + mios.length + ' disparador(es))');
+}
+
+function presupuestoPermite_(ms) {
+  var usado = Number(prop_('USO_MS_' + Utilities.formatDate(new Date(ms), QC.TZ, 'yyyyMMdd')) || 0);
+  if (usado < QC.PRESUPUESTO_MS_DIA) return true;
+  return Number(Utilities.formatDate(new Date(ms), QC.TZ, 'm')) % 5 === 0;   // modo ahorro: cada 5 min
+}
+
+function sumarPresupuesto_(ms) {
+  var k = 'USO_MS_' + Utilities.formatDate(new Date(Date.now()), QC.TZ, 'yyyyMMdd');
+  setProp_(k, String(Number(prop_(k) || 0) + ms));
 }
 
 function esPendienteNotif_(n) { return n === 'NO' || n === 'REINTENTO_1' || n === 'REINTENTO_2'; }
@@ -822,10 +1029,8 @@ function instalar() {
   if (!prop_('MODO')) setProp_('MODO', 'PRUEBA');
   if (!prop_('APP_KEY')) setProp_('APP_KEY', Utilities.getUuid().replace(/-/g, ''));
   ensureAuxSheets_(aux_());
-  ScriptApp.getProjectTriggers().forEach(function (t) {
-    if (t.getHandlerFunction() === 'revisarNuevasSolicitudes') ScriptApp.deleteTrigger(t); // solo disparadores propios
-  });
-  ScriptApp.newTrigger('revisarNuevasSolicitudes').timeBased().everyMinutes(5).create();
+  setProp_('DISPARADOR_MINUTOS', '');
+  asegurarDisparador_();                                            // un único disparador, cada QC.ESCANEO_MINUTOS
   var d = apiDiagnostico_();
   withLock_(function () { syncRegistry_(loadSource_()); }); // línea base: no notifica lo existente
   Logger.log('MODO: %s | APP_KEY: %s | AUX: %s', prop_('MODO'), prop_('APP_KEY'), aux_().getUrl());
@@ -1154,6 +1359,21 @@ function toNum_(v) {
 function md5_(s) {
   var bytes = Utilities.computeDigest(Utilities.DigestAlgorithm.MD5, s, Utilities.Charset.UTF_8);
   return bytes.map(function (b) { var h = (b & 0xff).toString(16); return h.length === 1 ? '0' + h : h; }).join('');
+}
+
+function fechaLima_(ms) { return Utilities.formatDate(new Date(Number(ms)), QC.TZ, 'yyyy-MM-dd HH:mm:ss'); }
+
+/** Interpreta FECHA/HORA escritas por PCP ("20/11", "20/11/2026", "20-11", "7:40") como instante en Lima. */
+function instanteExcel_(fecha, hora, refMs) {
+  var m = String(fecha || '').trim().match(/^(\d{1,2})[\/\-.](\d{1,2})(?:[\/\-.](\d{2,4}))?/);
+  var h = String(hora || '').trim().match(/^(\d{1,2})[:.](\d{2})/);
+  if (!m || !h) return null;
+  var ref = new Date(Number(refMs));
+  var anio = m[3] ? Number(m[3]) : Number(Utilities.formatDate(ref, QC.TZ, 'yyyy'));
+  if (anio < 100) anio += 2000;
+  var ms = Date.UTC(anio, Number(m[2]) - 1, Number(m[1]), Number(h[1]) + 5, Number(h[2]));  // Lima = UTC-5 (sin horario de verano)
+  if (!m[3] && ms - Number(refMs) > 30 * 86400000) ms = Date.UTC(anio - 1, Number(m[2]) - 1, Number(m[1]), Number(h[1]) + 5, Number(h[2]));
+  return isNaN(ms) ? null : ms;
 }
 
 function txt_(v) { return String(v == null ? '' : v); }

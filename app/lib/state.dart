@@ -6,6 +6,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import 'api.dart';
 import 'models.dart';
+import 'sync.dart';
 
 /// Hora local de Perú (UTC-5, sin horario de verano).
 DateTime ahoraPeru() => DateTime.now().toUtc().subtract(const Duration(hours: 5));
@@ -18,17 +19,27 @@ class AppState extends ChangeNotifier {
   final AppConfig config = AppConfig();
   late final ApiClient api = ApiClient(config);
 
+  /// Motor de sincronización: 60 s solo con la app visible, espera progresiva sin Internet,
+  /// consultas incrementales y nunca dos consultas simultáneas.
+  late final SyncEngine sync = SyncEngine(
+    consultar: api.getCambios,
+    alAplicar: _alAplicar,
+    cancelar: api.cancelarSincronizacion,
+    alCambiar: notifyListeners,
+  );
+
   SheetData? data;
-  bool loading = false;
-  String? error;
-  DateTime? ultimaSync;
   bool desdeCache = false;
   ThemeMode themeMode = ThemeMode.system;
   String? ultimoInspector;
   bool pushDisponible = false;
   bool pushActivo = true;
 
-  Timer? _timer;
+  /// Compatibilidad con las pantallas existentes.
+  bool get loading => sync.sincronizando;
+  String? get error => sync.errorCritico;          // solo problemas que requieren intervención
+  DateTime? get ultimaSync => sync.ultimaOk;
+  EstadoConexion get estadoConexion => sync.estado;
 
   Future<void> init() async {
     await config.load();
@@ -39,38 +50,37 @@ class AppState extends ChangeNotifier {
     final cache = p.getString('cache_data');
     if (cache != null) {
       try {
-        data = SheetData.fromJson(Map<String, dynamic>.from(jsonDecode(cache) as Map));
+        final raw = Map<String, dynamic>.from(jsonDecode(cache) as Map);
+        data = SheetData.fromJson(raw);
+        sync.raw = raw;                // la primera consulta ya puede ser incremental
         desdeCache = true;
       } catch (_) {/* caché corrupta: se ignora */}
     }
     notifyListeners();
-    unawaited(refresh());
-    _timer = Timer.periodic(const Duration(seconds: 90), (_) => refresh(silent: true));
+    sync.iniciar();
   }
 
-  Future<void>? _enCurso;
+  /// Sincroniza ahora (botón, deslizar, notificación, tras una liberación). Sin consultas duplicadas.
+  Future<void> refresh({bool silent = false}) => sync.sincronizar();
 
-  /// Sincroniza con el backend. Si ya hay una sincronización en curso, espera esa misma.
-  Future<void> refresh({bool silent = false}) => _enCurso ??= _refresh(silent).whenComplete(() => _enCurso = null);
+  /// Primer plano (true) / segundo plano (false): en segundo plano no se consulta el backend.
+  void setVisible(bool v) => sync.setVisible(v);
 
-  Future<void> _refresh(bool silent) async {
-    loading = true;
-    if (!silent) error = null;
-    notifyListeners();
-    try {
-      final (d, raw) = await api.getData();
-      data = d;
-      desdeCache = false;
-      error = null;
-      ultimaSync = DateTime.now();
-      final p = await SharedPreferences.getInstance();
-      if (raw.length < 4 * 1024 * 1024) await p.setString('cache_data', raw);
-    } catch (e) {
-      error = e is ApiException ? e.message : 'Sin conexión con el servidor ($e)';
-    } finally {
-      loading = false;
-      notifyListeners();
+  void _alAplicar(Map<String, dynamic> raw, bool filasCambiaron) {
+    desdeCache = false;
+    if (filasCambiaron || data == null) {
+      data = SheetData.fromJson(raw);
+      unawaited(_guardarCache(raw));
+    } else {
+      data!.liberacionesHoy = ((raw['resumen'] as Map?)?['liberacionesHoy'] as num?)?.toInt() ?? data!.liberacionesHoy;
     }
+  }
+
+  Future<void> _guardarCache(Map<String, dynamic> raw) async {
+    try {
+      final txt = await compute(jsonEncode, raw);
+      if (txt.length < 4 * 1024 * 1024) await (await SharedPreferences.getInstance()).setString('cache_data', txt);
+    } catch (_) {/* la caché es opcional */}
   }
 
   Future<void> setTheme(ThemeMode m) async {
@@ -92,7 +102,7 @@ class AppState extends ChangeNotifier {
 
   @override
   void dispose() {
-    _timer?.cancel();
+    sync.detener();
     super.dispose();
   }
 }

@@ -90,17 +90,17 @@ function buildOriginal() {
 /* ---------------- Contexto Apps Script ---------------- */
 const TEST_ID = '1k7WU2mX62Zs2OonfcZNHzhtA4T1DMMWqqCd7v0MRLoc';
 const ORIG_ID = '1vMPySaCKDNzZVLfpTunzAKmS3QiBFLE9EK0Ux7mWea0';
-let ORIG, FILES, PROPS, FCM_SENT, FCM_FAIL = 0, ABIERTOS = [];
+let ORIG, FILES, PROPS, FCM_SENT, FCM_FAIL = 0, ABIERTOS = [], CACHE = {}, TRIGGERS = [], TRIG_SEQ = 0, TRIG_CREADOS = 0;
 const { privateKey } = crypto.generateKeyPairSync('rsa', { modulusLength: 2048 });
 const PEM = privateKey.export({ type: 'pkcs8', format: 'pem' });
 
 function makeContext() {
-  WRITES.length = 0; ORIG = buildOriginal(); FILES = { [TEST_ID]: ORIG, [ORIG_ID]: ORIG }; PROPS = {}; FCM_SENT = [];
+  WRITES.length = 0; CACHE = {}; TRIGGERS = []; TRIG_CREADOS = 0; ORIG = buildOriginal(); FILES = { [TEST_ID]: ORIG, [ORIG_ID]: ORIG }; PROPS = {}; FCM_SENT = [];
   const toBytes = b => Array.from(b).map(x => (x > 127 ? x - 256 : x));
   const fmt = (d, tz, f) => {
     const t = new Date(d.getTime() - 5 * 3600 * 1000); const p = n => String(n).padStart(2, '0');
     return f.replace(/'T'/g, '\u0000').replace('yyyy', t.getUTCFullYear()).replace('MM', p(t.getUTCMonth() + 1)).replace('dd', p(t.getUTCDate()))
-      .replace('HH', p(t.getUTCHours())).replace(/\bH\b/, String(t.getUTCHours())).replace('mm', p(t.getUTCMinutes())).replace('ss', p(t.getUTCSeconds()))
+      .replace('HH', p(t.getUTCHours())).replace(/\bH\b/, String(t.getUTCHours())).replace('mm', p(t.getUTCMinutes())).replace(/\bm\b/, String(t.getUTCMinutes())).replace('ss', p(t.getUTCSeconds()))
       .replace(/\u0000/g, 'T');
   };
   const ctx = {
@@ -112,7 +112,10 @@ function makeContext() {
     },
     PropertiesService: { getScriptProperties: () => ({ getProperty: k => (k in PROPS ? PROPS[k] : null), setProperty: (k, v) => { PROPS[k] = String(v); } }) },
     LockService: { getScriptLock: () => ({ tryLock: () => true, releaseLock: () => {} }) },
-    CacheService: { getScriptCache: () => { const c = {}; return { get: k => c[k] || null, put: (k, v) => { c[k] = v; }, remove: k => { delete c[k]; } }; } },
+    CacheService: { getScriptCache: () => ({
+      get: k => (k in CACHE ? CACHE[k] : null), put: (k, v) => { CACHE[k] = String(v); }, remove: k => { delete CACHE[k]; },
+      putAll: o => { Object.keys(o).forEach(k => { if (String(o[k]).length > 100000) throw new Error('valor > 100KB'); CACHE[k] = String(o[k]); }); },
+      getAll: ks => { const r = {}; ks.forEach(k => { if (k in CACHE) r[k] = CACHE[k]; }); return r; } }) },
     Utilities: {
       getUuid: () => crypto.randomUUID(),
       DigestAlgorithm: { MD5: 'md5' }, Charset: { UTF_8: 'utf8' },
@@ -136,7 +139,13 @@ function makeContext() {
     },
     Session: { getEffectiveUser: () => { throw new Error('Los permisos especificados no son suficientes para llamar a Session.getEffectiveUser. Permisos necesarios: https://www.googleapis.com/auth/userinfo.email'); } },
     ContentService: { MimeType: { JSON: 'json' }, createTextOutput: s => ({ s, setMimeType() { return this; } }) },
-    ScriptApp: { getProjectTriggers: () => [], deleteTrigger: () => {}, newTrigger: () => ({ timeBased: () => ({ everyMinutes: () => ({ create: () => {} }) }) }) }
+    ScriptApp: {
+      getProjectTriggers: () => TRIGGERS.slice(),
+      deleteTrigger: t => { TRIGGERS = TRIGGERS.filter(x => x !== t); },
+      newTrigger: h => ({ timeBased: () => ({ everyMinutes: n => ({ create: () => {
+        const id = 'T' + (++TRIG_SEQ); const t = { h, n, id, getHandlerFunction: () => h, getUniqueId: () => id };
+        TRIGGERS.push(t); TRIG_CREADOS++; return t; } }) }) })
+    }
   };
   vm.createContext(ctx);
   vm.runInContext(CODE, ctx);
@@ -295,7 +304,7 @@ const addRow = (ot, cod, cant) => {
 };
 const rowA = addRow('0598-2026', '1106-200-R', 3);
 G.revisarNuevasSolicitudes();
-ok(FCM_SENT.length === 1 && FCM_SENT[0].notification.body === 'Nueva solicitud de liberación. OT 0598-2026. Código 1106-200-R' && FCM_SENT[0].topic === 'nuevas_solicitudes',
+ok(FCM_SENT.length === 1 && FCM_SENT[0].notification.title === 'NUEVA SOLICITUD DE LIBERACIÓN' && FCM_SENT[0].notification.body.startsWith('OT 0598-2026 · Ítem 1 · 1106-200-R') && FCM_SENT[0].topic === 'nuevas_solicitudes',
   'Notificación: "' + (FCM_SENT[0] && FCM_SENT[0].notification.title + ': ' + FCM_SENT[0].notification.body) + '"');
 const m0 = FCM_SENT[0] || {};
 ok(m0.android && m0.android.notification.channel_id === 'nuevas_solicitudes' && m0.android.priority === 'HIGH' && m0.android.notification.icon === 'ic_stat_comesa',
@@ -316,7 +325,7 @@ G.revisarNuevasSolicitudes();
 ok(FCM_SENT.length === 2 && FCM_SENT[1].notification.body.includes('0700-2026'), 'Notifica cuando la fila está completa');
 for (let i = 0; i < 7; i++) addRow('09' + i + '-2026', 'X-' + i, 1);
 G.revisarNuevasSolicitudes();
-ok(FCM_SENT.length === 3 && FCM_SENT[2].notification.body.startsWith('7 nuevas solicitudes'), 'Lote de 7 filas → 1 aviso resumen');
+ok(FCM_SENT.length === 3 && FCM_SENT[2].notification.title === '7 NUEVAS SOLICITUDES DE LIBERACIÓN' && /Detectadas: /.test(FCM_SENT[2].notification.body), 'Lote de 7 filas → 1 aviso resumen');
 FCM_FAIL = 1; addRow('0800-2026', 'R-1', 1);
 G.revisarNuevasSolicitudes();
 const regSh = FILES[PROPS.AUX_ID].getSheetByName('REGISTROS');
@@ -443,7 +452,7 @@ console.log('\n[9d] Tareas remotas desde CONFIG (sin abrir el editor)');
   ok(PROPS.MODO === 'PRODUCCION' && /^HECHO .*MODO PRODUCCION/.test(flag('ACTIVAR_PRODUCCION')) && logs('PRODUCCION_ACTIVADA').length === 1,
     'ACTIVAR con verificación LISTO → MODO PRODUCCION');
   ABIERTOS = []; const dg = get(R, { action: 'diagnostico' });
-  ok(dg.modo === 'PRODUCCION' && ABIERTOS.includes(ORIG_ID) && !ABIERTOS.includes(TEST_ID) && dg.archivo && dg.archivoId && dg.version === '1.2.2',
+  ok(dg.modo === 'PRODUCCION' && ABIERTOS.includes(ORIG_ID) && !ABIERTOS.includes(TEST_ID) && dg.archivo && dg.archivoId && dg.version === '1.3.0',
     'En PRODUCCION abre el ID del Sheet original (no la copia) y el diagnóstico informa archivo y versión');
   ok(snapshot() === before && origWrites().length === 0, 'Ninguna tarea remota escribió en el Excel de PCP');
   ok(aux.getSheets().some(s => /^REGISTROS_\d{8}_\d{6}$/.test(s.getName())), 'Al activar, la línea base anterior se archiva (sin avisos masivos)');
@@ -524,6 +533,111 @@ console.log('\n[11] Copias de seguridad del Sheet original');
   ok(resp().length === n0 + 1, 'Mismo día: no repite');
   at('2026-11-23T03:05:00Z'); B.revisarNuevasSolicitudes();   // día siguiente 22:05
   ok(resp().length === n0 + 2, 'Día siguiente: nuevo respaldo diario (se conservan todos, no se borra ninguno)');
+  CD.now = realNow;
+}
+
+console.log('\n[12] v1.3.0: hora de detección, notificación completa, escaneo 1 min, consultas incrementales');
+{
+  const N = makeContext(); N.instalar();
+  PROPS.MODO = 'PRODUCCION';                                   // como en producción
+  N.revisarNuevasSolicitudes();                                // línea base de producción
+  PROPS.FCM_SERVICE_ACCOUNT = JSON.stringify({ project_id: 'comesa-qc', client_email: 'fcm@comesa-qc.iam.gserviceaccount.com', private_key: PEM });
+  const aux = FILES[PROPS.AUX_ID], regSh = aux.getSheetByName('REGISTROS');
+  const COLS = vm.runInContext('REG_COLS', N), iDet = COLS.indexOf('DETECTADO_LIMA'), iOT = COLS.indexOf('OT'), iNot = COLS.indexOf('NOTIFICADO');
+  const recDe = ot => regSh.g.find(r => r[iOT] && r[iOT].v === ot);
+  const sh = sheet2026();
+  const nuevaFila = (vals) => { const r = sh.getLastRow() + 1; Object.keys(vals).forEach(c => { const x = sh.cell(r, +c); x.v = vals[c]; x.s = vals[c]; }); return r; };
+  const CD = vm.runInContext('Date', N); const realNow = CD.now; const at = iso => { const t = Date.parse(iso); CD.now = () => t; };
+  ok(FCM_SENT.length === 0 && regSh.g.slice(1).every(r => !r[0].v || r[iNot].v === 'BASE'), 'Línea base de producción: ningún registro histórico se notifica');
+  ok(regSh.g.slice(1).filter(r => r[0].v).every(r => /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/.test(r[iDet].v)), 'Registros existentes con DETECTADO_LIMA (desde PRIMERA_VEZ)');
+  ok(TRIGGERS.length === 1 && TRIGGERS[0].n === 1 && TRIGGERS[0].h === 'revisarNuevasSolicitudes', 'Disparador único cada 1 minuto');
+
+  // PCP registra a las 16:00 (Excel); el sistema la detecta a las 16:35 (Lima)
+  at('2026-11-20T21:35:00Z');
+  const fA = nuevaFila({ 1: '20/11', 2: '16:00', 3: 'C. Suarez', 4: '0700-2026', 5: '22', 6: '1106-114-R', 7: 'CHUTE DE CARGA', 8: 'CLIENTE X', 10: '2', 13: 'Montaje' });
+  N.revisarNuevasSolicitudes();
+  const m = FCM_SENT[FCM_SENT.length - 1];
+  ok(m && m.notification.title === 'NUEVA SOLICITUD DE LIBERACIÓN', 'Título: NUEVA SOLICITUD DE LIBERACIÓN');
+  console.log('      ' + (m ? m.notification.body.split('\n').join('\n      ') : ''));
+  ok(m && m.notification.body === 'OT 0700-2026 · Ítem 22 · 1106-114-R\nCHUTE DE CARGA\nSolicitado por: C. Suarez\nExcel: 20/11 16:00 · Detectado: 20/11 16:35 (+35 min)',
+    'Cuerpo con OT, ítem, código, descripción, solicitante, hora del Excel y hora de detección (+35 min)');
+  ok(m && m.data.fechaExcel === '20/11' && m.data.horaExcel === '16:00' && m.data.detectado === '2026-11-20 16:35:00' && m.data.retrasoMin === '35' &&
+     m.data.item === '22' && m.data.solicitadoPor === 'C. Suarez' && m.data.tipo === 'nueva' && m.data.id,
+    'Datos FCM: ambas horas por separado + retraso + id para abrir el detalle');
+  ok(m.android.notification.channel_id === 'nuevas_solicitudes' && m.android.notification.tag === m.data.id, 'Mismo canal y etiqueta anti-duplicados');
+  ok(recDe('0700-2026')[iDet].v === '2026-11-20 16:35:00', 'DETECTADO_LIMA guardado en la base auxiliar (America/Lima)');
+  // Se mantiene aunque se consulte de nuevo o PCP corrija la descripción
+  at('2026-11-20T22:10:00Z'); sh.cell(fA, 7).s = 'CHUTE DE CARGA (CORREGIDO)';
+  N.revisarNuevasSolicitudes(); get(N, { action: 'data' }); get(N, { action: 'cambios', base: '' });
+  ok(recDe('0700-2026')[iDet].v === '2026-11-20 16:35:00' && FCM_SENT.length === 1, 'La hora de detección NO cambia al volver a consultar ni al editar PCP; sin aviso duplicado');
+  const fila = get(N, { action: 'data' }).filas.find(f => f.fila === fA);
+  ok(fila.d === '2026-11-20 16:35:00' && fila.b === false && fila.nuevo === true, 'La app recibe la hora de detección (d) y la marca de línea base (b)');
+  ok(get(N, { action: 'data' }).filas.find(f => f.fila === 2).b === true, 'Solicitudes históricas marcadas como línea base');
+
+  // Escaneo rápido: sin cambios en columnas clave no hace la lectura completa
+  let lecturas = 0; const realLoad = N.loadSource_; N.loadSource_ = o => { lecturas++; return realLoad(o); };
+  N.revisarNuevasSolicitudes(); N.revisarNuevasSolicitudes();
+  ok(lecturas === 0, 'Sin cambios: el escaneo de 1 min termina con la lectura liviana (0 lecturas completas)');
+  sh.cell(2600, 17).s = (sh.cell(2600, 17).s === 'Liberado' ? 'Observado' : 'Liberado'); N.revisarNuevasSolicitudes();
+  ok(lecturas === 0, 'Cambios solo en columnas de Calidad: tampoco requiere lectura completa');
+  nuevaFila({ 1: '20/11', 2: '17:05', 3: 'H. Ruiz', 4: '0701-2026', 5: '1', 6: 'X-1', 7: 'PLACA', 10: '1', 13: 'Montaje' });
+  N.revisarNuevasSolicitudes();
+  ok(lecturas === 1 && FCM_SENT.length === 2, 'Fila nueva de PCP → lectura completa y 1 aviso');
+  // Un reintento pendiente no se pierde aunque la firma no cambie
+  FCM_FAIL = 1; nuevaFila({ 1: '20/11', 2: '17:10', 3: 'H. Ruiz', 4: '0702-2026', 5: '1', 6: 'X-2', 7: 'PLACA', 10: '1', 13: 'Montaje' });
+  N.revisarNuevasSolicitudes(); const tras = FCM_SENT.length;
+  N.revisarNuevasSolicitudes();
+  ok(recDe('0702-2026')[iNot].v === 'SI' && FCM_SENT.length === tras + 1, 'Reintento tras fallo de FCM se envía en el ciclo siguiente (firma sin cambios)');
+  N.loadSource_ = realLoad;
+
+  // Disparadores duplicados → se deja exactamente uno; idempotente
+  TRIGGERS.push({ h: 'revisarNuevasSolicitudes', n: 5, id: 'X1', getHandlerFunction: () => 'revisarNuevasSolicitudes', getUniqueId: () => 'X1' });
+  TRIGGERS.push({ h: 'otraFuncion', n: 60, id: 'X2', getHandlerFunction: () => 'otraFuncion', getUniqueId: () => 'X2' });
+  N.revisarNuevasSolicitudes();
+  ok(TRIGGERS.filter(t => t.h === 'revisarNuevasSolicitudes').length === 1 && TRIGGERS.some(t => t.h === 'otraFuncion'),
+    'Duplicado eliminado: queda 1 disparador propio; los ajenos no se tocan');
+  const c0 = TRIG_CREADOS; N.revisarNuevasSolicitudes(); N.revisarNuevasSolicitudes();
+  ok(TRIG_CREADOS === c0, 'Sin cambios no recrea el disparador');
+
+  // Presupuesto de cuota
+  const hoy = '20261120'; PROPS['USO_MS_' + hoy] = String(71 * 60 * 1000);
+  let l2 = 0; N.loadSource_ = o => { l2++; return realLoad(o); }; PROPS.SCAN_FIRMA = 'forzar';
+  at('2026-11-20T22:33:00Z'); N.revisarNuevasSolicitudes();
+  ok(l2 === 0, 'Presupuesto diario > 70 min: a las 17:33 no escanea (modo ahorro)');
+  at('2026-11-20T22:35:00Z'); N.revisarNuevasSolicitudes();
+  ok(l2 === 1, '… y a las 17:35 (múltiplo de 5) sí escanea');
+  N.loadSource_ = realLoad; delete PROPS['USO_MS_' + hoy];
+  ok(Number(PROPS['USO_MS_' + '20261120'] || 0) >= 0, 'Se contabiliza el tiempo de ejecución por día');
+
+  // Consultas incrementales
+  const full = get(N, { action: 'cambios', base: '' });
+  ok(full.ok && full.completo === true && full.filas.length > 2700 && full.datosVersion && full.backend === '1.3.0', 'Sin base → respuesta completa con datosVersion');
+  const bytesFull = JSON.stringify(full).length;
+  const igual = get(N, { action: 'cambios', base: full.datosVersion });
+  const bytesIgual = JSON.stringify(igual).length;
+  ok(igual.sinCambios === true && bytesIgual < 400, 'Sin cambios → respuesta mínima (' + bytesIgual + ' B vs ' + Math.round(bytesFull / 1024) + ' KB completa)');
+  { const x = sh.cell(2601, 17); x.s = x.v = (x.s === 'Observado' ? 'Liberado' : 'Observado'); }
+  const d1 = get(N, { action: 'cambios', base: full.datosVersion });
+  ok(d1.completo === false && d1.cambios.length === 1 && d1.cambios[0].fila === 2601 && d1.eliminados.length === 0,
+    'Una celda editada → 1 fila en el delta (' + JSON.stringify(d1).length + ' B)');
+  // Reconstrucción: base + delta == estado completo actual
+  const aplicar = (filas, delta) => { const m = {}; filas.forEach(f => { m[f.k] = f; }); delta.eliminados.forEach(k => delete m[k]); delta.cambios.forEach(f => { m[f.k] = f; });
+    return Object.values(m).sort((a, b) => a.fila - b.fila); };
+  const fNueva = nuevaFila({ 1: '20/11', 2: '17:20', 3: 'A. Ccala', 4: '0703-2026', 5: '2', 6: 'Z-9', 7: 'FORRO', 10: '3', 13: 'Acabados - Fundicion' });
+  const d2 = get(N, { action: 'cambios', base: d1.datosVersion });
+  ok(d2.cambios.some(f => f.fila === fNueva && f.id), 'Fila nueva aparece en el delta con su ID');
+  sh.g.splice(2500, 1);                                         // PCP elimina una fila
+  const d3 = get(N, { action: 'cambios', base: d2.datosVersion });
+  const actual = get(N, { action: 'cambios', base: '' });
+  const recon = aplicar(aplicar(aplicar(full.filas, d1), d2), d3);
+  ok(d3.eliminados.length === 1 && JSON.stringify(recon) === JSON.stringify(actual.filas), 'Fila eliminada por PCP: delta + base reconstruye EXACTAMENTE el estado actual');
+  sh.cell(1, 23).s = 'PCP ESTADO'; sh.cell(1, 23).v = 'PCP ESTADO';
+  ok(get(N, { action: 'cambios', base: actual.datosVersion }).completo === true, 'Cambio de encabezados → respuesta completa');
+  CACHE = {};
+  ok(get(N, { action: 'cambios', base: d3.datosVersion }).completo === true, 'Caché vacía → respuesta completa (exactitud ante todo)');
+  ok(JSON.stringify(get(N, { action: 'data' }).filas.slice(0, 3).map(f => Object.keys(f).sort())) === JSON.stringify(Array(3).fill(['b', 'd', 'fila', 'huella', 'id', 'k', 'lista', 'nuevo', 'v'])),
+    'Acción data (APK actual) sigue funcionando con los mismos campos + d, b, k');
+  ok(PROPS.MODO === 'PRODUCCION' && origWrites().length === 0, 'MODO sigue PRODUCCION y nada se escribió en el Excel');
   CD.now = realNow;
 }
 

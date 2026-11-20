@@ -4,6 +4,7 @@ import '../main.dart';
 import '../models.dart';
 import '../state.dart';
 import '../theme.dart';
+import '../widgets/estado_sync.dart';
 import 'ajustes.dart';
 import 'solicitudes.dart';
 
@@ -29,13 +30,7 @@ class DashboardScreen extends StatelessWidget {
               Flexible(child: Text('COMESA QUALITY CONTROL', overflow: TextOverflow.ellipsis)),
             ]),
             actions: [
-              IconButton(
-                tooltip: 'Sincronizar',
-                icon: appState.loading
-                    ? const SizedBox(width: 20, height: 20, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white))
-                    : const Icon(Icons.sync),
-                onPressed: appState.loading ? null : () => appState.refresh(),
-              ),
+              const BotonSync(),
               IconButton(
                 tooltip: 'Ajustes',
                 icon: const Icon(Icons.settings),
@@ -116,13 +111,8 @@ class DashboardScreen extends StatelessWidget {
           child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
             Text('Solicitudes de liberación · hoja ${d.hojaNombre}',
                 style: const TextStyle(color: Colors.white, fontWeight: FontWeight.w700)),
-            const SizedBox(height: 4),
-            Text(
-              appState.ultimaSync == null
-                  ? 'Sin sincronizar'
-                  : 'Actualizado ${two(appState.ultimaSync!.hour)}:${two(appState.ultimaSync!.minute)}',
-              style: const TextStyle(color: Colors.white70, fontSize: 12),
-            ),
+            const SizedBox(height: 8),
+            const EstadoSyncChip(),
           ]),
         ),
         if (prueba)
@@ -222,18 +212,15 @@ class SyncBanner extends StatelessWidget {
       builder: (context, _) {
         final d = appState.data;
         final msgs = <(IconData, Color, String)>[];
-        if (appState.error != null) {
-          msgs.add((Icons.wifi_off, rojo, appState.error! + (appState.desdeCache ? ' · Mostrando datos guardados.' : '')));
-        }
         if (d != null && !d.escrituraHabilitada) {
           msgs.add((Icons.block, rojo, 'Escritura bloqueada: no se reconocen las columnas ${d.faltantesEscritura.join(', ')} en el Excel.'));
         }
         for (final w in d?.advertencias ?? const <String>[]) {
           msgs.add((Icons.warning_amber, ambar, w));
         }
-        if (msgs.isEmpty) return const SizedBox.shrink();
         return Column(
-          children: msgs
+          children: <Widget>[const AvisoConexion()] +
+              msgs
               .map((m) => Container(
                     margin: const EdgeInsets.fromLTRB(12, 8, 12, 0),
                     padding: const EdgeInsets.all(10),

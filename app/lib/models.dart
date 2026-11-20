@@ -78,6 +78,10 @@ class Solicitud {
   final bool lista;
   final bool nuevo;
   final List<String> v;
+  /// Fecha-hora (Lima, 'yyyy-MM-dd HH:mm:ss') en que el sistema detectó la solicitud por primera vez.
+  final String detectado;
+  /// true si la solicitud ya existía cuando se estableció la línea base de producción.
+  final bool lineaBase;
   late final EstadoQC estado;
   late final Categoria categoria;
   late final String textoBusqueda;
@@ -89,7 +93,34 @@ class Solicitud {
     required this.lista,
     required this.nuevo,
     required this.v,
+    this.detectado = '',
+    this.lineaBase = false,
   });
+}
+
+/// Minutos entre la fecha/hora escrita por PCP (columnas A y B) y la detección del sistema.
+/// null si la hora del Excel no se puede interpretar. Ambas horas son de Lima.
+int? retrasoDeteccion(String fechaExcel, String horaExcel, String detectado) {
+  final f = RegExp(r'^(\d{1,2})[/\-.](\d{1,2})(?:[/\-.](\d{2,4}))?').firstMatch(fechaExcel.trim());
+  final h = RegExp(r'^(\d{1,2})[:.](\d{2})').firstMatch(horaExcel.trim());
+  final d = RegExp(r'^(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2})').firstMatch(detectado.trim());
+  if (f == null || h == null || d == null) return null;
+  final det = DateTime.utc(int.parse(d.group(1)!), int.parse(d.group(2)!), int.parse(d.group(3)!),
+      int.parse(d.group(4)!), int.parse(d.group(5)!));
+  var anio = f.group(3) != null ? int.parse(f.group(3)!) : det.year;
+  if (anio < 100) anio += 2000;
+  var ex = DateTime.utc(anio, int.parse(f.group(2)!), int.parse(f.group(1)!), int.parse(h.group(1)!), int.parse(h.group(2)!));
+  if (f.group(3) == null && ex.difference(det).inDays > 30) {
+    ex = DateTime.utc(anio - 1, ex.month, ex.day, ex.hour, ex.minute);
+  }
+  return det.difference(ex).inMinutes;
+}
+
+String textoRetraso(int? min) {
+  if (min == null) return 'No calculable (hora del Excel no registrada)';
+  if (min < 0) return 'La hora del Excel es posterior a la detección (${-min} min)';
+  if (min < 60) return '$min min';
+  return '${min ~/ 60} h ${min % 60} min';
 }
 
 class SheetData {
@@ -103,7 +134,8 @@ class SheetData {
   final bool escrituraHabilitada;
   final List<String> faltantesEscritura;
   final SheetConfig config;
-  final int liberacionesHoy;
+  int liberacionesHoy;
+  final String? datosVersion;
   final List<Solicitud> filas;
 
   SheetData._({
@@ -119,6 +151,7 @@ class SheetData {
     required this.config,
     required this.liberacionesHoy,
     required this.filas,
+    this.datosVersion,
   });
 
   factory SheetData.fromJson(Map<String, dynamic> j) {
@@ -131,7 +164,7 @@ class SheetData {
         Map<String, dynamic>.from(j['config'] as Map? ?? const {}));
     final hoja = Map<String, dynamic>.from(j['hoja'] as Map? ?? const {});
     final data = SheetData._(
-      version: '${j['version'] ?? ''}',
+      version: '${j['backend'] ?? j['version'] ?? ''}',
       modo: '${j['modo'] ?? ''}',
       serverTime: '${j['serverTime'] ?? ''}',
       hojaNombre: '${hoja['nombre'] ?? ''}',
@@ -143,6 +176,7 @@ class SheetData {
       config: cfg,
       liberacionesHoy:
           ((j['resumen'] as Map?)?['liberacionesHoy'] as num?)?.toInt() ?? 0,
+      datosVersion: j['datosVersion'] as String?,
       filas: (j['filas'] as List? ?? []).map((e) {
         final m = Map<String, dynamic>.from(e as Map);
         return Solicitud(
@@ -152,6 +186,8 @@ class SheetData {
           lista: m['lista'] == true,
           nuevo: m['nuevo'] == true,
           v: (m['v'] as List).map((x) => '${x ?? ''}').toList(),
+          detectado: '${m['d'] ?? ''}',
+          lineaBase: m['b'] == true,
         );
       }).toList(),
     );

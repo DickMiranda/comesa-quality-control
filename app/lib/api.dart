@@ -48,15 +48,46 @@ class ApiClient {
   final AppConfig cfg;
   ApiClient(this.cfg);
 
-  static const _timeout = Duration(seconds: 60);
+  static const _timeout = Duration(seconds: 45);
 
-  Future<Map<String, dynamic>> _get(Map<String, String> params) async {
+  /// Cliente de la consulta de sincronización en curso (se cierra para cancelarla).
+  http.Client? _clienteSync;
+
+  /// Cancela la sincronización en curso (al pasar a segundo plano). No afecta liberaciones.
+  void cancelarSincronizacion() {
+    _clienteSync?.close();
+    _clienteSync = null;
+  }
+
+  Future<Map<String, dynamic>> _get(Map<String, String> params, {http.Client? cliente}) async {
     if (!cfg.configurado) {
       throw ApiException('SIN_CONFIG', 'Configure la URL del backend en Ajustes.');
     }
     final uri = Uri.parse(cfg.url).replace(queryParameters: {...params, 'key': cfg.key});
-    final resp = await http.get(uri).timeout(_timeout);
-    return _parse(resp);
+    final c = cliente ?? http.Client();
+    try {
+      final resp = await c.get(uri).timeout(_timeout);
+      return _parse(resp);
+    } finally {
+      if (cliente == null) c.close();
+    }
+  }
+
+  /// Consulta incremental (backend v1.3.0+): envía la versión que ya se tiene y recibe solo los cambios.
+  /// Si el backend desplegado aún no la conoce, usa la consulta completa clásica.
+  Future<Map<String, dynamic>> getCambios(String? base) async {
+    final c = http.Client();
+    _clienteSync = c;
+    try {
+      final j = await _get({'action': 'cambios', 'base': base ?? ''}, cliente: c);
+      if (j['ok'] != true && j['code'] == 'ACCION_DESCONOCIDA') {
+        return await _get({'action': 'data'}, cliente: c);
+      }
+      return j;
+    } finally {
+      c.close();
+      if (identical(_clienteSync, c)) _clienteSync = null;
+    }
   }
 
   /// Apps Script responde a POST con una redirección 302; el resultado se lee con GET.

@@ -99,9 +99,20 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
     super.dispose();
   }
 
+  /// Ahorro de batería: la sincronización periódica solo corre con la app visible.
+  /// Al volver a primer plano se sincroniza de inmediato.
   @override
   void didChangeAppLifecycleState(AppLifecycleState s) {
-    if (s == AppLifecycleState.resumed) appState.refresh(silent: true);
+    switch (s) {
+      case AppLifecycleState.resumed:
+        appState.setVisible(true);
+      case AppLifecycleState.paused:
+      case AppLifecycleState.hidden:
+      case AppLifecycleState.detached:
+        appState.setVisible(false);
+      case AppLifecycleState.inactive:
+        break; // transición breve (p. ej. panel de notificaciones): no se interrumpe
+    }
   }
 
   @override

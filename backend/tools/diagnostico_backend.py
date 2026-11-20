@@ -57,6 +57,10 @@ print("MODO:", dg.get("modo"), "| hoja:", dg.get("hoja"), "| fila encabezado:", 
       "| filas con solicitudes:", dg.get("totalFilas"))
 print("escritura habilitada:", dg.get("escrituraHabilitada"), "| columnas de Calidad faltantes:", dg.get("faltantesEscritura"))
 print("advertencias:", dg.get("advertencias"))
+if dg.get("cuota"):
+    c = dg["cuota"]
+    print("disparador: %s (cada %s min) | uso de cuota hoy: %.1f min de %.0f min de presupuesto" % (
+        c.get("disparadores"), c.get("disparadorMinutos"), c.get("usoHoyMs", 0) / 60000, c.get("presupuestoMs", 0) / 60000))
 
 d, err = get("data")
 if err or not d.get("ok"):
@@ -74,6 +78,16 @@ print("última fila leída:", d["hoja"]["ultimaFila"], "| solicitudes:", len(fil
 print("Últimas 6 solicitudes (fila | fecha | OT | código | estado):")
 for r in filas[-6:]:
     print("  %s | %s | %s | %s | %s" % (r["fila"], val(r, "FECHA"), val(r, "OT"), val(r, "CODIGO"), val(r, "ESTADO")))
+
+import time
+t1 = time.time(); c1, err1 = get("cambios", base=""); t2 = time.time()
+if c1 and c1.get("ok"):
+    t3 = time.time(); c2, _ = get("cambios", base=c1.get("datosVersion", "")); t4 = time.time()
+    print("\n=== CONSULTA INCREMENTAL (cambios) ===")
+    print("completa: %d KB en %.1f s | sin cambios: %d B en %.1f s | sinCambios=%s" % (
+        len(json.dumps(c1)) // 1024, t2 - t1, len(json.dumps(c2 or {})), t4 - t3, (c2 or {}).get("sinCambios")))
+else:
+    print("\ncambios: no disponible en este backend (%s)" % (err1 or (c1 or {}).get("code")))
 
 h, err = get("historial", limit="5")
 print("\nHistorial (últimas liberaciones desde la app):", "error " + err if err else len(h.get("items", [])))
