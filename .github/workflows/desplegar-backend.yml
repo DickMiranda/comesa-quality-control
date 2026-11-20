@@ -77,7 +77,7 @@ jobs:
           ls -la
           n=$(find . -maxdepth 1 -type f \( -name '*.gs' -o -name '*.js' \) | wc -l)
           if [ "$n" -lt 1 ] || [ ! -s appsscript.json ]; then echo "::error::No se pudo descargar el código actual (ver registro de clasp)."; exit 1; fi
-          echo "Respaldo listo: $n archivo(s) de código + appsscript.json
+          echo "Respaldo listo: $n archivo(s) de código + appsscript.json"
 
       - uses: actions/upload-artifact@v4
         with:
