@@ -1,0 +1,102 @@
+# Compila el APK de COMESA QUALITY CONTROL en la nube (gratis en GitHub).
+# Resultado: pestaña Actions → ejecución → Artifacts → "COMESA-QC-apk".
+name: Compilar APK
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: app
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.24.5'
+          channel: stable
+          cache: true
+
+      - name: Generar plataforma Android
+        run: flutter create --platforms=android --org pe.comesa --project-name comesa_qc .
+
+      - name: Configuración de Firebase (obligatoria para push)
+        env:
+          GOOGLE_SERVICES_JSON: ${{ secrets.GOOGLE_SERVICES_JSON }}
+        run: |
+          if [ -z "$GOOGLE_SERVICES_JSON" ]; then
+            echo "::error::Falta el secreto GOOGLE_SERVICES_JSON (contenido de google-services.json). Sin él no hay notificaciones push."
+            exit 1
+          fi
+          printf '%s' "$GOOGLE_SERVICES_JSON" > android/app/google-services.json
+          python3 - <<'PY'
+          import json, sys
+          try:
+              j = json.load(open("android/app/google-services.json"))
+          except Exception as e:
+              sys.exit(f"::error::google-services.json no es un JSON válido: {e}")
+          pkgs = [c["client_info"]["android_client_info"]["package_name"] for c in j.get("client", [])]
+          print("Proyecto Firebase:", j["project_info"]["project_id"], "| paquetes:", pkgs)
+          if "pe.comesa.comesa_qc" not in pkgs:
+              sys.exit("::error::El google-services.json no contiene la app Android 'pe.comesa.comesa_qc'. Regístrela en Firebase con ese nombre de paquete.")
+          PY
+
+      - name: Keystore de firma (opcional, recomendado)
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+        run: |
+          if [ -n "$KEYSTORE_BASE64" ]; then
+            echo "$KEYSTORE_BASE64" | base64 -d > android/app/comesa-release.jks
+          else
+            echo "::warning::Sin KEYSTORE_BASE64: se firma con clave de depuración (para actualizar habrá que desinstalar)."
+          fi
+
+      - name: Probar el parche de Android (combinaciones de permisos)
+        run: python3 tool/test_patch_android.py
+
+      - name: Ajustar proyecto Android
+        run: python3 tool/patch_android.py
+
+      - run: flutter pub get
+
+      - name: Análisis estático
+        run: flutter analyze --no-fatal-infos
+
+      - name: Pruebas
+        run: flutter test
+
+      - name: Compilar APK
+        env:
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: comesa
+        run: >
+          flutter build apk --release
+          --dart-define=BACKEND_URL=${{ secrets.BACKEND_URL }}
+          --dart-define=APP_KEY=${{ secrets.APP_KEY }}
+
+      - name: Verificar APK release (manifest, canal, ícono, sin claves privadas)
+        run: python3 tool/verify_apk.py build/app/outputs/flutter-apk/app-release.apk
+
+      - name: Certificado de firma
+        run: |
+          APKSIGNER=$(ls -d $ANDROID_HOME/build-tools/*/ | sort -V | tail -1)apksigner
+          $APKSIGNER verify --print-certs build/app/outputs/flutter-apk/app-release.apk | grep -E "Signer #1 certificate (DN|SHA-256)"
+
+      - name: Renombrar
+        run: cp build/app/outputs/flutter-apk/app-release.apk build/COMESA-QC.apk
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: COMESA-QC-apk
+          path: app/build/COMESA-QC.apk
+          retention-days: 30
