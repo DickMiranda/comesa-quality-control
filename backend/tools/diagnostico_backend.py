@@ -86,6 +86,12 @@ if c1 and c1.get("ok"):
     print("\n=== CONSULTA INCREMENTAL (cambios) ===")
     print("completa: %d KB en %.1f s | sin cambios: %d B en %.1f s | sinCambios=%s" % (
         len(json.dumps(c1)) // 1024, t2 - t1, len(json.dumps(c2 or {})), t4 - t3, (c2 or {}).get("sinCambios")))
+    c2 = c2 or {}
+    print("  ok=%s code=%s base_coincide=%s cambios=%d eliminados=%d mensaje=%s" % (
+        c2.get("ok"), c2.get("code"), c2.get("base") == c1.get("datosVersion"),
+        len(c2.get("cambios") or []), len(c2.get("eliminados") or []), str(c2.get("message", ""))[:160]))
+    for f in (c2.get("cambios") or [])[:3]:
+        print("   cambio fila", f.get("fila"), "k", f.get("k"), "d", f.get("d"), "b", f.get("b"))
 else:
     print("\ncambios: no disponible en este backend (%s)" % (err1 or (c1 or {}).get("code")))
 
