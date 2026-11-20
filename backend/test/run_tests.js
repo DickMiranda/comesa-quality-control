@@ -1,0 +1,403 @@
+/**
+ * Pruebas del backend COMESA QC sobre un simulador de Google Sheets cargado con los DATOS REALES.
+ * Uso: node test/run_tests.js ../../data/original.json
+ */
+'use strict';
+const fs = require('fs'), vm = require('vm'), crypto = require('crypto'), path = require('path');
+
+const DATA = JSON.parse(fs.readFileSync(process.argv[2], 'utf8'));
+const CODE = fs.readFileSync(path.join(__dirname, '..', 'Code.gs'), 'utf8');
+
+/* ---------------- Simulador de SpreadsheetApp ---------------- */
+const WRITES = [];
+function colToNum(s) { let n = 0; for (const ch of s) n = n * 26 + ch.charCodeAt(0) - 64; return n; }
+function numToCol(n) { let s = ''; while (n > 0) { const m = (n - 1) % 26; s = String.fromCharCode(65 + m) + s; n = Math.floor((n - 1) / 26); } return s; }
+function a1ToR1C1(f, r, c) {
+  return f.replace(/\$?([A-Z]{1,3})\$?(\d+)/g, (m, cl, rw) => `R[${Number(rw) - r}]C[${colToNum(cl) - c}]`);
+}
+function r1c1ToA1(f, r, c) {
+  return f.replace(/R\[(-?\d+)\]C\[(-?\d+)\]/g, (m, dr, dc) => numToCol(c + Number(dc)) + (r + Number(dr)));
+}
+const blank = () => ({ v: null, s: '', f: '', nf: 'General' });
+
+class MockSheet {
+  constructor(name, cells, dv, ssName) { this.name = name; this.g = cells; this.dv = dv || []; this.ss = ssName; this.frozen = 0; }
+  getName() { return this.name; }
+  setName(n) { this.name = n; }
+  setFrozenRows(n) { this.frozen = n; }
+  getLastRow() { for (let r = this.g.length; r >= 1; r--) if (this.g[r - 1].some(x => (x.s !== '' && x.s != null) || x.f)) return r; return 0; }
+  getLastColumn() { let m = 0; this.g.forEach(row => row.forEach((x, i) => { if ((x.s !== '' && x.s != null) || x.f) m = Math.max(m, i + 1); })); return m; }
+  getMaxRows() { return this.g.length; }
+  cell(r, c) { while (this.g.length < r) this.g.push([]); const row = this.g[r - 1]; while (row.length < c) row.push(blank()); return row[c - 1]; }
+  getRange(r, c, nr, nc) { return new MockRange(this, r, c, nr || 1, nc || 1); }
+  appendRow(vals) { this.getRange(this.getLastRow() + 1, 1, 1, vals.length).setValues([vals]); }
+}
+class MockRange {
+  constructor(sh, r, c, nr, nc) { if (r < 1 || c < 1) throw new Error('rango inválido'); Object.assign(this, { sh, r, c, nr, nc }); }
+  map(fn) { const out = []; for (let i = 0; i < this.nr; i++) { const row = []; for (let j = 0; j < this.nc; j++) row.push(fn(this.sh.cell(this.r + i, this.c + j), this.r + i, this.c + j)); out.push(row); } return out; }
+  getValues() { return this.map(x => x.v && x.v.d ? new Date(Date.UTC(x.v.d[0], x.v.d[1] - 1, x.v.d[2])) : (x.v && x.v.t != null ? x.v.t / 1440 : (x.v == null ? '' : x.v))); }
+  getDisplayValues() { return this.map(x => x.s == null ? '' : String(x.s)); }
+  getDisplayValue() { return this.getDisplayValues()[0][0]; }
+  getFormulas() { return this.map(x => x.f || ''); }
+  getFormula() { return this.getFormulas()[0][0]; }
+  getFormulasR1C1() { return this.map((x, r, c) => x.f ? a1ToR1C1(x.f, r, c) : ''); }
+  getNumberFormat() { return this.sh.cell(this.r, this.c).nf; }
+  setNumberFormat(nf) { this.map(x => { x.nf = nf; }); this.log('setNumberFormat'); return this; }
+  log(m) { WRITES.push({ ss: this.sh.ss, sheet: this.sh.name, r: this.r, c: this.c, nr: this.nr, nc: this.nc, m }); }
+  setValue(v) { this.setValues([[v]]); return this; }
+  setValues(vals) {
+    if (vals.length !== this.nr || vals[0].length !== this.nc) throw new Error('dimensiones');
+    this.map((x, r, c) => { const v = vals[r - this.r][c - this.c]; x.v = v; x.s = v == null ? '' : String(v); x.f = ''; });
+    this.log('setValues'); return this;
+  }
+  setFormulaR1C1(f) { const x = this.sh.cell(this.r, this.c); x.f = r1c1ToA1(f, this.r, this.c); x.s = '(calc)'; this.log('setFormulaR1C1'); return this; }
+  getDataValidation() {
+    for (const d of this.sh.dv) {
+      const m = d.sqref.match(/^([A-Z]+)(\d+):([A-Z]+)(\d+)$/);
+      if (m && this.c >= colToNum(m[1]) && this.c <= colToNum(m[3]) && this.r >= +m[2] && this.r <= +m[4])
+        return { getCriteriaType: () => 'VALUE_IN_LIST', getCriteriaValues: () => [d.list, true] };
+    }
+    return null;
+  }
+  clear() { throw new Error('PROHIBIDO: clear()'); }
+  clearContent() { throw new Error('PROHIBIDO: clearContent()'); }
+  deleteCells() { throw new Error('PROHIBIDO: deleteCells()'); }
+}
+class MockSS {
+  constructor(id, name, sheets) { this.id = id; this.name = name; this.sheets = sheets; }
+  getId() { return this.id; }
+  getUrl() { return 'https://docs.google.com/spreadsheets/d/' + this.id; }
+  getSheets() { return this.sheets; }
+  getSheetByName(n) { return this.sheets.find(s => s.getName() === n) || null; }
+  insertSheet(n) { const s = new MockSheet(n, [], [], this.id); this.sheets.push(s); return s; }
+  getSpreadsheetTimeZone() { return 'America/Lima'; }
+  deleteSheet() { throw new Error('PROHIBIDO: deleteSheet()'); }
+}
+function buildOriginal() {
+  const sheets = DATA.sheets.map(s => new MockSheet(s.name, JSON.parse(JSON.stringify(s.cells)), s.dv, 'ORIG'));
+  return new MockSS('ORIG', 'Calidad - Solictud de Liberacion', sheets);
+}
+
+/* ---------------- Contexto Apps Script ---------------- */
+const TEST_ID = '1k7WU2mX62Zs2OonfcZNHzhtA4T1DMMWqqCd7v0MRLoc';
+let ORIG, FILES, PROPS, FCM_SENT, FCM_FAIL = 0;
+const { privateKey } = crypto.generateKeyPairSync('rsa', { modulusLength: 2048 });
+const PEM = privateKey.export({ type: 'pkcs8', format: 'pem' });
+
+function makeContext() {
+  WRITES.length = 0; ORIG = buildOriginal(); FILES = { [TEST_ID]: ORIG }; PROPS = {}; FCM_SENT = [];
+  const toBytes = b => Array.from(b).map(x => (x > 127 ? x - 256 : x));
+  const fmt = (d, tz, f) => {
+    const t = new Date(d.getTime() - 5 * 3600 * 1000); const p = n => String(n).padStart(2, '0');
+    const Y = t.getUTCFullYear(), M = p(t.getUTCMonth() + 1), D = p(t.getUTCDate()), h = p(t.getUTCHours()), m = p(t.getUTCMinutes()), s = p(t.getUTCSeconds());
+    return f.replace("yyyy-MM-dd'T'HH:mm:ss", `${Y}-${M}-${D}T${h}:${m}:${s}`).replace('yyyyMMdd_HHmmss', `${Y}${M}${D}_${h}${m}${s}`).replace('yyyy-MM-dd', `${Y}-${M}-${D}`);
+  };
+  const ctx = {
+    console, Logger: { log: () => {} },
+    SpreadsheetApp: {
+      openById: id => { if (!FILES[id]) throw new Error('No existe ' + id); return FILES[id]; },
+      create: name => { const id = 'AUX' + Object.keys(FILES).length; const ss = new MockSS(id, name, [new MockSheet('Hoja 1', [], [], id)]); FILES[id] = ss; return ss; },
+      flush: () => {}, DataValidationCriteria: { VALUE_IN_LIST: 'VALUE_IN_LIST' }
+    },
+    PropertiesService: { getScriptProperties: () => ({ getProperty: k => (k in PROPS ? PROPS[k] : null), setProperty: (k, v) => { PROPS[k] = String(v); } }) },
+    LockService: { getScriptLock: () => ({ tryLock: () => true, releaseLock: () => {} }) },
+    CacheService: { getScriptCache: () => { const c = {}; return { get: k => c[k] || null, put: (k, v) => { c[k] = v; }, remove: k => { delete c[k]; } }; } },
+    Utilities: {
+      getUuid: () => crypto.randomUUID(),
+      DigestAlgorithm: { MD5: 'md5' }, Charset: { UTF_8: 'utf8' },
+      computeDigest: (a, s) => toBytes(crypto.createHash(a).update(s, 'utf8').digest()),
+      formatDate: fmt,
+      base64EncodeWebSafe: v => Buffer.from(typeof v === 'string' ? Buffer.from(v, 'utf8') : Buffer.from(v.map(x => x & 255))).toString('base64').replace(/\+/g, '-').replace(/\//g, '_'),
+      computeRsaSha256Signature: (s, k) => toBytes(crypto.sign('RSA-SHA256', Buffer.from(s), k))
+    },
+    UrlFetchApp: {
+      fetch: (url, o) => {
+        if (url.includes('oauth2')) {
+          const jwt = o.payload.assertion.split('.');
+          const ok = crypto.verify('RSA-SHA256', Buffer.from(jwt[0] + '.' + jwt[1]), crypto.createPublicKey(PEM), Buffer.from(jwt[2], 'base64url'));
+          if (!ok) throw new Error('JWT mal firmado');
+          return { getResponseCode: () => 200, getContentText: () => JSON.stringify({ access_token: 'tok' }) };
+        }
+        if (FCM_FAIL > 0) { FCM_FAIL--; return { getResponseCode: () => 503, getContentText: () => 'UNAVAILABLE' }; }
+        FCM_SENT.push(JSON.parse(o.payload).message);
+        return { getResponseCode: () => 200, getContentText: () => '{"name":"projects/comesa-qc/messages/1"}' };
+      }
+    },
+    ContentService: { MimeType: { JSON: 'json' }, createTextOutput: s => ({ s, setMimeType() { return this; } }) },
+    ScriptApp: { getProjectTriggers: () => [], deleteTrigger: () => {}, newTrigger: () => ({ timeBased: () => ({ everyMinutes: () => ({ create: () => {} }) }) }) }
+  };
+  vm.createContext(ctx);
+  vm.runInContext(CODE, ctx);
+  return ctx;
+}
+
+/* ---------------- Utilidades de prueba ---------------- */
+let pass = 0, fail = 0;
+function ok(cond, msg) { if (cond) { pass++; console.log('  ✔ ' + msg); } else { fail++; console.log('  ✘ ' + msg); } }
+function get(G, params) { return JSON.parse(G.doGet({ parameter: Object.assign({ key: PROPS.APP_KEY }, params) }).s); }
+function post(G, body) { return JSON.parse(G.doPost({ postData: { contents: JSON.stringify(Object.assign({ key: PROPS.APP_KEY }, body)) } }).s); }
+function origWrites() { return WRITES.filter(w => w.ss === 'ORIG'); }
+function snapshot() { return JSON.stringify(ORIG.sheets.map(s => s.g.map(r => r.map(x => [x.s, x.f])))); }
+function sheet2026() { return ORIG.getSheetByName('2026'); }
+function cellOf(d, field) { return d.campos[field]; }
+const ALLOWED_HEADERS = ['CANTIDAD LIBERADA', 'CANTIDAD OBSERVADA', 'ESTADO', 'FECHA LIBERADO', 'HORA LIBERADA', 'LIBERADO POR', 'OBSERVACION', 'PESO LIBERADO'];
+function assertOnlyWhitelist(label) {
+  const sh = sheet2026();
+  const bad = origWrites().filter(w => {
+    if (w.sheet !== '2026' || w.nr !== 1 || w.nc !== 1 || w.r < 2) return true;
+    const h = String(sh.cell(1, w.c).s).replace(/\s+/g, ' ').trim().toUpperCase();
+    return !ALLOWED_HEADERS.includes(h) || (h === 'PESO LIBERADO' && w.m !== 'setFormulaR1C1');
+  });
+  ok(bad.length === 0, label + ': todas las escrituras están en la lista blanca (' + origWrites().length + ' operaciones)');
+  if (bad.length) console.log(bad);
+}
+function findRow(d, pred) { return d.filas.find(f => f.id && pred(f)); }
+function liberarBody(d, row, lib, obs, extra) {
+  const F = d.campos;
+  return Object.assign({ action: 'liberar', id: row.id, huella: row.huella, fila: row.fila, cantLiberada: lib, cantObservada: obs,
+    fecha: '2026-11-20', hora: '09:45', inspector: 'Dick Miranda', observacion: '',
+    previo: { lib: row.v[F.CANT_LIB], obs: row.v[F.CANT_OBS] } }, extra || {});
+}
+
+/* ================= PRUEBAS ================= */
+console.log('\n[1] Instalación, lectura dinámica y línea base');
+let G = makeContext();
+G.instalar();
+ok(!!PROPS.APP_KEY && !!PROPS.AUX_ID, 'instalar() genera APP_KEY y base auxiliar');
+ok(origWrites().length === 0, 'instalar() NO escribe en el Excel original');
+let d = get(G, { action: 'data' });
+ok(d.ok && d.hoja.nombre === '2026' && d.hoja.filaEncabezado === 1, 'Detecta hoja "2026" y encabezado en fila 1 (ignora "Hoja 4")');
+ok(d.columnas.length === 24, 'Expone las 24 columnas: ' + d.columnas.map(c => c.nombre).join(' | '));
+ok(d.escrituraHabilitada && d.faltantesEscritura.length === 0, 'Todas las columnas de Calidad reconocidas');
+ok(d.filas.length === 2723, 'Filas de solicitudes leídas: ' + d.filas.length);
+ok(d.filas.filter(f => f.id).length >= 2715, 'Identificadores internos asignados: ' + d.filas.filter(f => f.id).length);
+ok(d.filas.every(f => !f.nuevo), 'Línea base: lo existente no se marca como nuevo');
+ok(JSON.stringify(d.config.inspectores) === JSON.stringify(['Jesús Ccala', 'Dick Miranda', 'Victor Terry', 'Levi Dominguez', 'Paul Perez']), 'Cinco inspectores configurados');
+G.revisarNuevasSolicitudes();
+ok(FCM_SENT.length === 0, 'Sin notificaciones para solicitudes existentes');
+ok(get(G, { key: 'x', action: 'data' }).code === 'CLAVE_INVALIDA', 'Rechaza clave de aplicación incorrecta');
+
+console.log('\n[2] Registrar liberación (fila reciente sin fórmula en PESO LIBERADO)');
+let before = snapshot();
+let F = d.campos;
+let target = findRow(d, f => f.fila === 2724);
+let r = post(G, liberarBody(d, target, 1, 0, { observacion: 'Conforme' }));
+ok(r.ok, 'Liberación OK: ' + r.message + ' | estado=' + r.estado);
+const sh = sheet2026();
+ok(sh.cell(2724, F.CANT_LIB + 1).v === 1, 'CANTIDAD LIBERADA = 1');
+ok(sh.cell(2724, F.LIB_POR + 1).v === 'Dick Miranda', 'LIBERADO POR = Dick Miranda');
+ok(sh.cell(2724, F.FECHA_LIB + 1).v === 46346, 'FECHA LIBERADO = serial 46346 (20/11/2026)');
+ok(Math.abs(sh.cell(2724, F.HORA_LIB + 1).v - (9 * 60 + 45) / 1440) < 1e-9, 'HORA LIBERADA = 09:45 (serial sin desfase)');
+ok(sh.cell(2724, F.ESTADO + 1).v === 'Liberado', 'ESTADO = Liberado (valor de la lista desplegable)');
+ok(sh.cell(2724, F.PESO_LIB + 1).f === '=IFERROR(IF(N2724*K2724=0,"",N2724*K2724),"")', 'PESO LIBERADO: fórmula original replicada: ' + sh.cell(2724, F.PESO_LIB + 1).f);
+assertOnlyWhitelist('Liberación');
+const pcpCols = d.columnas.filter(c => !['CANT_LIB', 'CANT_OBS', 'ESTADO', 'FECHA_LIB', 'HORA_LIB', 'LIB_POR', 'OBS', 'PESO_LIB'].includes(c.campo)).map(c => c.indice);
+const changedPcp = []; const B = JSON.parse(before), A = JSON.parse(snapshot());
+B[0].forEach((row, i) => row.forEach((x, j) => { if (pcpCols.includes(j) && JSON.stringify(x) !== JSON.stringify(A[0][i][j])) changedPcp.push([i + 1, j + 1]); }));
+ok(changedPcp.length === 0, 'Ninguna celda de PCP cambió en toda la hoja');
+let h = get(G, { action: 'historial' });
+ok(h.items.length === 1 && h.items[0].INSPECTOR === 'Dick Miranda' && h.items[0].FECHA === '2026-11-20' && h.items[0].HORA === '09:45', 'Historial auxiliar registrado como texto');
+d = get(G, { action: 'data' });
+ok(d.resumen.liberacionesHoy === 1, 'Dashboard: liberaciones del día = 1');
+
+console.log('\n[3] Liberación parcial con observación y validaciones');
+target = findRow(d, f => f.fila === 2722); // CANT 2, ya tiene lib 1 obs 1
+let n0 = origWrites().length;
+r = post(G, liberarBody(d, target, 2, 1));
+ok(!r.ok && r.code === 'EXCEDE_SOLICITADO' && origWrites().length === n0, 'Bloquea 2+1 > 2 solicitadas sin escribir');
+r = post(G, liberarBody(d, target, 1, 0, { inspector: 'Juan Libre' }));
+ok(!r.ok && r.code === 'INSPECTOR_INVALIDO', 'Rechaza inspector fuera de la lista');
+r = post(G, liberarBody(d, target, 1, 0, { previo: { lib: '0', obs: '' } }));
+ok(!r.ok && r.code === 'CONFLICTO' && origWrites().length === n0, 'Detecta conflicto si otro inspector modificó antes');
+r = post(G, liberarBody(d, target, 2, 0, { observacion: 'Pieza reparada' }));
+ok(r.ok && sh.cell(2722, F.CANT_OBS + 1).v === '' && sh.cell(2722, F.ESTADO + 1).v === 'Liberado', 'Re-inspección: obs 1→vacío, liberada 2, estado Liberado');
+target = findRow(get(G, { action: 'data' }), f => f.v[F.CANT] === '10');
+{
+  const s10 = sheet2026(); [F.CANT_LIB, F.CANT_OBS].forEach(c => { s10.cell(target.fila, c + 1).s = ''; s10.cell(target.fila, c + 1).v = null; });
+  target = findRow(get(G, { action: 'data' }), f => f.id === target.id);
+  r = post(G, liberarBody(get(G, { action: 'data' }), target, 7, 3, { observacion: 'Porosidad en 3 piezas' }));
+  ok(r.ok && r.estado === 'Observado', 'Ejemplo 10 → 7 liberadas + 3 observadas = Observado');
+}
+assertOnlyWhitelist('Validaciones');
+
+console.log('\n[4] PCP ordena las filas (sin columnas ID)');
+d = get(G, { action: 'data' });
+const idsBefore = {}; d.filas.forEach(f => { if (f.id) idsBefore[f.id] = f.huella; });
+target = findRow(d, f => f.fila === 2500);
+const body = liberarBody(d, target, Number(target.v[F.CANT]) || 1, 0);
+const otTarget = target.v[F.OT], codTarget = target.v[F.CODIGO];
+const data = sh.g.slice(1, 2724); data.reverse(); sh.g.splice(1, 2723, ...data); // orden invertido
+r = post(G, body);
+const newRow = 2 + 2724 - 2500 - 1 + 1;
+ok(r.ok && r.fila !== 2500, 'Escribe en la fila correcta tras ordenar (antes 2500, ahora ' + r.fila + ')');
+ok(sh.cell(r.fila, F.OT + 1).s === otTarget && sh.cell(r.fila, F.CODIGO + 1).s === codTarget, 'La fila escrita corresponde a la misma OT/Código');
+d = get(G, { action: 'data' });
+ok(d.filas.filter(f => f.id && idsBefore[f.id] === f.huella).length >= 2715, 'Los identificadores internos se conservan tras ordenar');
+assertOnlyWhitelist('Ordenamiento');
+
+console.log('\n[5] Filas idénticas: bloquea si no puede identificarse inequívocamente');
+const groups = {}; d.filas.forEach(f => { if (f.id) (groups[f.huella] = groups[f.huella] || []).push(f); });
+const dup = Object.values(groups).find(g => g.length > 1);
+ok(!!dup, 'Existen filas idénticas en datos reales: filas ' + dup.map(x => x.fila).join(', '));
+r = post(G, liberarBody(d, dup[0], 0, Number(dup[0].v[F.CANT]) ? 0 : 0, { cantObservada: 1 }));
+ok(r.ok, 'Duplicado sin mover: se identifica por huella + fila');
+d = get(G, { action: 'data' });
+const dupRow = d.filas.find(f => f.id === dup[1].id);
+const tmp = sh.g[dup[0].fila - 1]; sh.g[dup[0].fila - 1] = sh.g[dup[1].fila - 1]; sh.g[dup[1].fila - 1] = tmp; // PCP intercambia
+n0 = origWrites().length;
+r = post(G, liberarBody(d, dupRow, 0, 1));
+ok(!r.ok && r.code === 'IDENTIFICACION_AMBIGUA' && origWrites().length === n0, 'Duplicados movidos → IDENTIFICACION_AMBIGUA, no escribe');
+
+console.log('\n[6] PCP agrega y reordena columnas');
+G = makeContext(); G.instalar();
+let sh2 = sheet2026();
+sh2.g.forEach((row, i) => row.splice(2, 0, i === 0 ? { v: 'PRIORIDAD', s: 'PRIORIDAD', f: '', nf: 'General' } : blank())); // nueva columna C
+sh2.g.forEach(row => { const lp = row.splice(20, 1)[0]; row.splice(5, 0, lp); }); // mueve LIBERADO POR
+d = get(G, { action: 'data' });
+ok(d.columnas.some(c => c.nombre === 'PRIORIDAD' && c.campo === null), 'Nueva columna "PRIORIDAD" visible como campo adicional');
+ok(d.escrituraHabilitada && d.campos.LIB_POR === 5, 'LIBERADO POR reubicada se reconoce en la columna F');
+target = findRow(d, f => f.fila === 2724);
+r = post(G, liberarBody(d, target, 1, 0));
+ok(r.ok && sh2.cell(target.fila, 6).v === 'Dick Miranda', 'Escribe LIBERADO POR en la nueva posición');
+ok(sh2.cell(target.fila, 3).s === '', 'La columna nueva de PCP no se tocó');
+
+console.log('\n[7] Encabezado renombrado → informa y no escribe');
+sh2.cell(1, 6).s = 'RESPONSABLE'; sh2.cell(1, 6).v = 'RESPONSABLE';
+d = get(G, { action: 'data' });
+ok(!d.escrituraHabilitada && d.faltantesEscritura.includes('LIB_POR'), 'Reporta columna LIB_POR no reconocida');
+ok(d.advertencias.some(a => a.includes('LIB_POR')), 'Advertencia: ' + d.advertencias.join(' / '));
+n0 = origWrites().length;
+target = findRow(d, f => f.fila === 2724);
+r = post(G, liberarBody(d, target, 1, 0));
+ok(!r.ok && r.code === 'COLUMNA_NO_RECONOCIDA' && origWrites().length === n0, 'Bloquea escritura: ' + r.message);
+
+console.log('\n[8] Nuevas filas de PCP → notificaciones sin duplicados');
+G = makeContext(); G.instalar(); G.revisarNuevasSolicitudes();
+PROPS.FCM_SERVICE_ACCOUNT = JSON.stringify({ project_id: 'comesa-qc', client_email: 'fcm@comesa-qc.iam.gserviceaccount.com', private_key: PEM });
+let s3 = sheet2026();
+const addRow = (ot, cod, cant) => {
+  const r = s3.getLastRow() + 1;
+  const vals = { 1: '20/11/2026', 3: 'C. Suarez', 4: ot, 5: '1', 6: cod, 7: 'CHUTE DE CARGA', 8: 'CLIENTE X', 10: String(cant), 13: 'Montaje' };
+  Object.keys(vals).forEach(c => { const x = s3.cell(r, +c); x.v = vals[c]; x.s = vals[c]; });
+  return r;
+};
+const rowA = addRow('0598-2026', '1106-200-R', 3);
+G.revisarNuevasSolicitudes();
+ok(FCM_SENT.length === 1 && FCM_SENT[0].notification.body === 'Nueva solicitud de liberación. OT 0598-2026. Código 1106-200-R' && FCM_SENT[0].topic === 'nuevas_solicitudes',
+  'Notificación: "' + (FCM_SENT[0] && FCM_SENT[0].notification.title + ': ' + FCM_SENT[0].notification.body) + '"');
+const m0 = FCM_SENT[0] || {};
+ok(m0.android && m0.android.notification.channel_id === 'nuevas_solicitudes' && m0.android.priority === 'HIGH' && m0.android.notification.icon === 'ic_stat_comesa',
+  'Canal Android de alta prioridad + ícono de notificación');
+const idA = get(G, { action: 'data' }).filas.find(f => f.fila === rowA).id;
+ok(m0.data && m0.data.id === idA && m0.android.notification.tag === idA && m0.data.fila === String(rowA), 'Payload con ID interno y fila (para abrir el detalle al pulsar)');
+G.revisarNuevasSolicitudes();
+ok(FCM_SENT.length === 1, 'Segunda revisión: sin duplicados');
+s3.cell(rowA, 7).s = 'CHUTE DE CARGA (CORREGIDO)';
+G.revisarNuevasSolicitudes();
+d = get(G, { action: 'data' });
+ok(FCM_SENT.length === 1 && d.filas.find(f => f.fila === rowA).nuevo, 'PCP corrige descripción: misma solicitud, sin nuevo aviso');
+const half = s3.getLastRow() + 1; s3.cell(half, 4).s = '0700-2026';
+G.revisarNuevasSolicitudes();
+ok(FCM_SENT.length === 1, 'Fila a medio llenar (solo OT) no notifica');
+s3.cell(half, 6).s = '1200-1-R'; s3.cell(half, 10).s = '2'; s3.cell(half, 10).v = 2;
+G.revisarNuevasSolicitudes();
+ok(FCM_SENT.length === 2 && FCM_SENT[1].notification.body.includes('0700-2026'), 'Notifica cuando la fila está completa');
+for (let i = 0; i < 7; i++) addRow('09' + i + '-2026', 'X-' + i, 1);
+G.revisarNuevasSolicitudes();
+ok(FCM_SENT.length === 3 && FCM_SENT[2].notification.body.startsWith('7 nuevas solicitudes'), 'Lote de 7 filas → 1 aviso resumen');
+FCM_FAIL = 1; addRow('0800-2026', 'R-1', 1);
+G.revisarNuevasSolicitudes();
+const regSh = FILES[PROPS.AUX_ID].getSheetByName('REGISTROS');
+const estadoNotif = () => regSh.g.find(r => r[7] && r[7].v === '0800-2026')[5].v;
+ok(FCM_SENT.length === 3 && estadoNotif() === 'REINTENTO_1', 'FCM no disponible (503) → queda en REINTENTO_1, sin perder el aviso');
+G.revisarNuevasSolicitudes();
+ok(FCM_SENT.length === 4 && estadoNotif() === 'SI', 'Siguiente ciclo: se envía una sola vez y queda SI');
+G.revisarNuevasSolicitudes();
+ok(FCM_SENT.length === 4, 'Sin reenvíos posteriores');
+FCM_FAIL = 3; addRow('0801-2026', 'R-2', 1);
+G.revisarNuevasSolicitudes(); G.revisarNuevasSolicitudes(); G.revisarNuevasSolicitudes(); G.revisarNuevasSolicitudes();
+ok(FCM_SENT.length === 4, 'Tras 3 fallos consecutivos queda en ERROR (registrado en LOG), sin bucle infinito');
+G.enviarNotificacionDePrueba();
+ok(FCM_SENT.length === 5 && FCM_SENT[4].notification.title.includes('prueba'), 'enviarNotificacionDePrueba(): envío real al topic con la última solicitud');
+delete PROPS.FCM_SERVICE_ACCOUNT; addRow('0802-2026', 'R-3', 1); G.revisarNuevasSolicitudes();
+PROPS.FCM_SERVICE_ACCOUNT = JSON.stringify({ project_id: 'comesa-qc', client_email: 'fcm@comesa-qc.iam.gserviceaccount.com', private_key: PEM });
+G.revisarNuevasSolicitudes();
+ok(FCM_SENT.length === 6 && FCM_SENT[5].data.ot === '0802-2026', 'Si FCM aún no estaba configurado, el aviso sale cuando se configura');
+
+console.log('\n[8b] Recuperación de envíos interrumpidos (ENVIANDO)');
+const realSend = G.sendFcm_;
+const estadoDe = ot => { const r = regSh.g.find(x => x[7] && x[7].v === ot); return { n: r[5].v, inicio: r[9].v, previo: r[10].v }; };
+let sentBefore = FCM_SENT.length;
+G.sendFcm_ = () => { throw new Error('Exceeded maximum execution time'); }; // Apps Script muere a mitad del envío
+addRow('0900-2026', 'INT-1', 2);
+let threw = false; try { G.revisarNuevasSolicitudes(); } catch (e) { threw = true; }
+G.sendFcm_ = realSend;
+let st = estadoDe('0900-2026');
+ok(threw && st.n === 'ENVIANDO' && st.inicio instanceof vm.runInContext('Date', G) && st.previo === 'NO', 'Ejecución interrumpida: queda ENVIANDO con fecha-hora de inicio y estado previo');
+G.revisarNuevasSolicitudes();
+ok(FCM_SENT.length === sentBefore && estadoDe('0900-2026').n === 'ENVIANDO', 'Antes del plazo (10 min) NO se reenvía: protección contra duplicados');
+const CDate = vm.runInContext('Date', G); const realNow = CDate.now; let desfase = 11 * 60 * 1000; CDate.now = () => realNow() + desfase;
+G.revisarNuevasSolicitudes();
+const ultimo = FCM_SENT[FCM_SENT.length - 1];
+ok(FCM_SENT.length === sentBefore + 1 && estadoDe('0900-2026').n === 'SI' && ultimo.data.ot === '0900-2026', 'Vencido el plazo: vuelve a pendiente (REINTENTO_1) y se envía una sola vez');
+ok(ultimo.android.notification.tag === ultimo.data.id, 'El reenvío conserva la etiqueta (tag = ID): Android reemplaza, no duplica');
+G.revisarNuevasSolicitudes();
+ok(FCM_SENT.length === sentBefore + 1, 'Sin reenvíos posteriores tras recuperar');
+ok(FILES[PROPS.AUX_ID].getSheetByName('LOG').g.some(r => r[1] && r[1].v === 'FCM_RECUPERADO'), 'Recuperación registrada en LOG (FCM_RECUPERADO)');
+// Interrupciones repetidas: no hay bucle infinito
+addRow('0901-2026', 'INT-2', 1);
+for (let i = 0; i < 4; i++) {
+  G.sendFcm_ = () => { throw new Error('Exceeded maximum execution time'); };
+  try { G.revisarNuevasSolicitudes(); } catch (e) { /* interrupción */ }
+  G.sendFcm_ = realSend; desfase += 11 * 60 * 1000;
+}
+G.revisarNuevasSolicitudes();
+ok(estadoDe('0901-2026').n === 'ERROR', 'Tres interrupciones consecutivas → ERROR (sin bucle): ' + estadoDe('0901-2026').n);
+// Registro heredado de la versión anterior (ENVIANDO sin fecha)
+addRow('0902-2026', 'INT-3', 1);
+G.sendFcm_ = () => { throw new Error('x'); }; try { G.revisarNuevasSolicitudes(); } catch (e) {} G.sendFcm_ = realSend;
+const rr = regSh.g.find(x => x[7] && x[7].v === '0902-2026'); rr[9].v = ''; rr[10].v = '';
+sentBefore = FCM_SENT.length; G.revisarNuevasSolicitudes();
+ok(FCM_SENT.length === sentBefore + 1 && estadoDe('0902-2026').n === 'SI', 'ENVIANDO heredado sin fecha se recupera y envía');
+CDate.now = realNow;
+
+console.log('\n[8c] Aviso agrupado lleva los IDs (para abrir la lista de nuevas)');
+const nIds = [];
+for (let i = 0; i < 8; i++) addRow('095' + i + '-2026', 'L-' + i, 1);
+sentBefore = FCM_SENT.length; G.revisarNuevasSolicitudes();
+const lote = FCM_SENT[FCM_SENT.length - 1];
+const dd = get(G, { action: 'data' });
+const idsL = dd.filas.filter(f => /^095\d-2026$/.test(f.v[dd.campos.OT])).map(f => f.id).sort();
+ok(FCM_SENT.length === sentBefore + 1 && lote.data.tipo === 'lote' && lote.data.ids.split(',').sort().join() === idsL.join() && !lote.data.id,
+  'tipo=lote, ids = las 8 solicitudes, sin id individual');
+ok(Object.values(lote.data).every(v => typeof v === 'string'), 'Todos los valores de data son texto (requisito FCM)');
+ok(FCM_SENT.every(m => JSON.stringify(m.data).length < 4000), 'Payload data < 4 KB (límite FCM)');
+assertOnlyWhitelist('Notificaciones');
+ok(origWrites().length === 0, 'La detección y notificación nunca escriben en el Excel original');
+
+console.log('\n[9] Configuración de inspectores (sexto integrante)');
+r = post(G, { action: 'setInspectores', inspectores: ['Jesús Ccala', 'Dick Miranda', 'Victor Terry', 'Levi Dominguez', 'Paul Perez', 'Nuevo Inspector'] });
+d = get(G, { action: 'data' });
+ok(r.ok && d.config.inspectores.length === 6, 'Lista editable: 6 inspectores');
+
+console.log('\n[9b] Migración de base auxiliar de la versión anterior');
+{
+  const H = makeContext(); H.instalar(); const auxS = FILES[PROPS.AUX_ID]; const rs = auxS.getSheetByName('REGISTROS');
+  rs.g.forEach(r => r.splice(9)); // simula hoja con 9 columnas (versión previa)
+  const n0 = rs.getLastRow();
+  H.revisarNuevasSolicitudes(); // sin llamar a instalar(): la migración debe ser automática
+  ok(rs.cell(1, 10).v === 'ENVIO_INICIO' && rs.cell(1, 11).v === 'ENVIO_PREVIO' && rs.getLastRow() === n0 && rs.cell(1, 1).v === 'ID',
+    'Agrega ENVIO_INICIO y ENVIO_PREVIO sin tocar datos existentes');
+  ok(origWrites().length === 0, 'Tras migrar, la detección sigue sin escribir en el Excel original');
+}
+
+console.log('\n[10] Auditoría estática del código');
+const forbidden = ['.clear(', 'clearContent', 'deleteRow', 'deleteColumn', 'deleteSheet', 'insertColumn', 'insertRow', 'sort(', 'moveRows', 'moveColumns'];
+const codeNoComments = CODE.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/.*$/gm, '');
+const hits = forbidden.filter(t => codeNoComments.includes(t));
+ok(hits.length === 0, 'Sin operaciones de borrado/limpieza/inserción en el código' + (hits.length ? ': ' + hits : ''));
+const setters = CODE.split('\n').map((l, i) => [i + 1, l]).filter(([, l]) => /\.(setValue|setValues|setFormulaR1C1|setNumberFormat)\(/.test(l));
+console.log('  Líneas con escritura: ' + setters.map(x => x[0]).join(', '));
+
+console.log(`\nRESULTADO: ${pass} pruebas OK, ${fail} fallidas`);
+process.exit(fail ? 1 : 0);

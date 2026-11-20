@@ -1,0 +1,215 @@
+// Modelos del visor inteligente: todo se construye a partir de los encabezados
+// que entrega el backend; no hay posiciones de columna fijas en la app.
+
+enum EstadoQC { pendiente, liberado, observado, otro }
+
+enum Categoria { fundicion, metalmecanica, otros }
+
+/// Normaliza texto: mayúsculas, sin tildes, solo letras/números y espacios.
+String normalizar(String? s) {
+  const map = {
+    'Á': 'A', 'É': 'E', 'Í': 'I', 'Ó': 'O', 'Ú': 'U', 'Ü': 'U', 'Ñ': 'N',
+    'á': 'A', 'é': 'E', 'í': 'I', 'ó': 'O', 'ú': 'U', 'ü': 'U', 'ñ': 'N',
+  };
+  final b = StringBuffer();
+  for (final ch in (s ?? '').split('')) {
+    b.write(map[ch] ?? ch);
+  }
+  return b
+      .toString()
+      .toUpperCase()
+      .replaceAll(RegExp(r'[^A-Z0-9]+'), ' ')
+      .trim();
+}
+
+/// Convierte "1,922.00" o "7" en número; devuelve null si no es numérico.
+double? parseNum(String? s) {
+  final t = (s ?? '').trim().replaceAll(',', '');
+  if (t.isEmpty) return null;
+  return double.tryParse(t);
+}
+
+String fmtNum(double n) =>
+    n == n.roundToDouble() ? n.toInt().toString() : n.toStringAsFixed(2);
+
+class ColumnInfo {
+  final int indice;
+  final String nombre;
+  final String? campo;
+  ColumnInfo(this.indice, this.nombre, this.campo);
+  factory ColumnInfo.fromJson(Map<String, dynamic> j) => ColumnInfo(
+      (j['indice'] as num).toInt(), '${j['nombre']}', j['campo'] as String?);
+}
+
+class SheetConfig {
+  final List<String> inspectores;
+  final String estadoLiberado;
+  final String estadoObservado;
+  final List<String> estadosPendientes;
+  final List<String> palabrasFundicion;
+  final List<String> palabrasMetalmecanica;
+
+  SheetConfig({
+    required this.inspectores,
+    required this.estadoLiberado,
+    required this.estadoObservado,
+    required this.estadosPendientes,
+    required this.palabrasFundicion,
+    required this.palabrasMetalmecanica,
+  });
+
+  static List<String> _list(dynamic v) =>
+      (v as List? ?? const []).map((e) => '$e').toList();
+
+  factory SheetConfig.fromJson(Map<String, dynamic> j) => SheetConfig(
+        inspectores: _list(j['inspectores']),
+        estadoLiberado: '${j['estadoLiberado'] ?? 'Liberado'}',
+        estadoObservado: '${j['estadoObservado'] ?? 'Observado'}',
+        estadosPendientes: _list(j['estadosPendientes']),
+        palabrasFundicion: _list(j['palabrasFundicion']),
+        palabrasMetalmecanica: _list(j['palabrasMetalmecanica']),
+      );
+}
+
+class Solicitud {
+  final String? id;
+  final int fila;
+  final String huella;
+  final bool lista;
+  final bool nuevo;
+  final List<String> v;
+  late final EstadoQC estado;
+  late final Categoria categoria;
+  late final String textoBusqueda;
+
+  Solicitud({
+    required this.id,
+    required this.fila,
+    required this.huella,
+    required this.lista,
+    required this.nuevo,
+    required this.v,
+  });
+}
+
+class SheetData {
+  final String version;
+  final String modo;
+  final String serverTime;
+  final String hojaNombre;
+  final List<ColumnInfo> columnas;
+  final Map<String, int> campos;
+  final List<String> advertencias;
+  final bool escrituraHabilitada;
+  final List<String> faltantesEscritura;
+  final SheetConfig config;
+  final int liberacionesHoy;
+  final List<Solicitud> filas;
+
+  SheetData._({
+    required this.version,
+    required this.modo,
+    required this.serverTime,
+    required this.hojaNombre,
+    required this.columnas,
+    required this.campos,
+    required this.advertencias,
+    required this.escrituraHabilitada,
+    required this.faltantesEscritura,
+    required this.config,
+    required this.liberacionesHoy,
+    required this.filas,
+  });
+
+  factory SheetData.fromJson(Map<String, dynamic> j) {
+    final campos = <String, int>{};
+    (j['campos'] as Map? ?? {}).forEach((k, v) => campos['$k'] = (v as num).toInt());
+    final cols = (j['columnas'] as List? ?? [])
+        .map((e) => ColumnInfo.fromJson(Map<String, dynamic>.from(e as Map)))
+        .toList();
+    final cfg = SheetConfig.fromJson(
+        Map<String, dynamic>.from(j['config'] as Map? ?? const {}));
+    final hoja = Map<String, dynamic>.from(j['hoja'] as Map? ?? const {});
+    final data = SheetData._(
+      version: '${j['version'] ?? ''}',
+      modo: '${j['modo'] ?? ''}',
+      serverTime: '${j['serverTime'] ?? ''}',
+      hojaNombre: '${hoja['nombre'] ?? ''}',
+      columnas: cols,
+      campos: campos,
+      advertencias: SheetConfig._list(j['advertencias']),
+      escrituraHabilitada: j['escrituraHabilitada'] == true,
+      faltantesEscritura: SheetConfig._list(j['faltantesEscritura']),
+      config: cfg,
+      liberacionesHoy:
+          ((j['resumen'] as Map?)?['liberacionesHoy'] as num?)?.toInt() ?? 0,
+      filas: (j['filas'] as List? ?? []).map((e) {
+        final m = Map<String, dynamic>.from(e as Map);
+        return Solicitud(
+          id: m['id'] as String?,
+          fila: (m['fila'] as num).toInt(),
+          huella: '${m['huella'] ?? ''}',
+          lista: m['lista'] == true,
+          nuevo: m['nuevo'] == true,
+          v: (m['v'] as List).map((x) => '${x ?? ''}').toList(),
+        );
+      }).toList(),
+    );
+    for (final s in data.filas) {
+      s.estado = data._estadoDe(s);
+      s.categoria = data._categoriaDe(s);
+      s.textoBusqueda = normalizar(s.v.join(' '));
+    }
+    return data;
+  }
+
+  /// Valor de un campo lógico (OT, CODIGO, ...). Vacío si la columna no existe.
+  String val(Solicitud s, String campo) {
+    final i = campos[campo];
+    if (i == null || i >= s.v.length) return '';
+    return s.v[i].trim();
+  }
+
+  EstadoQC _estadoDe(Solicitud s) {
+    final e = normalizar(val(s, 'ESTADO'));
+    if (config.estadosPendientes.map(normalizar).contains(e)) {
+      return EstadoQC.pendiente;
+    }
+    if (e == normalizar(config.estadoObservado)) return EstadoQC.observado;
+    if (e == normalizar(config.estadoLiberado)) return EstadoQC.liberado;
+    return EstadoQC.otro;
+  }
+
+  Categoria _categoriaDe(Solicitud s) {
+    final p = normalizar(val(s, 'PROCESO'));
+    if (config.palabrasFundicion.any((k) => k.isNotEmpty && p.contains(normalizar(k)))) {
+      return Categoria.fundicion;
+    }
+    if (config.palabrasMetalmecanica.any((k) => k.isNotEmpty && p.contains(normalizar(k)))) {
+      return Categoria.metalmecanica;
+    }
+    return Categoria.otros;
+  }
+
+  int contar(EstadoQC e) => filas.where((s) => s.estado == e).length;
+  int get nuevas => filas.where((s) => s.nuevo).length;
+}
+
+class HistItem {
+  final Map<String, String> m;
+  HistItem(this.m);
+  String operator [](String k) => m[k] ?? '';
+  factory HistItem.fromJson(Map<String, dynamic> j) =>
+      HistItem(j.map((k, v) => MapEntry(k, '${v ?? ''}')));
+}
+
+/// Resultado de un registro de liberación.
+class LiberacionResult {
+  final bool ok;
+  final String code;
+  final String message;
+  final List<String> escritos;
+  final List<String> omitidos;
+  final String estado;
+  LiberacionResult(this.ok, this.code, this.message, this.escritos, this.omitidos, this.estado);
+}

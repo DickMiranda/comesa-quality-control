@@ -1,0 +1,267 @@
+import 'package:flutter/material.dart';
+
+import '../main.dart';
+import '../models.dart';
+import '../state.dart';
+import '../theme.dart';
+
+/// Formulario de liberación. Las cantidades son TOTALES de la solicitud:
+/// se precargan con lo ya registrado y el inspector las ajusta (liberación parcial,
+/// re-inspección de piezas observadas, etc.).
+class LiberarScreen extends StatefulWidget {
+  final SheetData d;
+  final Solicitud s;
+  const LiberarScreen({super.key, required this.d, required this.s});
+  @override
+  State<LiberarScreen> createState() => _LiberarScreenState();
+}
+
+class _LiberarScreenState extends State<LiberarScreen> {
+  final _form = GlobalKey<FormState>();
+  late final TextEditingController _lib, _obs, _nota;
+  late DateTime _fecha;
+  late TimeOfDay _hora;
+  String? _inspector;
+  bool _guardando = false;
+
+  SheetData get d => widget.d;
+  Solicitud get s => widget.s;
+  double? get _solicitada => parseNum(d.val(s, 'CANT'));
+
+  @override
+  void initState() {
+    super.initState();
+    _lib = TextEditingController(text: d.val(s, 'CANT_LIB'));
+    _obs = TextEditingController(text: d.val(s, 'CANT_OBS'));
+    _nota = TextEditingController(text: d.val(s, 'OBS'));
+    final p = ahoraPeru();
+    _fecha = DateTime(p.year, p.month, p.day);
+    _hora = TimeOfDay(hour: p.hour, minute: p.minute);
+    final ult = appState.ultimoInspector;
+    if (ult != null && d.config.inspectores.contains(ult)) _inspector = ult;
+  }
+
+  @override
+  void dispose() {
+    _lib.dispose();
+    _obs.dispose();
+    _nota.dispose();
+    super.dispose();
+  }
+
+  double _n(TextEditingController c) => parseNum(c.text) ?? 0;
+
+  String? _validarCant(String? v) {
+    final t = (v ?? '').trim();
+    if (t.isEmpty) return null;
+    final n = parseNum(t);
+    if (n == null || n < 0) return 'Número inválido';
+    return null;
+  }
+
+  String? _validarSuma() {
+    final sol = _solicitada;
+    final total = _n(_lib) + _n(_obs);
+    if (total <= 0) return 'Ingrese una cantidad liberada u observada.';
+    if (sol == null) return 'La cantidad solicitada no es numérica. Revise con PCP.';
+    if (total > sol + 1e-9) return 'Liberada + observada (${fmtNum(total)}) supera lo solicitado (${fmtNum(sol)}).';
+    return null;
+  }
+
+  Future<void> _guardar() async {
+    if (!_form.currentState!.validate()) return;
+    final err = _validarSuma();
+    if (err != null) {
+      _alerta('Revise las cantidades', err, false);
+      return;
+    }
+    final lib = _n(_lib), obs = _n(_obs);
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Confirmar registro'),
+        content: Text('OT ${d.val(s, 'OT')} · ${d.val(s, 'CODIGO')}\n\n'
+            'Liberada: ${fmtNum(lib)}   Observada: ${fmtNum(obs)}\n'
+            'Fecha: ${dmy(_fecha)}  Hora: ${two(_hora.hour)}:${two(_hora.minute)}\n'
+            'Inspector: $_inspector\n\nSe escribirá en el Excel original.'),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('CANCELAR')),
+          FilledButton(
+            style: FilledButton.styleFrom(minimumSize: const Size(120, 44)),
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('GUARDAR'),
+          ),
+        ],
+      ),
+    );
+    if (ok != true) return;
+    setState(() => _guardando = true);
+    try {
+      await appState.setUltimoInspector(_inspector!);
+      final r = await appState.api.liberar(
+        s: s,
+        d: d,
+        cantLiberada: lib,
+        cantObservada: obs,
+        fecha: ymd(_fecha),
+        hora: '${two(_hora.hour)}:${two(_hora.minute)}',
+        inspector: _inspector!,
+        observacion: _nota.text.trim(),
+      );
+      await appState.refresh(silent: true);
+      if (!mounted) return;
+      if (r.ok) {
+        await _alerta('Liberación registrada',
+            '${r.message}\n\nEstado escrito: ${r.estado}${r.omitidos.isEmpty ? '' : '\nNotas: ${r.omitidos.join('; ')}'}', true);
+        if (mounted) Navigator.of(context).pop();
+      } else {
+        await _alerta('No se registró', '${r.message}\n\n(Código: ${r.code})', false);
+      }
+    } catch (e) {
+      if (mounted) await _alerta('Error de conexión', '$e\n\nNo se confirmó la escritura. Actualice y verifique antes de reintentar.', false);
+    } finally {
+      if (mounted) setState(() => _guardando = false);
+    }
+  }
+
+  Future<void> _alerta(String t, String m, bool ok) => showDialog<void>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          icon: Icon(ok ? Icons.check_circle : Icons.error, color: ok ? verdeComesa : rojo, size: 48),
+          title: Text(t),
+          content: Text(m),
+          actions: [TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('ACEPTAR'))],
+        ),
+      );
+
+  @override
+  Widget build(BuildContext context) {
+    final sol = _solicitada;
+    final pendiente = sol == null ? null : sol - _n(_lib) - _n(_obs);
+    return Scaffold(
+      appBar: AppBar(title: const Text('Registrar liberación')),
+      body: AbsorbPointer(
+        absorbing: _guardando,
+        child: Form(
+          key: _form,
+          child: ListView(padding: const EdgeInsets.all(16), children: [
+            Card(
+              margin: EdgeInsets.zero,
+              child: ListTile(
+                leading: const CircleAvatar(backgroundColor: azulComesa, child: Icon(Icons.assignment, color: Colors.white)),
+                title: Text('OT ${d.val(s, 'OT')} · ${d.val(s, 'CODIGO')}', style: const TextStyle(fontWeight: FontWeight.w800)),
+                subtitle: Text('${d.val(s, 'DESCRIPCION')}\nSolicitada: ${d.val(s, 'CANT')}  ·  Fila ${s.fila}'),
+                isThreeLine: true,
+              ),
+            ),
+            const SizedBox(height: 14),
+            const Text('Cantidades totales de la solicitud', style: TextStyle(fontWeight: FontWeight.w700)),
+            const SizedBox(height: 8),
+            Row(children: [
+              Expanded(
+                child: TextFormField(
+                  controller: _lib,
+                  keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                  decoration: const InputDecoration(labelText: '1. Cantidad liberada', prefixIcon: Icon(Icons.verified, color: verdeComesa)),
+                  validator: _validarCant,
+                  onChanged: (_) => setState(() {}),
+                ),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: TextFormField(
+                  controller: _obs,
+                  keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                  decoration: const InputDecoration(labelText: '2. Cantidad observada', prefixIcon: Icon(Icons.report_problem, color: rojo)),
+                  validator: _validarCant,
+                  onChanged: (_) => setState(() {}),
+                ),
+              ),
+            ]),
+            const SizedBox(height: 6),
+            if (pendiente != null)
+              Text(
+                pendiente < 0 ? 'Excede lo solicitado en ${fmtNum(-pendiente)}' : 'Pendiente por inspeccionar: ${fmtNum(pendiente)}',
+                style: TextStyle(color: pendiente < 0 ? rojo : null, fontWeight: FontWeight.w600),
+              ),
+            const SizedBox(height: 14),
+            Row(children: [
+              Expanded(
+                child: _Selector(
+                  icon: Icons.event,
+                  label: '3. Fecha de liberación',
+                  value: dmy(_fecha),
+                  onTap: () async {
+                    final x = await showDatePicker(
+                        context: context, initialDate: _fecha, firstDate: DateTime(2024), lastDate: DateTime(2030));
+                    if (x != null) setState(() => _fecha = x);
+                  },
+                ),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: _Selector(
+                  icon: Icons.schedule,
+                  label: '4. Hora de liberación',
+                  value: '${two(_hora.hour)}:${two(_hora.minute)}',
+                  onTap: () async {
+                    final x = await showTimePicker(
+                      context: context,
+                      initialTime: _hora,
+                      builder: (c, w) => MediaQuery(data: MediaQuery.of(c).copyWith(alwaysUse24HourFormat: true), child: w!),
+                    );
+                    if (x != null) setState(() => _hora = x);
+                  },
+                ),
+              ),
+            ]),
+            const Padding(
+              padding: EdgeInsets.only(top: 4),
+              child: Text('Hora local de Perú, completada automáticamente. Revísela antes de guardar.', style: TextStyle(fontSize: 12)),
+            ),
+            const SizedBox(height: 14),
+            DropdownButtonFormField<String>(
+              value: _inspector,
+              isExpanded: true,
+              decoration: const InputDecoration(labelText: '5. Liberado por', prefixIcon: Icon(Icons.badge)),
+              items: d.config.inspectores.map((n) => DropdownMenuItem(value: n, child: Text(n))).toList(),
+              onChanged: (v) => setState(() => _inspector = v),
+              validator: (v) => v == null ? 'Seleccione el inspector' : null,
+            ),
+            const SizedBox(height: 14),
+            TextFormField(
+              controller: _nota,
+              maxLines: 3,
+              maxLength: 500,
+              decoration: const InputDecoration(labelText: '6. Observaciones', prefixIcon: Icon(Icons.comment), alignLabelWithHint: true),
+            ),
+            const SizedBox(height: 10),
+            FilledButton.icon(
+              icon: _guardando
+                  ? const SizedBox(width: 22, height: 22, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white))
+                  : const Icon(Icons.save),
+              label: Text(_guardando ? 'GUARDANDO EN EL EXCEL…' : 'GUARDAR LIBERACIÓN'),
+              onPressed: _guardando ? null : _guardar,
+            ),
+          ]),
+        ),
+      ),
+    );
+  }
+}
+
+class _Selector extends StatelessWidget {
+  final IconData icon;
+  final String label, value;
+  final VoidCallback onTap;
+  const _Selector({required this.icon, required this.label, required this.value, required this.onTap});
+  @override
+  Widget build(BuildContext context) => InkWell(
+        onTap: onTap,
+        borderRadius: BorderRadius.circular(10),
+        child: InputDecorator(
+          decoration: InputDecoration(labelText: label, prefixIcon: Icon(icon)),
+          child: Text(value, style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w600)),
+        ),
+      );
+}

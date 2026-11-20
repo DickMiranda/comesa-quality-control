@@ -1,0 +1,153 @@
+import 'dart:convert';
+
+import 'package:flutter/foundation.dart';
+import 'package:http/http.dart' as http;
+import 'package:shared_preferences/shared_preferences.dart';
+
+import 'models.dart';
+
+/// Configuración de conexión. Se puede compilar con:
+///   flutter build apk --dart-define=BACKEND_URL=... --dart-define=APP_KEY=...
+/// y también editar desde la pantalla Ajustes. No contiene credenciales de Google:
+/// las credenciales viven en el backend (Apps Script).
+class AppConfig {
+  static const _defUrl = String.fromEnvironment('BACKEND_URL');
+  static const _defKey = String.fromEnvironment('APP_KEY');
+
+  String url = _defUrl;
+  String key = _defKey;
+
+  bool get configurado => url.startsWith('https://') && key.isNotEmpty;
+
+  Future<void> load() async {
+    final p = await SharedPreferences.getInstance();
+    url = p.getString('backend_url') ?? _defUrl;
+    key = p.getString('app_key') ?? _defKey;
+  }
+
+  Future<void> save(String newUrl, String newKey) async {
+    final p = await SharedPreferences.getInstance();
+    url = newUrl.trim();
+    key = newKey.trim();
+    await p.setString('backend_url', url);
+    await p.setString('app_key', key);
+  }
+}
+
+class ApiException implements Exception {
+  final String code;
+  final String message;
+  ApiException(this.code, this.message);
+  @override
+  String toString() => message;
+}
+
+dynamic _decode(String s) => jsonDecode(s);
+
+class ApiClient {
+  final AppConfig cfg;
+  ApiClient(this.cfg);
+
+  static const _timeout = Duration(seconds: 60);
+
+  Future<Map<String, dynamic>> _get(Map<String, String> params) async {
+    if (!cfg.configurado) {
+      throw ApiException('SIN_CONFIG', 'Configure la URL del backend en Ajustes.');
+    }
+    final uri = Uri.parse(cfg.url).replace(queryParameters: {...params, 'key': cfg.key});
+    final resp = await http.get(uri).timeout(_timeout);
+    return _parse(resp);
+  }
+
+  /// Apps Script responde a POST con una redirección 302; el resultado se lee con GET.
+  Future<Map<String, dynamic>> _post(Map<String, dynamic> body) async {
+    if (!cfg.configurado) {
+      throw ApiException('SIN_CONFIG', 'Configure la URL del backend en Ajustes.');
+    }
+    final client = http.Client();
+    try {
+      final req = http.Request('POST', Uri.parse(cfg.url))
+        ..followRedirects = false
+        ..headers['Content-Type'] = 'text/plain; charset=utf-8'
+        ..body = jsonEncode({...body, 'key': cfg.key});
+      var resp = await http.Response.fromStream(await client.send(req).timeout(_timeout));
+      if (resp.statusCode >= 300 && resp.statusCode < 400) {
+        final loc = resp.headers['location'];
+        if (loc == null) throw ApiException('RED', 'Respuesta de redirección sin destino.');
+        resp = await client.get(Uri.parse(loc)).timeout(_timeout);
+      }
+      return _parse(resp);
+    } finally {
+      client.close();
+    }
+  }
+
+  Future<Map<String, dynamic>> _parse(http.Response resp) async {
+    if (resp.statusCode != 200) {
+      throw ApiException('HTTP_${resp.statusCode}',
+          'El servidor respondió ${resp.statusCode}. Verifique la URL del backend.');
+    }
+    final text = utf8.decode(resp.bodyBytes);
+    if (!text.trimLeft().startsWith('{')) {
+      throw ApiException('RESPUESTA_INVALIDA',
+          'El backend no devolvió datos. ¿La implementación está publicada para "Cualquier usuario"?');
+    }
+    final j = text.length > 50000 ? await compute(_decode, text) : _decode(text);
+    return Map<String, dynamic>.from(j as Map);
+  }
+
+  void _check(Map<String, dynamic> j) {
+    if (j['ok'] != true) {
+      throw ApiException('${j['code'] ?? 'ERROR'}', '${j['message'] ?? 'Error desconocido'}');
+    }
+  }
+
+  /// Devuelve los datos y el JSON crudo (para la caché sin conexión).
+  Future<(SheetData, String)> getData() async {
+    final j = await _get({'action': 'data'});
+    _check(j);
+    return (SheetData.fromJson(j), jsonEncode(j));
+  }
+
+  Future<List<HistItem>> getHistorial({int limit = 300}) async {
+    final j = await _get({'action': 'historial', 'limit': '$limit'});
+    _check(j);
+    return (j['items'] as List)
+        .map((e) => HistItem.fromJson(Map<String, dynamic>.from(e as Map)))
+        .toList();
+  }
+
+  Future<LiberacionResult> liberar({
+    required Solicitud s,
+    required SheetData d,
+    required double cantLiberada,
+    required double cantObservada,
+    required String fecha,
+    required String hora,
+    required String inspector,
+    required String observacion,
+  }) async {
+    final j = await _post({
+      'action': 'liberar',
+      'id': s.id,
+      'huella': s.huella,
+      'fila': s.fila,
+      'cantLiberada': cantLiberada,
+      'cantObservada': cantObservada,
+      'fecha': fecha,
+      'hora': hora,
+      'inspector': inspector,
+      'observacion': observacion,
+      'previo': {'lib': d.val(s, 'CANT_LIB'), 'obs': d.val(s, 'CANT_OBS')},
+    });
+    List<String> l(dynamic v) => (v as List? ?? []).map((e) => '$e').toList();
+    return LiberacionResult(j['ok'] == true, '${j['code'] ?? ''}',
+        '${j['message'] ?? ''}', l(j['escritos']), l(j['omitidos']), '${j['estado'] ?? ''}');
+  }
+
+  Future<List<String>> setInspectores(List<String> nombres) async {
+    final j = await _post({'action': 'setInspectores', 'inspectores': nombres});
+    _check(j);
+    return (j['inspectores'] as List).map((e) => '$e').toList();
+  }
+}
