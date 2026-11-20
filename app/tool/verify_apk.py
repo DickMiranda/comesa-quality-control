@@ -36,6 +36,9 @@ A = aapt2()
 xml = subprocess.run([A, "dump", "xmltree", "--file", "AndroidManifest.xml", apk], capture_output=True, text=True, check=True).stdout
 res = subprocess.run([A, "dump", "resources", apk], capture_output=True, text=True, check=True).stdout
 
+# 0. applicationId fijo: debe ser siempre el mismo para que los celulares acepten actualizaciones
+check(re.search(r'A: package="pe\.comesa\.comesa_qc"', xml) is not None, "applicationId = pe.comesa.comesa_qc")
+
 # 1. Permisos (cada uno por separado) y servicio FCM
 for perm in ("android.permission.INTERNET", "android.permission.POST_NOTIFICATIONS"):
     patron = r'E: uses-permission[^\n]*\n\s*A: [^\n]*:name\(0x01010003\)="%s"' % re.escape(perm)
