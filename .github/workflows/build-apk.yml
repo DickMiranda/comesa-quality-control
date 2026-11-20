@@ -27,6 +27,35 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      # Comprueba que el repositorio contenga TODOS los archivos que usa este workflow.
+      - name: Verificar archivos del repositorio
+        working-directory: .
+        run: |
+          faltan=0
+          for f in \
+            app/pubspec.yaml app/analysis_options.yaml \
+            app/lib/main.dart app/lib/api.dart app/lib/models.dart app/lib/state.dart app/lib/theme.dart \
+            app/lib/push.dart app/lib/notif_routing.dart \
+            app/lib/screens/dashboard.dart app/lib/screens/solicitudes.dart app/lib/screens/detalle.dart \
+            app/lib/screens/liberar.dart app/lib/screens/historial.dart app/lib/screens/ajustes.dart \
+            app/test/widget_test.dart app/test/notificaciones_test.dart \
+            app/tool/prepare_keystore.py app/tool/patch_android.py app/tool/test_patch_android.py \
+            app/tool/verify_apk.py app/tool/verify_signing.py \
+            backend/Code.gs; do
+            if [ ! -f "$f" ]; then echo "::error::Falta el archivo $f en el repositorio"; faltan=1; fi
+          done
+          for d in mipmap-mdpi mipmap-hdpi mipmap-xhdpi mipmap-xxhdpi mipmap-xxxhdpi; do
+            [ -f "app/tool/icons/$d/ic_launcher.png" ] || { echo "::error::Falta app/tool/icons/$d/ic_launcher.png"; faltan=1; }
+          done
+          for d in drawable-mdpi drawable-hdpi drawable-xhdpi drawable-xxhdpi drawable-xxxhdpi; do
+            [ -f "app/tool/notif_icons/$d/ic_stat_comesa.png" ] || { echo "::error::Falta app/tool/notif_icons/$d/ic_stat_comesa.png"; faltan=1; }
+          done
+          if [ "$faltan" = 1 ]; then
+            echo "::error::Suba los archivos indicados (misma ruta que en el zip del proyecto) y vuelva a ejecutar."
+            exit 1
+          fi
+          echo "Todos los archivos necesarios están presentes."
+
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
