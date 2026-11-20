@@ -1,0 +1,110 @@
+# Publica backend/Code.gs en el proyecto Apps Script "COMESA QC Backend." y actualiza el
+# despliegue EXISTENTE del Web App (la URL /exec no cambia). Ejecución manual.
+#
+# Requisitos (una sola vez):
+#   1. API de Apps Script activada: https://script.google.com/home/usersettings
+#   2. Secreto CLASPRC_JSON = contenido de .clasprc.json generado por `npx @google/clasp@2.4.2 login`
+# Usa además los secretos existentes BACKEND_URL (para ubicar el despliegue) y APP_KEY (verificación final).
+#
+# Seguridad: antes de publicar descarga y guarda como artifact el código actual (respaldo para revertir).
+# No toca las propiedades del script (MODO, APP_KEY, FCM...) ni ningún Google Sheets.
+name: Desplegar backend
+
+on:
+  workflow_dispatch:
+    inputs:
+      actualizar_webapp:
+        description: 'Actualizar también el despliegue del Web App (misma URL)'
+        type: boolean
+        default: true
+
+concurrency:
+  group: desplegar-backend
+  cancel-in-progress: false
+
+env:
+  SCRIPT_ID: 1RJiOwHL846c4zd7QcLWaCMhgUyFhszrSr-2aVDq9EyqGglXdJQvAgYzB
+
+jobs:
+  desplegar:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Validar secretos
+        env:
+          CLASPRC_JSON: ${{ secrets.CLASPRC_JSON }}
+          BACKEND_URL: ${{ secrets.BACKEND_URL }}
+          APP_KEY: ${{ secrets.APP_KEY }}
+        run: |
+          faltan=""
+          [ -n "$CLASPRC_JSON" ] || faltan="$faltan CLASPRC_JSON(contenido de .clasprc.json de 'npx @google/clasp@2.4.2 login')"
+          [ -n "$BACKEND_URL" ] || faltan="$faltan BACKEND_URL"
+          [ -n "$APP_KEY" ] || faltan="$faltan APP_KEY"
+          if [ -n "$faltan" ]; then echo "::error::Faltan secretos:$faltan"; exit 1; fi
+          printf '%s' "$CLASPRC_JSON" | python3 -c "import json,sys; j=json.load(sys.stdin); assert j.get('token',{}).get('refresh_token'), 'sin refresh_token'" \
+            || { echo "::error::CLASPRC_JSON no es un .clasprc.json válido (debe contener token.refresh_token)"; exit 1; }
+          DEP=$(python3 -c "import re,os; m=re.search(r'/macros/s/([A-Za-z0-9_-]+)/exec', os.environ['BACKEND_URL']); print(m.group(1) if m else '')")
+          [ -n "$DEP" ] || { echo "::error::BACKEND_URL no tiene el formato https://script.google.com/macros/s/<ID>/exec"; exit 1; }
+          echo "DEPLOYMENT_ID=$DEP" >> "$GITHUB_ENV"
+          echo "::add-mask::$DEP"
+          echo "Secretos completos."
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Instalar clasp
+        env:
+          CLASPRC_JSON: ${{ secrets.CLASPRC_JSON }}
+        run: |
+          npm install -g @google/clasp@2.4.2 >/dev/null
+          printf '%s' "$CLASPRC_JSON" > ~/.clasprc.json && chmod 600 ~/.clasprc.json
+          clasp --version
+
+      - name: Respaldo del código actual de Apps Script
+        run: |
+          mkdir -p respaldo && cd respaldo
+          printf '{"scriptId":"%s"}' "$SCRIPT_ID" > .clasp.json
+          clasp pull 2>&1 | tee ../pull.log || true
+          if grep -qi "has not enabled the Apps Script API\|User has not enabled" ../pull.log; then
+            echo "::error::Active la API de Apps Script en https://script.google.com/home/usersettings (cuenta dickmiranda17@gmail.com) y vuelva a ejecutar."
+            exit 1
+          fi
+          ls -la
+          ls *.gs *.js *.json 2>/dev/null | grep -v '^.clasp.json$' | grep -q . || { echo "::error::No se pudo descargar el código actual (ver registro de clasp)."; exit 1; }
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: respaldo-apps-script-${{ github.run_number }}
+          path: respaldo/
+          include-hidden-files: false
+          retention-days: 90
+
+      - name: Publicar código (HEAD)
+        run: |
+          mkdir -p gas && cp backend/Code.gs backend/appsscript.json gas/
+          cd gas && printf '{"scriptId":"%s"}' "$SCRIPT_ID" > .clasp.json
+          clasp push -f
+          echo "Código publicado en Apps Script (versión HEAD). El disparador de 5 minutos ya usa este código."
+
+      - name: Actualizar despliegue del Web App (misma URL)
+        if: ${{ inputs.actualizar_webapp }}
+        run: |
+          cd gas
+          clasp deployments | tee ../deployments.log
+          grep -q "$DEPLOYMENT_ID" ../deployments.log || { echo "::error::El despliegue de BACKEND_URL no existe en este proyecto."; exit 1; }
+          clasp deploy --deploymentId "$DEPLOYMENT_ID" --description "COMESA QC ${GITHUB_SHA::7} (GitHub Actions #${GITHUB_RUN_NUMBER})"
+
+      - name: Verificar el Web App desplegado (solo lectura)
+        env:
+          BACKEND_URL: ${{ secrets.BACKEND_URL }}
+          APP_KEY: ${{ secrets.APP_KEY }}
+        run: python3 backend/tools/diagnostico_backend.py
+
+      - name: Borrar credenciales temporales
+        if: always()
+        run: rm -f ~/.clasprc.json

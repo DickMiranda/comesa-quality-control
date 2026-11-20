@@ -83,7 +83,7 @@ function buildOriginal() {
 /* ---------------- Contexto Apps Script ---------------- */
 const TEST_ID = '1k7WU2mX62Zs2OonfcZNHzhtA4T1DMMWqqCd7v0MRLoc';
 const ORIG_ID = '1vMPySaCKDNzZVLfpTunzAKmS3QiBFLE9EK0Ux7mWea0';
-let ORIG, FILES, PROPS, FCM_SENT, FCM_FAIL = 0;
+let ORIG, FILES, PROPS, FCM_SENT, FCM_FAIL = 0, ABIERTOS = [];
 const { privateKey } = crypto.generateKeyPairSync('rsa', { modulusLength: 2048 });
 const PEM = privateKey.export({ type: 'pkcs8', format: 'pem' });
 
@@ -98,7 +98,7 @@ function makeContext() {
   const ctx = {
     console, Logger: { log: () => {} },
     SpreadsheetApp: {
-      openById: id => { if (!FILES[id]) throw new Error('No existe ' + id); return FILES[id]; },
+      openById: id => { ABIERTOS.push(id); if (!FILES[id]) throw new Error('No existe ' + id); return FILES[id]; },
       create: name => { const id = 'AUX' + Object.keys(FILES).length; const ss = new MockSS(id, name, [new MockSheet('Hoja 1', [], [], id)]); FILES[id] = ss; return ss; },
       flush: () => {}, DataValidationCriteria: { VALUE_IN_LIST: 'VALUE_IN_LIST' }
     },
@@ -410,6 +410,37 @@ console.log('\n[9c] verificarProduccion(): solo lectura');
   sheet2026().protegidas = [V.loadSource_().fields.LIB_POR + 1];
   r = V.verificarProduccion();
   ok(r.resultado === 'NO ACTIVAR PRODUCCION' && r.permisosEscritura.LIB_POR === 'SIN PERMISO', 'Columna protegida → "NO ACTIVAR PRODUCCION" (LIB_POR: SIN PERMISO)');
+}
+
+console.log('\n[9d] Tareas remotas desde CONFIG (sin abrir el editor)');
+{
+  const R = makeContext(); R.instalar(); const aux = FILES[PROPS.AUX_ID]; const cfg = aux.getSheetByName('CONFIG');
+  const setFlag = (k, v) => { const row = cfg.g.findIndex(r => r[0] && r[0].v === k); if (row >= 0) cfg.g[row][1].v = v; else cfg.appendRow([k, v]); };
+  const flag = k => (cfg.g.find(r => r[0] && r[0].v === k) || [])[1].v;
+  const logs = tipo => aux.getSheetByName('LOG').g.filter(r => r[1] && r[1].v === tipo);
+  const before = snapshot();
+  R.revisarNuevasSolicitudes();
+  ok(PROPS.MODO === 'PRUEBA' && logs('VERIFICACION_PRODUCCION').length === 0, 'Sin indicadores: no hace nada');
+  setFlag('VERIFICAR_PRODUCCION', 'SI'); R.revisarNuevasSolicitudes();
+  ok(PROPS.MODO === 'PRUEBA' && logs('VERIFICACION_PRODUCCION').length === 1 && /^HECHO .* LISTO PARA PRODUCCION$/.test(flag('VERIFICAR_PRODUCCION')),
+    'VERIFICAR_PRODUCCION=SI → resultado en LOG, MODO sigue PRUEBA: "' + flag('VERIFICAR_PRODUCCION') + '"');
+  R.revisarNuevasSolicitudes();
+  ok(logs('VERIFICACION_PRODUCCION').length === 1, 'Se ejecuta una sola vez');
+  sheet2026().protegidas = [R.loadSource_().fields.OBS + 1];
+  setFlag('ACTIVAR_PRODUCCION', 'SI'); R.revisarNuevasSolicitudes();
+  ok(PROPS.MODO === 'PRUEBA' && /^RECHAZADO/.test(flag('ACTIVAR_PRODUCCION')) && logs('PRODUCCION_RECHAZADA').length === 1,
+    'ACTIVAR con columna protegida → RECHAZADO, MODO sigue PRUEBA');
+  sheet2026().protegidas = [];
+  setFlag('ACTIVAR_PRODUCCION', 'SI'); R.revisarNuevasSolicitudes();
+  ok(PROPS.MODO === 'PRODUCCION' && /^HECHO .*MODO PRODUCCION$/.test(flag('ACTIVAR_PRODUCCION')) && logs('PRODUCCION_ACTIVADA').length === 1,
+    'ACTIVAR con verificación LISTO → MODO PRODUCCION');
+  ABIERTOS = []; const dg = get(R, { action: 'diagnostico' });
+  ok(dg.modo === 'PRODUCCION' && ABIERTOS.includes(ORIG_ID) && !ABIERTOS.includes(TEST_ID) && dg.archivo && dg.archivoId && dg.version === '1.1.0',
+    'En PRODUCCION abre el ID del Sheet original (no la copia) y el diagnóstico informa archivo y versión');
+  ok(snapshot() === before && origWrites().length === 0, 'Ninguna tarea remota escribió en el Excel de PCP');
+  ok(aux.getSheets().some(s => /^REGISTROS_\d{8}_\d{6}$/.test(s.getName())), 'Al activar, la línea base anterior se archiva (sin avisos masivos)');
+  R.revisarNuevasSolicitudes();
+  ok(FCM_SENT.length === 0, 'Tras activar, las solicitudes existentes no generan notificaciones');
 }
 
 console.log('\n[10] Auditoría estática del código');

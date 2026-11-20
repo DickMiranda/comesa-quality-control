@@ -47,6 +47,12 @@ p, dg = resumen["ping"], resumen["diagnostico"]
 print("\n=== PING ===")
 print("versión backend:", p.get("version"), "| MODO:", p.get("modo"), "| hora servidor:", p.get("serverTime"))
 print("\n=== DIAGNÓSTICO ===")
+if dg.get("archivo"):
+    aid = dg.get("archivoId", "")
+    destino = "ORIGINAL" if aid == "1vMPySaCKDNzZVLfpTunzAKmS3QiBFLE9EK0Ux7mWea0" else ("COPIA DE PRUEBA" if aid == "1k7WU2mX62Zs2OonfcZNHzhtA4T1DMMWqqCd7v0MRLoc" else "OTRO")
+    print("archivo leído:", dg["archivo"], "| ID:", aid, "→", destino)
+else:
+    print("archivo leído: (el Web App desplegado es anterior a v1.1.0 y no lo informa)")
 print("MODO:", dg.get("modo"), "| hoja:", dg.get("hoja"), "| fila encabezado:", dg.get("filaEncabezado"),
       "| filas con solicitudes:", dg.get("totalFilas"))
 print("escritura habilitada:", dg.get("escrituraHabilitada"), "| columnas de Calidad faltantes:", dg.get("faltantesEscritura"))

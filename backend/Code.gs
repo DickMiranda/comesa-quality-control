@@ -15,7 +15,7 @@
  */
 
 var QC = {
-  VERSION: '1.0.0',
+  VERSION: '1.1.0',
   TZ: 'America/Lima',
   TOPIC: 'nuevas_solicitudes',
   CANAL_ANDROID: 'nuevas_solicitudes',
@@ -170,7 +170,8 @@ function apiData_() {
 function apiDiagnostico_() {
   var ctx = loadSource_();
   return {
-    ok: true, modo: modo_(), hoja: ctx.sheetName, filaEncabezado: ctx.headerRow,
+    ok: true, version: QC.VERSION, modo: modo_(), archivo: ctx.ss.getName(), archivoId: ctx.ss.getId(),
+    hoja: ctx.sheetName, filaEncabezado: ctx.headerRow,
     totalFilas: ctx.rows.length, campos: ctx.fields, advertencias: ctx.warnings,
     escrituraHabilitada: ctx.missingForWrite.length === 0, faltantesEscritura: ctx.missingForWrite,
     columnas: ctx.headers
@@ -666,6 +667,7 @@ function apiSetInspectores_(b) {
  */
 function revisarNuevasSolicitudes() {
   withLock_(function () {
+    try { tareasRemotas_(); } catch (e) { logAux_('TAREA_REMOTA_ERROR', String(e && e.stack || e)); }
     var ctx = loadSource_();
     var reg = syncRegistry_(ctx);
     var ahora = Date.now();
@@ -867,6 +869,47 @@ function verificarProduccion() {
   };
   Logger.log(JSON.stringify(r, null, 2));
   return r;
+}
+
+/**
+ * Tareas remotas controladas desde la hoja CONFIG de la base auxiliar (las ejecuta el disparador
+ * de 5 minutos, que siempre corre el código más reciente). Permiten administrar el backend sin
+ * abrir el editor de Apps Script:
+ *   VERIFICAR_PRODUCCION = SI → ejecuta verificarProduccion() (solo lectura) y registra el resultado en LOG.
+ *   ACTIVAR_PRODUCCION   = SI → vuelve a verificar y SOLO si el resultado es "LISTO PARA PRODUCCION"
+ *                               cambia MODO a PRODUCCION. Si no, no cambia nada y registra el motivo.
+ * Cada tarea se ejecuta una vez: su valor pasa a "HECHO …" o "RECHAZADO …".
+ */
+function tareasRemotas_() {
+  var cfg = getConfig_();
+  var si = function (k) { return String(cfg[k] || '').trim().toUpperCase() === 'SI'; };
+  if (si('VERIFICAR_PRODUCCION')) {
+    var v = verificarProduccion();
+    logAux_('VERIFICACION_PRODUCCION', JSON.stringify(v));
+    setConfig_('VERIFICAR_PRODUCCION', 'HECHO ' + nowIso_() + ' → ' + v.resultado);
+  }
+  if (si('ACTIVAR_PRODUCCION')) {
+    var w = verificarProduccion();
+    if (w.resultado === 'LISTO PARA PRODUCCION') {
+      setProp_('MODO', 'PRODUCCION');
+      logAux_('PRODUCCION_ACTIVADA', 'MODO=PRODUCCION tras verificación: ' + JSON.stringify(w));
+      setConfig_('ACTIVAR_PRODUCCION', 'HECHO ' + nowIso_() + ' → MODO PRODUCCION');
+    } else {
+      logAux_('PRODUCCION_RECHAZADA', JSON.stringify(w));
+      setConfig_('ACTIVAR_PRODUCCION', 'RECHAZADO ' + nowIso_() + ' → ' + w.resultado + ' (ver LOG)');
+    }
+  }
+}
+
+/** Actualiza el valor de una clave EXISTENTE en CONFIG (base auxiliar). */
+function setConfig_(clave, valor) {
+  var sh = auxSheet_('CONFIG');
+  var n = sh.getLastRow() - 1;
+  if (n <= 0) return;
+  var keys = sh.getRange(2, 1, n, 1).getValues();
+  for (var i = 0; i < keys.length; i++) {
+    if (String(keys[i][0]).trim() === clave) { sh.getRange(i + 2, 2).setValue(valor); return; }
+  }
 }
 
 /** 2) Para pasar al Excel original cuando las pruebas estén conformes. */
