@@ -31,6 +31,11 @@ var QC = {
   ENVIO_TIMEOUT_MS: 10 * 60 * 1000,
   // Escaneo cada 1 minuto con presupuesto diario (cuota gratuita de disparadores: 90 min/día).
   ESCANEO_MINUTOS: 1,
+  // Una solicitud nueva se notifica cuando su contenido se mantuvo igual en dos escaneos seguidos
+  // (PCP terminó de escribirla). Evita avisos por filas a medio llenar o corregidas al momento.
+  ESTABLE_MS: 50 * 1000,
+  // Una fila cuyo contenido cambia en el MISMO lugar (y que estaba activa en el escaneo anterior) es
+  // una corrección de PCP, no una solicitud nueva: conserva su ID, su hora de detección y su aviso.
   PRESUPUESTO_MS_DIA: 70 * 60 * 1000,   // al superar 70 min/día se escanea cada 5 min hasta el día siguiente
   CACHE_TTL_S: 6 * 3600,               // instantáneas para consultas incrementales (máximo de CacheService)
   CACHE_TROZO: 90000,
@@ -85,7 +90,8 @@ var DEFAULT_CONFIG = {
 
 // ENVIO_INICIO: fecha-hora (ms epoch) en que se marcó ENVIANDO; ENVIO_PREVIO: estado anterior al envío.
 var REG_COLS = ['ID', 'HUELLA', 'CLAVE', 'FILA', 'PRIMERA_VEZ', 'NOTIFICADO', 'ESTADO_REG', 'OT', 'CODIGO',
-  'ENVIO_INICIO', 'ENVIO_PREVIO', 'DETECTADO_LIMA'];
+  'ENVIO_INICIO', 'ENVIO_PREVIO', 'DETECTADO_LIMA', 'ULTIMO_CAMBIO'];
+// ULTIMO_CAMBIO: ms epoch del último cambio de contenido visto (para la espera de estabilidad).
 // DETECTADO_LIMA: fecha-hora (America/Lima) en que el sistema vio la solicitud por PRIMERA vez. Se fija una
 // sola vez y nunca se sobrescribe (no depende de la fecha/hora que PCP escribe en las columnas A y B).
 var RESP_COLS = ['FECHA', 'MOTIVO', 'RESULTADO', 'ARCHIVO_ID', 'URL', 'HOJAS', 'FILAS', 'HUELLA_MD5',
@@ -616,10 +622,12 @@ function syncRegistry_(ctx) {
   reg.forEach(function (r) { (byHuella[r.HUELLA] = byHuella[r.HUELLA] || []).push(r); });
   var assigned = {};
   var rowsReady = ctx.rows.filter(function (r) { return r.ready; });
+  reg.forEach(function (r) { r._prevActivo = r.ESTADO_REG === 'ACTIVO'; });
 
   function assign(row, rec, how) {
     used[rec.ID] = true; assigned[row.fila] = rec; rec._match = how;
     if (rec.FILA !== row.fila || rec.HUELLA !== row.huella || rec.ESTADO_REG !== 'ACTIVO' || rec.CLAVE !== row.clave) {
+      if (rec.HUELLA !== row.huella || rec.CLAVE !== row.clave) rec.ULTIMO_CAMBIO = now;
       rec.FILA = row.fila; rec.HUELLA = row.huella; rec.CLAVE = row.clave; rec.ESTADO_REG = 'ACTIVO'; changed = true;
     }
   }
@@ -638,13 +646,26 @@ function syncRegistry_(ctx) {
     if (hit) assign(row, hit, 'FILA_CLAVE');
   });
   var F = ctx.fields;
+  // Corrección en el mismo lugar: la fila estaba activa en el escaneo anterior y ahora su contenido cambió
+  // (PCP corrigió OT/código, o terminó de escribir una fila copiada). No es una solicitud nueva.
+  var correcciones = [];
+  rowsReady.forEach(function (row) {
+    if (assigned[row.fila]) return;
+    var hit = reg.filter(function (r) { return !used[r.ID] && r._prevActivo && r.FILA === row.fila; })[0];
+    if (!hit) return;
+    var antes = hit.OT + '/' + hit.CODIGO;
+    assign(row, hit, 'EDICION');
+    hit.OT = row.display[F.OT]; hit.CODIGO = row.display[F.CODIGO];
+    if (hit.NOTIFICADO === 'SI' || hit.NOTIFICADO === 'BASE') correcciones.push('fila ' + row.fila + ': ' + antes + ' → ' + hit.OT + '/' + hit.CODIGO);
+  });
+  if (correcciones.length) logAux_('CORRECCION_PCP', 'Filas corregidas por PCP (sin nuevo aviso): ' + correcciones.join(', '));
   rowsReady.forEach(function (row) {
     if (assigned[row.fila]) return;
     var rec = {
       ID: Utilities.getUuid(), HUELLA: row.huella, CLAVE: row.clave, FILA: row.fila, PRIMERA_VEZ: now,
       NOTIFICADO: baseline ? 'BASE' : 'NO', ESTADO_REG: 'ACTIVO',
       OT: row.display[F.OT], CODIGO: row.display[F.CODIGO],
-      DETECTADO_LIMA: fechaLima_(now)
+      DETECTADO_LIMA: fechaLima_(now), ULTIMO_CAMBIO: now
     };
     if (!baseline) setProp_('PEND_NOTIF', '1'); // el escaneo rápido no debe saltarse esta solicitud
     reg.push(rec); used[rec.ID] = true; assigned[row.fila] = rec; rec._match = 'NUEVO'; changed = true;
@@ -804,7 +825,12 @@ function escanearYNotificar_() {
       logAux_('FCM_RECUPERADO', 'Envíos interrumpidos recuperados: ' + recuperadas.join(', '));
     }
 
-    var pend = reg.list.filter(function (r) { return r.ESTADO_REG === 'ACTIVO' && esPendienteNotif_(r.NOTIFICADO); });
+    var pend = reg.list.filter(function (r) {
+      if (r.ESTADO_REG !== 'ACTIVO' || !esPendienteNotif_(r.NOTIFICADO)) return false;
+      if (r.NOTIFICADO !== 'NO') return true; // reintentos: sin espera
+      var cambio = Number(r.ULTIMO_CAMBIO) || Number(r.PRIMERA_VEZ) || 0;
+      return ahora - cambio >= QC.ESTABLE_MS;  // aún se está escribiendo: se avisa en el próximo escaneo
+    });
     var quedan = function () {
       var hay = reg.list.some(function (r) { return r.ESTADO_REG === 'ACTIVO' && (esPendienteNotif_(r.NOTIFICADO) || r.NOTIFICADO === 'ENVIANDO'); });
       setProp_('PEND_NOTIF', hay ? '1' : '0');

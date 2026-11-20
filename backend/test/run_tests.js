@@ -94,7 +94,7 @@ let ORIG, FILES, PROPS, FCM_SENT, FCM_FAIL = 0, ABIERTOS = [], CACHE = {}, TRIGG
 const { privateKey } = crypto.generateKeyPairSync('rsa', { modulusLength: 2048 });
 const PEM = privateKey.export({ type: 'pkcs8', format: 'pem' });
 
-function makeContext() {
+function makeContext(opts) {
   WRITES.length = 0; CACHE = {}; TRIGGERS = []; TRIG_CREADOS = 0; ORIG = buildOriginal(); FILES = { [TEST_ID]: ORIG, [ORIG_ID]: ORIG }; PROPS = {}; FCM_SENT = [];
   const toBytes = b => Array.from(b).map(x => (x > 127 ? x - 256 : x));
   const fmt = (d, tz, f) => {
@@ -149,6 +149,8 @@ function makeContext() {
   };
   vm.createContext(ctx);
   vm.runInContext(CODE, ctx);
+  // Secciones [1]–[12]: aviso inmediato (comportamiento previo). La espera de estabilidad real se prueba en [13].
+  if (!(opts && opts.estable)) vm.runInContext('QC.ESTABLE_MS = 0', ctx);
   return ctx;
 }
 
@@ -639,6 +641,51 @@ console.log('\n[12] v1.3.0: hora de detección, notificación completa, escaneo 
     'Acción data (APK actual) sigue funcionando con los mismos campos + d, b, k');
   ok(PROPS.MODO === 'PRODUCCION' && origWrites().length === 0, 'MODO sigue PRODUCCION y nada se escribió en el Excel');
   CD.now = realNow;
+}
+
+console.log('\n[13] v1.3.0: PCP escribiendo/corrigiendo filas → sin avisos duplicados');
+{
+  const N = makeContext({ estable: true }); N.instalar();
+  PROPS.MODO = 'PRODUCCION';
+  N.revisarNuevasSolicitudes();
+  PROPS.FCM_SERVICE_ACCOUNT = JSON.stringify({ project_id: 'comesa-qc', client_email: 'fcm@comesa-qc.iam.gserviceaccount.com', private_key: PEM });
+  ok(vm.runInContext('QC.ESTABLE_MS', N) === 50000, 'Espera de estabilidad configurada: 50 s (dos escaneos de 1 min)');
+  const aux = FILES[PROPS.AUX_ID], regSh = aux.getSheetByName('REGISTROS');
+  const COLS = vm.runInContext('REG_COLS', N), iDet = COLS.indexOf('DETECTADO_LIMA'), iNot = COLS.indexOf('NOTIFICADO'), iEst = COLS.indexOf('ESTADO_REG'), iFila = COLS.indexOf('FILA');
+  const sh = sheet2026();
+  const CD = vm.runInContext('Date', N); let T = Date.parse('2026-11-20T22:04:00Z'); CD.now = () => T;
+  const min = () => { T += 60000; N.revisarNuevasSolicitudes(); };
+  const poner = (r, vals) => Object.keys(vals).forEach(c => { const x = sh.cell(r, +c); x.v = vals[c]; x.s = vals[c]; });
+  const regsFila = f => regSh.g.slice(1).filter(r => r[0].v && Number(r[iFila].v) === f && r[iEst].v === 'ACTIVO');
+  const base = { 1: '26/11', 2: '15:30', 3: 'C. Suarez', 5: '2', 7: 'PLACA', 10: '2', 13: 'Montaje' };
+  const r1 = sh.getLastRow() + 1, r2 = r1 + 1;
+  const n0 = FCM_SENT.length;
+  // Caso real del 20/11 17:04–17:09: PCP escribe una OT equivocada, la corrige, copia la fila y cambia códigos.
+  poner(r1, Object.assign({}, base, { 4: '0548-2026', 6: '8202-241-B-R' })); min();
+  ok(FCM_SENT.length === n0, 'Fila recién escrita: se registra pero aún no se avisa (PCP puede seguir editando)');
+  const det1 = regsFila(r1)[0][iDet].v;
+  poner(r1, { 4: '0541-2026' }); min();
+  ok(FCM_SENT.length === n0 && regsFila(r1).length === 1, 'PCP corrige la OT antes del aviso: misma solicitud, sin aviso todavía');
+  ok(regsFila(r1)[0][iDet].v === det1, 'La hora de detección se conserva tras la corrección');
+  poner(r2, Object.assign({}, base, { 4: '0541-2026', 6: '8202-241-B-R' })); // copia de la fila
+  min();
+  ok(FCM_SENT.length === n0 + 1, 'Fila 1 estable → 1 aviso; la copia recién pegada espera');
+  poner(r1, { 6: '8202-241' }); poner(r2, { 6: '8202-242' }); min();
+  ok(FCM_SENT.length === n0 + 1, 'PCP cambia los códigos: la fila ya avisada NO se vuelve a notificar; la copia espera estabilidad');
+  min();
+  ok(FCM_SENT.length === n0 + 2, 'Copia estable con su código final → 1 aviso (total 2 avisos para 2 solicitudes reales)');
+  const ult = FCM_SENT[FCM_SENT.length - 1];
+  ok(ult.notification.body.indexOf('8202-242') >= 0, 'El aviso muestra el contenido final (8202-242), no el intermedio');
+  min(); min(); min();
+  ok(FCM_SENT.length === n0 + 2 && regsFila(r1).length === 1 && regsFila(r2).length === 1, 'Escaneos posteriores: sin duplicados, 1 registro por fila');
+  // Una solicitud nueva genuina en otra fila se sigue notificando con normalidad
+  poner(r2 + 1, Object.assign({}, base, { 4: '0800-2026', 6: 'Z-9' })); min(); min();
+  ok(FCM_SENT.length === n0 + 3, 'Solicitud nueva real en fila nueva → 1 aviso (~1 min después de escribirla)');
+  // Fila vaciada y reutilizada más tarde (no en el mismo minuto) → es una solicitud nueva y SÍ se avisa
+  [4, 6].forEach(c => { const x = sh.cell(r2 + 1, c); x.v = ''; x.s = ''; }); min();
+  poner(r2 + 1, Object.assign({}, base, { 4: '0801-2026', 6: 'Z-10' })); min(); min();
+  ok(FCM_SENT.length === n0 + 4, 'Fila borrada y reutilizada en otro escaneo → se trata como nueva y se avisa');
+  ok(/CORRECCION_PCP/.test(JSON.stringify(aux.getSheetByName('LOG').g)), 'Corrección registrada en el LOG (trazabilidad)');
 }
 
 console.log('\n[10] Auditoría estática del código');
