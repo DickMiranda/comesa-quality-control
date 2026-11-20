@@ -862,7 +862,7 @@ function verificarProduccion() {
   var ok = faltan.length === 0 && Object.keys(permisos).every(function (k) { return permisos[k] === 'PUEDE EDITAR'; });
   var r = {
     resultado: ok ? 'LISTO PARA PRODUCCION' : 'NO ACTIVAR PRODUCCION',
-    modoActual: modo_(), cuentaBackend: Session.getEffectiveUser().getEmail() || '(propietario del proyecto Apps Script)',
+    modoActual: modo_(), cuentaBackend: 'propietario del proyecto Apps Script (ejecuta como USER_DEPLOYING)',
     archivo: ss.getName(), hoja: sh.getName(), filaEncabezado: hd.row, filasConDatos: n,
     pendientesPorLiberar: pend, columnasCalidadNoReconocidas: faltan, permisosEscritura: permisos,
     advertencias: hd.warnings, ultimasSolicitudes: ultimas

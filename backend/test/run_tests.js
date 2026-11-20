@@ -126,7 +126,7 @@ function makeContext() {
         return { getResponseCode: () => 200, getContentText: () => '{"name":"projects/comesa-qc/messages/1"}' };
       }
     },
-    Session: { getEffectiveUser: () => ({ getEmail: () => 'dickmiranda17@gmail.com' }) },
+    Session: { getEffectiveUser: () => { throw new Error('Los permisos especificados no son suficientes para llamar a Session.getEffectiveUser. Permisos necesarios: https://www.googleapis.com/auth/userinfo.email'); } },
     ContentService: { MimeType: { JSON: 'json' }, createTextOutput: s => ({ s, setMimeType() { return this; } }) },
     ScriptApp: { getProjectTriggers: () => [], deleteTrigger: () => {}, newTrigger: () => ({ timeBased: () => ({ everyMinutes: () => ({ create: () => {} }) }) }) }
   };
