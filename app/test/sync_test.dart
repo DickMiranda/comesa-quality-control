@@ -50,11 +50,11 @@ void main() {
   group('SyncEngine', () {
     late FalsoBackend be;
     late SyncEngine s;
-    var aplicados = 0, conCambios = 0, cancelados = 0;
+    var conCambios = 0, cancelados = 0;
 
     setUp(() {
       be = FalsoBackend();
-      aplicados = conCambios = cancelados = 0;
+      conCambios = cancelados = 0;
     });
 
     SyncEngine crear(FakeAsync fa) {
@@ -62,7 +62,6 @@ void main() {
       return SyncEngine(
         consultar: be.consultar,
         alAplicar: (_, c) {
-          aplicados++;
           if (c) conCambios++;
         },
         cancelar: () => cancelados++,
