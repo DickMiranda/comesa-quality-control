@@ -34,5 +34,16 @@ for nombre, perms, meta, espera_ok in [
     ok &= bien
     print(("✔" if bien else "✘"), nombre, "| exit", r1.returncode, r2.returncode, "| conteos", cuentas,
           "" if r1.returncode == 0 else "| " + (r1.stderr or r1.stdout).strip().splitlines()[-1])
+# Firma: release usa SOLO la configuración de producción y el keystore viene de KEYSTORE_PATH
+g = open("android/app/build.gradle").read()
+rel = re.search(r"buildTypes\s*\{[\s\S]*?release\s*\{([\s\S]*?)\}", g).group(1)
+for cond, msg in [
+    ("signingConfig = signingConfigs.release" in rel, "release firma con signingConfigs.release"),
+    ("signingConfigs.debug" not in g, "no queda ninguna referencia a la clave debug"),
+    ('System.getenv("KEYSTORE_PATH")' in g and "comesa-release.jks" not in g, "keystore desde KEYSTORE_PATH (fuera del repositorio)"),
+    (g.count("signingConfigs {") == 1, "bloque signingConfigs único tras 2 ejecuciones"),
+]:
+    print(("✔" if cond else "✘"), "firma:", msg)
+    ok &= cond
 print("TODOS OK" if ok else "HAY FALLOS")
 sys.exit(0 if ok else 1)
