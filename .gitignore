@@ -1,0 +1,13 @@
+# Flutter
+app/.dart_tool/
+app/build/
+app/.flutter-plugins
+app/.flutter-plugins-dependencies
+app/android/
+app/ios/
+app/.metadata
+app/pubspec.lock
+# Credenciales: nunca al repositorio
+*.jks
+google-services.json
+*service-account*.json
