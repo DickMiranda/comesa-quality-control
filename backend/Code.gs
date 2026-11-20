@@ -15,7 +15,7 @@
  */
 
 var QC = {
-  VERSION: '1.2.1',
+  VERSION: '1.2.2',
   TZ: 'America/Lima',
   TOPIC: 'nuevas_solicitudes',
   CANAL_ANDROID: 'nuevas_solicitudes',
@@ -897,6 +897,17 @@ function tareasRemotas_() {
     setConfig_('RESPALDAR_AHORA', 'EN CURSO ' + nowIso_());
     var b = respaldarOriginal_('MANUAL', { pruebaRestauracion: true });
     setConfig_('RESPALDAR_AHORA', (b.ok ? 'HECHO ' : 'FALLÓ ') + nowIso_() + ' → ' + b.resultado + ' ' + (b.url || ''));
+  }
+  if (si('PREPARAR_PRODUCCION')) {
+    // Procedimiento previo SIN activar: respaldo PRE_PRODUCCION + restauración + verificación. Nunca cambia MODO.
+    setConfig_('PREPARAR_PRODUCCION', 'EN CURSO ' + nowIso_());
+    var modoAntes = modo_();
+    var pr = respaldarOriginal_('PRE_PRODUCCION', { pruebaRestauracion: true });
+    var pv = verificarProduccion();
+    logAux_('PREPARACION_PRODUCCION', JSON.stringify({ respaldo: pr.resultado, archivoId: pr.archivoId, restauracion: pr.restauracion,
+      verificacion: pv.resultado, modoAntes: modoAntes, modoDespues: modo_() }));
+    setConfig_('PREPARAR_PRODUCCION', 'HECHO ' + nowIso_() + ' → respaldo ' + pr.resultado + ', verificación ' + pv.resultado +
+      ', MODO ' + modo_() + ' (sin cambios)');
   }
   if (si('ACTIVAR_PRODUCCION')) {
     setConfig_('ACTIVAR_PRODUCCION', 'EN CURSO ' + nowIso_());

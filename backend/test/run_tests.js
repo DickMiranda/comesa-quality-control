@@ -443,7 +443,7 @@ console.log('\n[9d] Tareas remotas desde CONFIG (sin abrir el editor)');
   ok(PROPS.MODO === 'PRODUCCION' && /^HECHO .*MODO PRODUCCION/.test(flag('ACTIVAR_PRODUCCION')) && logs('PRODUCCION_ACTIVADA').length === 1,
     'ACTIVAR con verificación LISTO → MODO PRODUCCION');
   ABIERTOS = []; const dg = get(R, { action: 'diagnostico' });
-  ok(dg.modo === 'PRODUCCION' && ABIERTOS.includes(ORIG_ID) && !ABIERTOS.includes(TEST_ID) && dg.archivo && dg.archivoId && dg.version === '1.2.1',
+  ok(dg.modo === 'PRODUCCION' && ABIERTOS.includes(ORIG_ID) && !ABIERTOS.includes(TEST_ID) && dg.archivo && dg.archivoId && dg.version === '1.2.2',
     'En PRODUCCION abre el ID del Sheet original (no la copia) y el diagnóstico informa archivo y versión');
   ok(snapshot() === before && origWrites().length === 0, 'Ninguna tarea remota escribió en el Excel de PCP');
   ok(aux.getSheets().some(s => /^REGISTROS_\d{8}_\d{6}$/.test(s.getName())), 'Al activar, la línea base anterior se archiva (sin avisos masivos)');
@@ -483,6 +483,14 @@ console.log('\n[11] Copias de seguridad del Sheet original');
   ok(snapshot() === before && origWrites().length === 0, 'El respaldo NO escribió en el Excel original');
   ok(PROPS.MODO === 'PRUEBA', 'Respaldar no cambia el MODO');
 
+  // PREPARAR_PRODUCCION: respaldo PRE_PRODUCCION + restauración + verificación, SIN cambiar MODO
+  const nPrev = resp().length;
+  setFlag('PREPARAR_PRODUCCION', 'SI'); B.revisarNuevasSolicitudes();
+  const pp = resp()[resp().length - 1];
+  ok(resp().length === nPrev + 1 && pp[1].v === 'PRE_PRODUCCION' && pp[2].v === 'OK' && /^OK /.test(pp[9].v) && PROPS.MODO === 'PRUEBA' &&
+     /^HECHO .*respaldo OK, verificación LISTO PARA PRODUCCION, MODO PRUEBA \(sin cambios\)$/.test(flag('PREPARAR_PRODUCCION')),
+    'PREPARAR_PRODUCCION → respaldo PRE_PRODUCCION OK + restauración OK + LISTO, MODO sigue PRUEBA');
+  ok(snapshot() === before && origWrites().length === 0, 'PREPARAR_PRODUCCION no escribió en el original');
   // PCP edita una celda durante la copia → la copia refleja el estado actual y se acepta
   MockSheet.onCopy = (src, c) => { if (src.name === '2026') { src.cell(5, 7).s = 'EDITADO POR PCP'; c.cell(5, 7).s = 'EDITADO POR PCP'; } };
   setFlag('RESPALDAR_AHORA', 'SI'); B.revisarNuevasSolicitudes();
