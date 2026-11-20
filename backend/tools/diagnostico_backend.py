@@ -1,0 +1,82 @@
+"""Diagnóstico del Web App de COMESA QC (se ejecuta en GitHub Actions con los secretos BACKEND_URL y APP_KEY).
+
+Consulta el backend DESPLEGADO (el mismo que usa la app Android) y muestra:
+  modo (PRUEBA/PRODUCCION), hoja, filas, columnas de Calidad, últimas solicitudes y pendientes.
+No imprime la URL ni la clave. Usa acciones de lectura (ping, diagnostico, data, historial).
+"""
+import json
+import os
+import sys
+import urllib.parse
+import urllib.request
+
+URL = (os.environ.get("BACKEND_URL") or "").strip()
+KEY = (os.environ.get("APP_KEY") or "").strip()
+faltan = [n for n, v in (("BACKEND_URL", URL), ("APP_KEY", KEY)) if not v]
+if faltan:
+    sys.exit("::error::Faltan secretos: " + ", ".join(faltan))
+print("URL del backend termina en /exec:", URL.endswith("/exec"), "| host:", urllib.parse.urlparse(URL).netloc)
+
+
+def get(action, **extra):
+    q = urllib.parse.urlencode({"action": action, "key": KEY, **extra})
+    req = urllib.request.Request(URL + ("&" if "?" in URL else "?") + q, headers={"User-Agent": "COMESA-QC-diagnostico"})
+    try:
+        with urllib.request.urlopen(req, timeout=120) as r:
+            body = r.read().decode("utf-8")
+            status = r.status
+    except Exception as e:
+        return None, "ERROR DE RED/HTTP: %s" % e
+    if not body.lstrip().startswith("{"):
+        return None, "RESPUESTA NO JSON (HTTP %s): %s" % (status, body[:300].replace(KEY, "***"))
+    return json.loads(body), None
+
+
+resumen = {}
+for action in ("ping", "diagnostico"):
+    j, err = get(action)
+    if err:
+        print("::error::%s → %s" % (action, err))
+        sys.exit(1)
+    if not j.get("ok"):
+        print("::error::%s → %s: %s" % (action, j.get("code"), j.get("message")))
+        sys.exit(1)
+    resumen[action] = j
+
+p, dg = resumen["ping"], resumen["diagnostico"]
+print("\n=== PING ===")
+print("versión backend:", p.get("version"), "| MODO:", p.get("modo"), "| hora servidor:", p.get("serverTime"))
+print("\n=== DIAGNÓSTICO ===")
+print("MODO:", dg.get("modo"), "| hoja:", dg.get("hoja"), "| fila encabezado:", dg.get("filaEncabezado"),
+      "| filas con solicitudes:", dg.get("totalFilas"))
+print("escritura habilitada:", dg.get("escrituraHabilitada"), "| columnas de Calidad faltantes:", dg.get("faltantesEscritura"))
+print("advertencias:", dg.get("advertencias"))
+
+d, err = get("data")
+if err or not d.get("ok"):
+    print("::error::data → %s" % (err or "%s: %s" % (d.get("code"), d.get("message"))))
+    sys.exit(1)
+F = d["campos"]
+filas = d["filas"]
+val = lambda r, c: (r["v"][F[c]] if c in F and F[c] < len(r["v"]) else "").strip()
+pend_vals = [x.strip().upper() for x in d["config"]["estadosPendientes"]]
+pend = [r for r in filas if r.get("id") and val(r, "ESTADO").upper() in pend_vals]
+print("\n=== DATOS QUE RECIBE LA APP ===")
+print("última fila leída:", d["hoja"]["ultimaFila"], "| solicitudes:", len(filas), "| con ID interno:", sum(1 for r in filas if r.get("id")),
+      "| pendientes:", len(pend), "| nuevas (24 h):", sum(1 for r in filas if r.get("nuevo")),
+      "| liberaciones del día (app):", d["resumen"]["liberacionesHoy"])
+print("Últimas 6 solicitudes (fila | fecha | OT | código | estado):")
+for r in filas[-6:]:
+    print("  %s | %s | %s | %s | %s" % (r["fila"], val(r, "FECHA"), val(r, "OT"), val(r, "CODIGO"), val(r, "ESTADO")))
+
+h, err = get("historial", limit="5")
+print("\nHistorial (últimas liberaciones desde la app):", "error " + err if err else len(h.get("items", [])))
+
+modo = dg.get("modo")
+lines = ["### Diagnóstico del backend desplegado", "", "| Dato | Valor |", "|---|---|",
+         "| MODO | **%s** |" % modo, "| Hoja | %s |" % dg.get("hoja"), "| Filas leídas | %s (última fila %s) |" % (len(filas), d["hoja"]["ultimaFila"]),
+         "| Pendientes | %s |" % len(pend), "| Escritura habilitada | %s |" % dg.get("escrituraHabilitada")]
+if os.environ.get("GITHUB_STEP_SUMMARY"):
+    open(os.environ["GITHUB_STEP_SUMMARY"], "a").write("\n".join(lines) + "\n")
+if modo != "PRODUCCION":
+    print("::warning::El backend desplegado está en MODO %s: lee la copia de prueba, no el Sheet original." % modo)

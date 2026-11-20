@@ -11,6 +11,9 @@ name: Compilar APK
 on:
   push:
     branches: [main]
+    paths:                      # solo recompila si cambia la app o este workflow
+      - 'app/**'
+      - '.github/workflows/build-apk.yml'
   workflow_dispatch:
 
 concurrency:

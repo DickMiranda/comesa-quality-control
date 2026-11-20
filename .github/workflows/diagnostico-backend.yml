@@ -1,0 +1,17 @@
+# Diagnóstico de solo lectura del Web App de Apps Script (el mismo backend que usa la app).
+# Ejecutar: Actions → "Diagnóstico backend" → Run workflow.
+name: Diagnóstico backend
+
+on:
+  workflow_dispatch:
+
+jobs:
+  diagnostico:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Consultar Web App (solo lectura)
+        env:
+          BACKEND_URL: ${{ secrets.BACKEND_URL }}
+          APP_KEY: ${{ secrets.APP_KEY }}
+        run: python3 backend/tools/diagnostico_backend.py
