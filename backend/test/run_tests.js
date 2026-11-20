@@ -443,7 +443,7 @@ console.log('\n[9d] Tareas remotas desde CONFIG (sin abrir el editor)');
   ok(PROPS.MODO === 'PRODUCCION' && /^HECHO .*MODO PRODUCCION/.test(flag('ACTIVAR_PRODUCCION')) && logs('PRODUCCION_ACTIVADA').length === 1,
     'ACTIVAR con verificación LISTO → MODO PRODUCCION');
   ABIERTOS = []; const dg = get(R, { action: 'diagnostico' });
-  ok(dg.modo === 'PRODUCCION' && ABIERTOS.includes(ORIG_ID) && !ABIERTOS.includes(TEST_ID) && dg.archivo && dg.archivoId && dg.version === '1.2.0',
+  ok(dg.modo === 'PRODUCCION' && ABIERTOS.includes(ORIG_ID) && !ABIERTOS.includes(TEST_ID) && dg.archivo && dg.archivoId && dg.version === '1.2.1',
     'En PRODUCCION abre el ID del Sheet original (no la copia) y el diagnóstico informa archivo y versión');
   ok(snapshot() === before && origWrites().length === 0, 'Ninguna tarea remota escribió en el Excel de PCP');
   ok(aux.getSheets().some(s => /^REGISTROS_\d{8}_\d{6}$/.test(s.getName())), 'Al activar, la línea base anterior se archiva (sin avisos masivos)');
@@ -464,11 +464,20 @@ console.log('\n[11] Copias de seguridad del Sheet original');
   ok(/^HECHO .* OK/.test(flag('RESPALDAR_AHORA')) && r0 && r0[2].v === 'OK' && r0[8].v === 'SI' && /^OK /.test(r0[9].v),
     'RESPALDAR_AHORA → respaldo OK, legible y con restauración verificada: ' + (r0 && r0[9].v));
   const bk = FILES[r0[3].v];
-  ok(bk && bk.getSheets().map(x => x.getName()).join() === 'INFO_RESPALDO,2026,Hoja 4,HISTORIAL_APP', 'Respaldo contiene todas las hojas + HISTORIAL_APP: ' + (bk && bk.getSheets().map(x => x.getName()).join(', ')));
+  ok(bk && bk.getSheets().map(x => x.getName()).join() === 'INFO_RESPALDO,2026,2026 (VALORES),Hoja 4,Hoja 4 (VALORES),HISTORIAL_APP', 'Respaldo contiene cada hoja + su capa (VALORES) + HISTORIAL_APP: ' + (bk && bk.getSheets().map(x => x.getName()).join(', ')));
   const h2026 = B.huellaHoja_(bk.getSheetByName('2026')), o2026 = B.huellaHoja_(sheet2026());
   ok(h2026.md5 === o2026.md5 && h2026.filas === o2026.filas && h2026.columnas === 24, 'Huella idéntica al original (' + h2026.filas + ' filas x ' + h2026.columnas + ' col., md5 ' + h2026.md5.slice(0, 8) + '…)');
   ok(bk.getSheetByName('2026').g.some(r => r.some(c => c.f && c.f.startsWith('=IFERROR'))), 'Las fórmulas se copian como fórmulas (PESO LIBERADO)');
   ok(bk.getSheetByName('2026').dv.length > 0, 'Las validaciones (lista de ESTADO) se copian');
+  ok(B.huellaValores_(bk.getSheetByName('2026 (VALORES)')).md5 === B.huellaValores_(sheet2026()).md5, 'Capa VALORES idéntica a lo que se ve en el original');
+  // Caso real detectado en el original: celda con =AI(...) cuyo resultado la copia no recalcula
+  MockSheet.onCopy = (src, c) => { if (src.name === '2026' && c.name.startsWith('Copia de 2026')) { const x = c.cell(87, 5); x.s = x.f || '=AI("…")'; } };
+  setFlag('RESPALDAR_AHORA', 'SI'); B.revisarNuevasSolicitudes();
+  const rAI = resp()[resp().length - 1];
+  MockSheet.onCopy = null;
+  ok(rAI[2].v === 'OK' && B.huellaValores_(FILES[rAI[3].v].getSheetByName('2026 (VALORES)')).md5 === B.huellaValores_(sheet2026()).md5,
+    'Fórmula no recalculable en la copia (=AI): la capa VALORES preserva el valor que ve PCP');
+  const last = () => resp()[resp().length - 1];
   const rest = FILES[r0[9].v.split(' ')[1]];
   ok(rest && B.huellaHoja_(rest.getSheetByName('2026')).md5 === o2026.md5, 'Restauración de prueba en un Sheets NUEVO reproduce el original');
   ok(snapshot() === before && origWrites().length === 0, 'El respaldo NO escribió en el Excel original');
@@ -477,16 +486,16 @@ console.log('\n[11] Copias de seguridad del Sheet original');
   // PCP edita una celda durante la copia → la copia refleja el estado actual y se acepta
   MockSheet.onCopy = (src, c) => { if (src.name === '2026') { src.cell(5, 7).s = 'EDITADO POR PCP'; c.cell(5, 7).s = 'EDITADO POR PCP'; } };
   setFlag('RESPALDAR_AHORA', 'SI'); B.revisarNuevasSolicitudes();
-  ok(resp()[1][2].v === 'OK' && /cambió durante la copia/.test(resp()[1][11].v), 'Edición de PCP durante la copia: detectada y verificada contra el estado actual');
+  ok(last()[2].v === 'OK' && /cambió durante la copia/.test(last()[11].v), 'Edición de PCP durante la copia: detectada y verificada contra el estado actual');
   // Copia corrupta → falla y BLOQUEA la activación
   MockSheet.onCopy = (src, c) => { if (src.name === '2026') c.cell(10, 4).s = 'CORRUPTO'; };
   setFlag('ACTIVAR_PRODUCCION', 'SI'); B.revisarNuevasSolicitudes();
-  ok(PROPS.MODO === 'PRUEBA' && /^RECHAZADO .*respaldo previo fallido/.test(flag('ACTIVAR_PRODUCCION')) && resp()[2][2].v === 'FALLIDO',
+  ok(PROPS.MODO === 'PRUEBA' && /^RECHAZADO .*respaldo previo fallido/.test(flag('ACTIVAR_PRODUCCION')) && last()[2].v === 'FALLIDO',
     'Respaldo corrupto → FALLIDO y producción BLOQUEADA (MODO sigue PRUEBA)');
   // Error al crear el respaldo → bloquea
   MockSheet.onCopy = () => { throw new Error('Cuota de Drive excedida'); };
   setFlag('ACTIVAR_PRODUCCION', 'SI'); B.revisarNuevasSolicitudes();
-  ok(PROPS.MODO === 'PRUEBA' && /^RECHAZADO/.test(flag('ACTIVAR_PRODUCCION')) && /Cuota de Drive/.test(resp()[3][11].v), 'Error al copiar → FALLIDO registrado y producción BLOQUEADA');
+  ok(PROPS.MODO === 'PRUEBA' && /^RECHAZADO/.test(flag('ACTIVAR_PRODUCCION')) && /Cuota de Drive/.test(last()[11].v), 'Error al copiar → FALLIDO registrado y producción BLOQUEADA');
   MockSheet.onCopy = null;
   // Activación correcta: respaldo PRE_PRODUCCION íntegro antes de cambiar MODO
   setFlag('ACTIVAR_PRODUCCION', 'SI'); B.revisarNuevasSolicitudes();

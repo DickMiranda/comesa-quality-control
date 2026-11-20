@@ -15,7 +15,7 @@
  */
 
 var QC = {
-  VERSION: '1.2.0',
+  VERSION: '1.2.1',
   TZ: 'America/Lima',
   TOPIC: 'nuevas_solicitudes',
   CANAL_ANDROID: 'nuevas_solicitudes',
@@ -949,6 +949,14 @@ function huellaHoja_(sh) {
   return { filas: lr, columnas: lc, md5: md5_(partes.join('\u0002')) };
 }
 
+/** Huella de lo que se VE: dimensiones + MD5 de los valores mostrados de todas las celdas. */
+function huellaValores_(sh) {
+  var lr = sh.getLastRow(), lc = sh.getLastColumn();
+  if (lr < 1 || lc < 1) return { filas: Math.max(lr, 0), columnas: Math.max(lc, 0), md5: md5_('vacia') };
+  var d = sh.getRange(1, 1, lr, lc).getDisplayValues();
+  return { filas: lr, columnas: lc, md5: md5_(d.map(function (r) { return r.join('\u0001'); }).join('\u0002')) };
+}
+
 function mismaHuella_(a, b) { return a.filas === b.filas && a.columnas === b.columnas && a.md5 === b.md5; }
 
 function respaldarOriginal_(motivo, opts) {
@@ -969,9 +977,20 @@ function respaldarOriginal_(motivo, opts) {
     src.getSheets().forEach(function (sh) {
       var nombre = sh.getName();
       var antes = huellaHoja_(sh);
+      var antesVal = huellaValores_(sh);
       var copia = sh.copyTo(dst);                                      // copyTo lee el original, escribe en la copia
       copia.setName(nombre);
-      huellas[nombre] = { antes: antes, hoja: sh };
+      // Capa VALORES: lo que se VE en cada celda, como texto. Preserva resultados que una copia no
+      // recalcula igual (p. ej. funciones =AI(...) o externas). Se escribe en el RESPALDO, nunca en el original.
+      var lr = sh.getLastRow(), lc = sh.getLastColumn();
+      var cv = copia.copyTo(dst);
+      cv.setName(nombre + ' (VALORES)');
+      if (lr > 0 && lc > 0) {
+        var rgv = cv.getRange(1, 1, lr, lc);
+        rgv.setNumberFormat('@');
+        rgv.setValues(sh.getRange(1, 1, lr, lc).getDisplayValues());
+      }
+      huellas[nombre] = { antes: antes, antesVal: antesVal, hoja: sh };
     });
     var hist = auxSheet_('HISTORIAL');                                  // historial independiente de la app
     var ch = hist.copyTo(dst);
@@ -991,7 +1010,17 @@ function respaldarOriginal_(motivo, opts) {
         if (ok) out.detalle.push(nombre + ': el original cambió durante la copia; la copia coincide con su estado actual');
       }
       if (!ok) { todoOk = false; out.detalle.push(nombre + ': la huella de la copia NO coincide con el original'); }
-      out.hojas.push({ hoja: nombre, filas: hc ? hc.filas : 0, columnas: hc ? hc.columnas : 0, md5: hc ? hc.md5 : '', integra: ok });
+      // Capa VALORES: debe reproducir exactamente lo que se ve en el original
+      var cvv = re.getSheetByName(nombre + ' (VALORES)');
+      var hv = cvv ? huellaValores_(cvv) : null;
+      var okv = !!hv && mismaHuella_(hv, huellas[nombre].antesVal);
+      if (!okv && hv) {
+        okv = mismaHuella_(hv, huellaValores_(huellas[nombre].hoja));
+        if (okv) out.detalle.push(nombre + ' (VALORES): el original cambió durante la copia; coincide con su estado actual');
+      }
+      if (!okv) { todoOk = false; out.detalle.push(nombre + ' (VALORES): los valores mostrados NO coinciden con el original'); }
+      out.hojas.push({ hoja: nombre, filas: hc ? hc.filas : 0, columnas: hc ? hc.columnas : 0, md5: hc ? hc.md5 : '',
+        md5Valores: hv ? hv.md5 : '', integra: ok && okv });
       filas += hc ? hc.filas : 0;
     });
     out.legible = todoOk && out.hojas.length === src.getSheets().length;
@@ -1017,10 +1046,10 @@ function respaldarOriginal_(motivo, opts) {
       ['Fecha (Lima)', sello],
       ['Motivo', motivo],
       ['Hojas', out.hojas.map(function (h) { return h.hoja + ' ' + h.filas + 'x' + h.columnas; }).join(', ')],
-      ['Huellas MD5', out.hojas.map(function (h) { return h.hoja + '=' + h.md5; }).join(', ')],
+      ['Huellas MD5', out.hojas.map(function (h) { return h.hoja + ' fórmulas=' + h.md5 + ' valores=' + h.md5Valores; }).join(', ')],
       ['Íntegro y legible', out.legible ? 'SI' : 'NO'],
       ['Prueba de restauración', out.restauracion],
-      ['Incluye', 'Todas las hojas del original + HISTORIAL_APP (liberaciones registradas desde la app)'],
+      ['Incluye', 'Cada hoja del original (fórmulas, formatos, validaciones) + "<hoja> (VALORES)" con lo que se ve en cada celda + HISTORIAL_APP'],
       ['Restaurar', 'Abrir este archivo → clic derecho en la pestaña → Copiar en → hoja de cálculo destino. No editar este respaldo.']
     ]);
     out.ok = out.legible && (!opts.pruebaRestauracion || out.restauracion.indexOf('OK') === 0);
@@ -1035,7 +1064,7 @@ function respaldarOriginal_(motivo, opts) {
     var rg = rs.getRange(rs.getLastRow() + 1, 1, 1, RESP_COLS.length);
     rg.setNumberFormat('@');
     rg.setValues([[nowIso_(), motivo, out.resultado, out.archivoId, out.url, out.hojas.length, String(out.filas || 0),
-      out.hojas.map(function (h) { return h.hoja + '=' + h.md5; }).join(' '), out.legible ? 'SI' : 'NO', out.restauracion,
+      out.hojas.map(function (h) { return h.hoja + ' F=' + h.md5 + ' V=' + h.md5Valores; }).join(' '), out.legible ? 'SI' : 'NO', out.restauracion,
       String(out.segundos), out.detalle.join(' | ')].map(String)]);
   } catch (e2) { out.detalle.push('No se pudo registrar en RESPALDOS: ' + e2); out.ok = false; }
   logAux_(out.ok ? 'RESPALDO_OK' : 'RESPALDO_FALLIDO', JSON.stringify(out));

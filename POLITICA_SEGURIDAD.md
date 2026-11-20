@@ -16,8 +16,12 @@ Tras cada escritura se compara la fila completa. Cualquier cambio fuera de la li
 
 ## 2. Copias de seguridad del Excel original
 
-- **Cómo se copia:** cada hoja se copia a un Google Sheets **nuevo**, en el Drive de la cuenta del backend. Se conservan valores, fórmulas, formatos y validaciones, con la misma configuración regional y zona horaria. El original **solo se lee**.
-- **Integridad:** la copia se reabre por ID y se compara con el original mediante una huella MD5 de cada celda (la fórmula si la tiene; si no, el valor mostrado) más sus dimensiones.
+- **Cómo se copia:** cada hoja se copia a un Google Sheets **nuevo**, en el Drive de la cuenta del backend, en **dos capas**:
+  1. **`<hoja>`:** copia fiel con valores, fórmulas, formatos y validaciones, con la misma configuración regional y zona horaria.
+  2. **`<hoja> (VALORES)`:** el valor **exacto que se muestra** en cada celda, guardado como texto. Preserva resultados que una copia no recalcula igual, como la celda E87, que usa una función `=AI(...)` y muestra «1».
+
+  El original **solo se lee**.
+- **Integridad:** la copia se reabre por ID y se compara con el original mediante dos huellas MD5 más las dimensiones: la de **fórmulas** (la fórmula si la celda tiene; si no, el valor mostrado) y la de **valores mostrados** (todas las celdas). Ambas deben coincidir.
 - **Restauración:** se restaura la copia en **otro** Sheets nuevo y se verifica que reproduzca la misma huella. **Nunca** se restaura sobre el original.
 - **Historial independiente:** cada respaldo incluye la hoja `HISTORIAL_APP` con las liberaciones registradas desde la app. Ese historial también vive en la base auxiliar, separada del Excel de PCP.
 - **Registro:** cada respaldo queda en la hoja `RESPALDOS` de la base auxiliar (fecha, motivo, ID, URL, filas, huella, legible, restauración, duración) y en `LOG`.
