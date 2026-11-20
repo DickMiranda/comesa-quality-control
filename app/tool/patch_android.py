@@ -111,39 +111,41 @@ akts = app.endswith(".kts")
 def p_app(s):
     s = re.sub(r"minSdk\s*=\s*flutter\.minSdkVersion", "minSdk = 23", s)
     s = re.sub(r"minSdkVersion\s+flutter\.minSdkVersion", "minSdkVersion 23", s)
+    # Firma de PRODUCCIÓN obligatoria para release: el keystore llega por GitHub Secrets a
+    # $RUNNER_TEMP (KEYSTORE_PATH), nunca al repositorio. Sin keystore, Gradle detiene la
+    # compilación release ("missing required property storeFile"): no hay respaldo con clave debug.
     if akts:
         signing = '''
     signingConfigs {
         create("release") {
-            val ks = file("comesa-release.jks")
-            if (ks.exists()) {
-                storeFile = ks
+            val ksPath = System.getenv("KEYSTORE_PATH")
+            if (!ksPath.isNullOrEmpty() && file(ksPath).exists()) {
+                storeFile = file(ksPath)
                 storePassword = System.getenv("KEYSTORE_PASSWORD")
-                keyAlias = System.getenv("KEY_ALIAS") ?: "comesa"
-                keyPassword = System.getenv("KEYSTORE_PASSWORD")
+                keyAlias = System.getenv("KEY_ALIAS")
+                keyPassword = System.getenv("KEY_PASSWORD")
             }
         }
     }
 '''
-        s = s.replace("signingConfig = signingConfigs.getByName(\"debug\")",
-                      "signingConfig = if (file(\"comesa-release.jks\").exists()) signingConfigs.getByName(\"release\") else signingConfigs.getByName(\"debug\")")
+        s = re.sub(r'signingConfig\s*=\s*signingConfigs\.getByName\("debug"\)',
+                   'signingConfig = signingConfigs.getByName("release")', s)
         gms = '    id("com.google.gms.google-services")\n'
     else:
         signing = '''
     signingConfigs {
         release {
-            def ks = file("comesa-release.jks")
-            if (ks.exists()) {
-                storeFile = ks
+            def ksPath = System.getenv("KEYSTORE_PATH")
+            if (ksPath && file(ksPath).exists()) {
+                storeFile = file(ksPath)
                 storePassword = System.getenv("KEYSTORE_PASSWORD")
-                keyAlias = System.getenv("KEY_ALIAS") ?: "comesa"
-                keyPassword = System.getenv("KEYSTORE_PASSWORD")
+                keyAlias = System.getenv("KEY_ALIAS")
+                keyPassword = System.getenv("KEY_PASSWORD")
             }
         }
     }
 '''
-        s = re.sub(r"signingConfig\s*=?\s*signingConfigs\.debug",
-                   'signingConfig = file("comesa-release.jks").exists() ? signingConfigs.release : signingConfigs.debug', s)
+        s = re.sub(r"signingConfig\s*=?\s*signingConfigs\.debug", "signingConfig = signingConfigs.release", s)
         gms = '    id "com.google.gms.google-services"\n'
     # Desugaring (requerido por flutter_local_notifications)
     if "coreLibraryDesugaringEnabled" not in s:
