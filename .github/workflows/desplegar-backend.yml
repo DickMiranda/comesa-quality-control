@@ -75,7 +75,9 @@ jobs:
             exit 1
           fi
           ls -la
-          ls *.gs *.js *.json 2>/dev/null | grep -v '^.clasp.json$' | grep -q . || { echo "::error::No se pudo descargar el código actual (ver registro de clasp)."; exit 1; }
+          n=$(find . -maxdepth 1 -type f \( -name '*.gs' -o -name '*.js' \) | wc -l)
+          if [ "$n" -lt 1 ] || [ ! -s appsscript.json ]; then echo "::error::No se pudo descargar el código actual (ver registro de clasp)."; exit 1; fi
+          echo "Respaldo listo: $n archivo(s) de código + appsscript.json
 
       - uses: actions/upload-artifact@v4
         with:
