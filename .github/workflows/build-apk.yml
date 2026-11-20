@@ -1,5 +1,11 @@
-# Compila el APK de COMESA QUALITY CONTROL en la nube (gratis en GitHub).
+# Compila, firma con la clave de PRODUCCIÓN y publica el APK de COMESA QUALITY CONTROL.
 # Resultado: pestaña Actions → ejecución → Artifacts → "COMESA-QC-apk".
+#
+# Secretos requeridos (Settings → Secrets and variables → Actions → Secrets):
+#   BACKEND_URL, APP_KEY, GOOGLE_SERVICES_JSON, KEYSTORE_BASE64, KEYSTORE_PASSWORD, KEY_ALIAS
+#   KEY_PASSWORD (opcional: si no existe se usa KEYSTORE_PASSWORD)
+# Variable recomendada (Settings → Secrets and variables → Actions → Variables):
+#   CERT_SHA256 = huella del certificado de producción (bloquea cambios accidentales de clave)
 name: Compilar APK
 
 on:
@@ -7,12 +13,17 @@ on:
     branches: [main]
   workflow_dispatch:
 
+concurrency:
+  group: compilar-apk-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
   build:
     runs-on: ubuntu-latest
     defaults:
       run:
         working-directory: app
+        shell: bash   # bash -eo pipefail: un fallo dentro de una tubería detiene el paso
     steps:
       - uses: actions/checkout@v4
 
@@ -20,6 +31,20 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
+
+      # Primero: todos los secretos y el keystore. Si falta algo, se indica exactamente qué,
+      # antes de gastar minutos en la compilación.
+      - name: Validar secretos y keystore de producción
+        env:
+          BACKEND_URL: ${{ secrets.BACKEND_URL }}
+          APP_KEY: ${{ secrets.APP_KEY }}
+          GOOGLE_SERVICES_JSON: ${{ secrets.GOOGLE_SERVICES_JSON }}
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+          CERT_SHA256: ${{ vars.CERT_SHA256 }}
+        run: python3 tool/prepare_keystore.py
 
       - uses: subosito/flutter-action@v2
         with:
@@ -30,14 +55,10 @@ jobs:
       - name: Generar plataforma Android
         run: flutter create --platforms=android --org pe.comesa --project-name comesa_qc .
 
-      - name: Configuración de Firebase (obligatoria para push)
+      - name: Configuración de Firebase
         env:
           GOOGLE_SERVICES_JSON: ${{ secrets.GOOGLE_SERVICES_JSON }}
         run: |
-          if [ -z "$GOOGLE_SERVICES_JSON" ]; then
-            echo "::error::Falta el secreto GOOGLE_SERVICES_JSON (contenido de google-services.json). Sin él no hay notificaciones push."
-            exit 1
-          fi
           printf '%s' "$GOOGLE_SERVICES_JSON" > android/app/google-services.json
           python3 - <<'PY'
           import json, sys
@@ -51,17 +72,7 @@ jobs:
               sys.exit("::error::El google-services.json no contiene la app Android 'pe.comesa.comesa_qc'. Regístrela en Firebase con ese nombre de paquete.")
           PY
 
-      - name: Keystore de firma (opcional, recomendado)
-        env:
-          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
-        run: |
-          if [ -n "$KEYSTORE_BASE64" ]; then
-            echo "$KEYSTORE_BASE64" | base64 -d > android/app/comesa-release.jks
-          else
-            echo "::warning::Sin KEYSTORE_BASE64: se firma con clave de depuración (para actualizar habrá que desinstalar)."
-          fi
-
-      - name: Probar el parche de Android (combinaciones de permisos)
+      - name: Probar el parche de Android (permisos y firma)
         run: python3 tool/test_patch_android.py
 
       - name: Ajustar proyecto Android
@@ -75,28 +86,46 @@ jobs:
       - name: Pruebas
         run: flutter test
 
-      - name: Compilar APK
+      # versionCode = número de ejecución: siempre creciente, para que Android acepte la actualización.
+      - name: Compilar APK release (firma de producción)
         env:
           KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
-          KEY_ALIAS: comesa
-        run: >
-          flutter build apk --release
-          --dart-define=BACKEND_URL=${{ secrets.BACKEND_URL }}
-          --dart-define=APP_KEY=${{ secrets.APP_KEY }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD || secrets.KEYSTORE_PASSWORD }}
+          BACKEND_URL: ${{ secrets.BACKEND_URL }}
+          APP_KEY: ${{ secrets.APP_KEY }}
+        run: |
+          flutter build apk --release \
+            --build-number=${{ github.run_number }} \
+            --dart-define=BACKEND_URL="$BACKEND_URL" \
+            --dart-define=APP_KEY="$APP_KEY"
 
       - name: Verificar APK release (manifest, canal, ícono, sin claves privadas)
         run: python3 tool/verify_apk.py build/app/outputs/flutter-apk/app-release.apk
 
-      - name: Certificado de firma
-        run: |
-          APKSIGNER=$(ls -d $ANDROID_HOME/build-tools/*/ | sort -V | tail -1)apksigner
-          $APKSIGNER verify --print-certs build/app/outputs/flutter-apk/app-release.apk | grep -E "Signer #1 certificate (DN|SHA-256)"
+      - name: Verificar firma de producción (apksigner)
+        run: python3 tool/verify_signing.py build/app/outputs/flutter-apk/app-release.apk
 
-      - name: Renombrar
-        run: cp build/app/outputs/flutter-apk/app-release.apk build/COMESA-QC.apk
+      - name: Preparar artifact
+        id: art
+        run: |
+          VERSION=$(grep -E '^version:' pubspec.yaml | sed -E 's/version:[[:space:]]*([0-9.]+).*/\1/')
+          NOMBRE="COMESA-QC-v${VERSION}-build${{ github.run_number }}.apk"
+          mkdir -p build/artifact
+          cp build/app/outputs/flutter-apk/app-release.apk "build/artifact/$NOMBRE"
+          (cd build/artifact && sha256sum "$NOMBRE" > "$NOMBRE.sha256")
+          echo "nombre=$NOMBRE" >> "$GITHUB_OUTPUT"
+          echo "### APK publicado: \`$NOMBRE\`" >> "$GITHUB_STEP_SUMMARY"
 
       - uses: actions/upload-artifact@v4
         with:
           name: COMESA-QC-apk
-          path: app/build/COMESA-QC.apk
+          path: |
+            app/build/artifact/*.apk
+            app/build/artifact/*.sha256
           retention-days: 30
+          if-no-files-found: error
+
+      - name: Eliminar keystore temporal
+        if: always()
+        run: rm -f "$RUNNER_TEMP/comesa-release.jks" android/app/google-services.json
