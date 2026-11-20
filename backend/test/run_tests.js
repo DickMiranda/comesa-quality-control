@@ -23,7 +23,7 @@ const blank = () => ({ v: null, s: '', f: '', nf: 'General' });
 class MockSheet {
   constructor(name, cells, dv, ssName) { this.name = name; this.g = cells; this.dv = dv || []; this.ss = ssName; this.frozen = 0; }
   getName() { return this.name; }
-  setName(n) { this.name = n; }
+  setName(n) { this.name = n; return this; }
   setFrozenRows(n) { this.frozen = n; }
   getLastRow() { for (let r = this.g.length; r >= 1; r--) if (this.g[r - 1].some(x => (x.s !== '' && x.s != null) || x.f)) return r; return 0; }
   getLastColumn() { let m = 0; this.g.forEach(row => row.forEach((x, i) => { if ((x.s !== '' && x.s != null) || x.f) m = Math.max(m, i + 1); })); return m; }
@@ -31,6 +31,10 @@ class MockSheet {
   cell(r, c) { while (this.g.length < r) this.g.push([]); const row = this.g[r - 1]; while (row.length < c) row.push(blank()); return row[c - 1]; }
   getRange(r, c, nr, nc) { return new MockRange(this, r, c, nr || 1, nc || 1); }
   appendRow(vals) { this.getRange(this.getLastRow() + 1, 1, 1, vals.length).setValues([vals]); }
+  copyTo(ss) {
+    const c = new MockSheet('Copia de ' + this.name, JSON.parse(JSON.stringify(this.g)), JSON.parse(JSON.stringify(this.dv)), ss.id);
+    ss.sheets.push(c); if (MockSheet.onCopy) MockSheet.onCopy(this, c); return c;
+  }
 }
 class MockRange {
   constructor(sh, r, c, nr, nc) { if (r < 1 || c < 1) throw new Error('rango inválido'); Object.assign(this, { sh, r, c, nr, nc }); }
@@ -72,7 +76,10 @@ class MockSS {
   getSheets() { return this.sheets; }
   getSheetByName(n) { return this.sheets.find(s => s.getName() === n) || null; }
   insertSheet(n) { const s = new MockSheet(n, [], [], this.id); this.sheets.push(s); return s; }
-  getSpreadsheetTimeZone() { return 'America/Lima'; }
+  getSpreadsheetTimeZone() { return this.tz || 'America/Lima'; }
+  setSpreadsheetTimeZone(t) { this.tz = t; }
+  getSpreadsheetLocale() { return this.locale || 'es_PE'; }
+  setSpreadsheetLocale(l) { this.locale = l; }
   deleteSheet() { throw new Error('PROHIBIDO: deleteSheet()'); }
 }
 function buildOriginal() {
@@ -92,14 +99,15 @@ function makeContext() {
   const toBytes = b => Array.from(b).map(x => (x > 127 ? x - 256 : x));
   const fmt = (d, tz, f) => {
     const t = new Date(d.getTime() - 5 * 3600 * 1000); const p = n => String(n).padStart(2, '0');
-    const Y = t.getUTCFullYear(), M = p(t.getUTCMonth() + 1), D = p(t.getUTCDate()), h = p(t.getUTCHours()), m = p(t.getUTCMinutes()), s = p(t.getUTCSeconds());
-    return f.replace("yyyy-MM-dd'T'HH:mm:ss", `${Y}-${M}-${D}T${h}:${m}:${s}`).replace('yyyyMMdd_HHmmss', `${Y}${M}${D}_${h}${m}${s}`).replace('yyyy-MM-dd', `${Y}-${M}-${D}`);
+    return f.replace(/'T'/g, '\u0000').replace('yyyy', t.getUTCFullYear()).replace('MM', p(t.getUTCMonth() + 1)).replace('dd', p(t.getUTCDate()))
+      .replace('HH', p(t.getUTCHours())).replace(/\bH\b/, String(t.getUTCHours())).replace('mm', p(t.getUTCMinutes())).replace('ss', p(t.getUTCSeconds()))
+      .replace(/\u0000/g, 'T');
   };
   const ctx = {
     console, Logger: { log: () => {} },
     SpreadsheetApp: {
       openById: id => { ABIERTOS.push(id); if (!FILES[id]) throw new Error('No existe ' + id); return FILES[id]; },
-      create: name => { const id = 'AUX' + Object.keys(FILES).length; const ss = new MockSS(id, name, [new MockSheet('Hoja 1', [], [], id)]); FILES[id] = ss; return ss; },
+      create: name => { const id = 'NEW' + Object.keys(FILES).length; const ss = new MockSS(id, name, [new MockSheet('Hoja 1', [], [], id)]); FILES[id] = ss; return ss; },
       flush: () => {}, DataValidationCriteria: { VALUE_IN_LIST: 'VALUE_IN_LIST' }
     },
     PropertiesService: { getScriptProperties: () => ({ getProperty: k => (k in PROPS ? PROPS[k] : null), setProperty: (k, v) => { PROPS[k] = String(v); } }) },
@@ -432,10 +440,10 @@ console.log('\n[9d] Tareas remotas desde CONFIG (sin abrir el editor)');
     'ACTIVAR con columna protegida → RECHAZADO, MODO sigue PRUEBA');
   sheet2026().protegidas = [];
   setFlag('ACTIVAR_PRODUCCION', 'SI'); R.revisarNuevasSolicitudes();
-  ok(PROPS.MODO === 'PRODUCCION' && /^HECHO .*MODO PRODUCCION$/.test(flag('ACTIVAR_PRODUCCION')) && logs('PRODUCCION_ACTIVADA').length === 1,
+  ok(PROPS.MODO === 'PRODUCCION' && /^HECHO .*MODO PRODUCCION/.test(flag('ACTIVAR_PRODUCCION')) && logs('PRODUCCION_ACTIVADA').length === 1,
     'ACTIVAR con verificación LISTO → MODO PRODUCCION');
   ABIERTOS = []; const dg = get(R, { action: 'diagnostico' });
-  ok(dg.modo === 'PRODUCCION' && ABIERTOS.includes(ORIG_ID) && !ABIERTOS.includes(TEST_ID) && dg.archivo && dg.archivoId && dg.version === '1.1.0',
+  ok(dg.modo === 'PRODUCCION' && ABIERTOS.includes(ORIG_ID) && !ABIERTOS.includes(TEST_ID) && dg.archivo && dg.archivoId && dg.version === '1.2.0',
     'En PRODUCCION abre el ID del Sheet original (no la copia) y el diagnóstico informa archivo y versión');
   ok(snapshot() === before && origWrites().length === 0, 'Ninguna tarea remota escribió en el Excel de PCP');
   ok(aux.getSheets().some(s => /^REGISTROS_\d{8}_\d{6}$/.test(s.getName())), 'Al activar, la línea base anterior se archiva (sin avisos masivos)');
@@ -443,13 +451,90 @@ console.log('\n[9d] Tareas remotas desde CONFIG (sin abrir el editor)');
   ok(FCM_SENT.length === 0, 'Tras activar, las solicitudes existentes no generan notificaciones');
 }
 
+console.log('\n[11] Copias de seguridad del Sheet original');
+{
+  const B = makeContext(); B.instalar();
+  const aux = FILES[PROPS.AUX_ID]; const cfg = aux.getSheetByName('CONFIG');
+  const setFlag = (k, v) => { const row = cfg.g.findIndex(r => r[0] && r[0].v === k); if (row >= 0) cfg.g[row][1].v = v; else cfg.appendRow([k, v]); };
+  const flag = k => (cfg.g.find(r => r[0] && r[0].v === k) || [])[1].v;
+  const resp = () => aux.getSheetByName('RESPALDOS').g.slice(1).filter(r => r[0] && r[0].v);
+  const before = snapshot();
+  setFlag('RESPALDAR_AHORA', 'SI'); B.revisarNuevasSolicitudes();
+  const r0 = resp()[0];
+  ok(/^HECHO .* OK/.test(flag('RESPALDAR_AHORA')) && r0 && r0[2].v === 'OK' && r0[8].v === 'SI' && /^OK /.test(r0[9].v),
+    'RESPALDAR_AHORA → respaldo OK, legible y con restauración verificada: ' + (r0 && r0[9].v));
+  const bk = FILES[r0[3].v];
+  ok(bk && bk.getSheets().map(x => x.getName()).join() === 'INFO_RESPALDO,2026,Hoja 4,HISTORIAL_APP', 'Respaldo contiene todas las hojas + HISTORIAL_APP: ' + (bk && bk.getSheets().map(x => x.getName()).join(', ')));
+  const h2026 = B.huellaHoja_(bk.getSheetByName('2026')), o2026 = B.huellaHoja_(sheet2026());
+  ok(h2026.md5 === o2026.md5 && h2026.filas === o2026.filas && h2026.columnas === 24, 'Huella idéntica al original (' + h2026.filas + ' filas x ' + h2026.columnas + ' col., md5 ' + h2026.md5.slice(0, 8) + '…)');
+  ok(bk.getSheetByName('2026').g.some(r => r.some(c => c.f && c.f.startsWith('=IFERROR'))), 'Las fórmulas se copian como fórmulas (PESO LIBERADO)');
+  ok(bk.getSheetByName('2026').dv.length > 0, 'Las validaciones (lista de ESTADO) se copian');
+  const rest = FILES[r0[9].v.split(' ')[1]];
+  ok(rest && B.huellaHoja_(rest.getSheetByName('2026')).md5 === o2026.md5, 'Restauración de prueba en un Sheets NUEVO reproduce el original');
+  ok(snapshot() === before && origWrites().length === 0, 'El respaldo NO escribió en el Excel original');
+  ok(PROPS.MODO === 'PRUEBA', 'Respaldar no cambia el MODO');
+
+  // PCP edita una celda durante la copia → la copia refleja el estado actual y se acepta
+  MockSheet.onCopy = (src, c) => { if (src.name === '2026') { src.cell(5, 7).s = 'EDITADO POR PCP'; c.cell(5, 7).s = 'EDITADO POR PCP'; } };
+  setFlag('RESPALDAR_AHORA', 'SI'); B.revisarNuevasSolicitudes();
+  ok(resp()[1][2].v === 'OK' && /cambió durante la copia/.test(resp()[1][11].v), 'Edición de PCP durante la copia: detectada y verificada contra el estado actual');
+  // Copia corrupta → falla y BLOQUEA la activación
+  MockSheet.onCopy = (src, c) => { if (src.name === '2026') c.cell(10, 4).s = 'CORRUPTO'; };
+  setFlag('ACTIVAR_PRODUCCION', 'SI'); B.revisarNuevasSolicitudes();
+  ok(PROPS.MODO === 'PRUEBA' && /^RECHAZADO .*respaldo previo fallido/.test(flag('ACTIVAR_PRODUCCION')) && resp()[2][2].v === 'FALLIDO',
+    'Respaldo corrupto → FALLIDO y producción BLOQUEADA (MODO sigue PRUEBA)');
+  // Error al crear el respaldo → bloquea
+  MockSheet.onCopy = () => { throw new Error('Cuota de Drive excedida'); };
+  setFlag('ACTIVAR_PRODUCCION', 'SI'); B.revisarNuevasSolicitudes();
+  ok(PROPS.MODO === 'PRUEBA' && /^RECHAZADO/.test(flag('ACTIVAR_PRODUCCION')) && /Cuota de Drive/.test(resp()[3][11].v), 'Error al copiar → FALLIDO registrado y producción BLOQUEADA');
+  MockSheet.onCopy = null;
+  // Activación correcta: respaldo PRE_PRODUCCION íntegro antes de cambiar MODO
+  setFlag('ACTIVAR_PRODUCCION', 'SI'); B.revisarNuevasSolicitudes();
+  const ult = resp()[resp().length - 1];
+  ok(PROPS.MODO === 'PRODUCCION' && ult[1].v === 'PRE_PRODUCCION' && ult[2].v === 'OK' && /^OK /.test(ult[9].v),
+    'Con respaldo PRE_PRODUCCION íntegro y restaurable → recién entonces MODO PRODUCCION');
+  ok(origWrites().length === 0, 'Ningún paso de respaldo/activación escribió en el original');
+
+  // Respaldo diario (hora de Lima simulada)
+  const CD = vm.runInContext('Date', B); const realNow = CD.now;
+  const at = iso => { const t = Date.parse(iso); CD.now = () => t; };
+  const n0 = resp().length;
+  at('2026-11-22T02:30:00Z'); B.revisarNuevasSolicitudes();   // 21:30 Lima
+  ok(resp().length === n0, '21:30 Lima: todavía no hace el respaldo diario');
+  at('2026-11-22T03:10:00Z'); B.revisarNuevasSolicitudes();   // 22:10 Lima
+  ok(resp().length === n0 + 1 && resp()[n0][1].v === 'DIARIO' && resp()[n0][2].v === 'OK', '22:10 Lima: respaldo DIARIO OK');
+  at('2026-11-22T04:40:00Z'); B.revisarNuevasSolicitudes();   // 23:40 Lima
+  ok(resp().length === n0 + 1, 'Mismo día: no repite');
+  at('2026-11-23T03:05:00Z'); B.revisarNuevasSolicitudes();   // día siguiente 22:05
+  ok(resp().length === n0 + 2, 'Día siguiente: nuevo respaldo diario (se conservan todos, no se borra ninguno)');
+  CD.now = realNow;
+}
+
 console.log('\n[10] Auditoría estática del código');
-const forbidden = ['.clear(', 'clearContent', 'deleteRow', 'deleteColumn', 'deleteSheet', 'insertColumn', 'insertRow', 'sort(', 'moveRows', 'moveColumns'];
+const forbidden = ['.clear(', 'clearContent', 'clearFormat', 'clearDataValidations', 'deleteRow', 'deleteColumn', 'deleteSheet', 'deleteCells', 'insertColumn', 'insertRow', 'sort(', 'moveRows', 'moveColumns', 'setTrashed', 'removeFile', '.trash', 'replaceAllWith', 'createTextFinder', 'copyValuesToRange', 'copyFormatToRange', '.moveTo('];
 const codeNoComments = CODE.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/.*$/gm, '');
 const hits = forbidden.filter(t => codeNoComments.includes(t));
 ok(hits.length === 0, 'Sin operaciones de borrado/limpieza/inserción en el código' + (hits.length ? ': ' + hits : ''));
 const setters = CODE.split('\n').map((l, i) => [i + 1, l]).filter(([, l]) => /\.(setValue|setValues|setFormulaR1C1|setNumberFormat)\(/.test(l));
-console.log('  Líneas con escritura: ' + setters.map(x => x[0]).join(', '));
+// Cada línea con escritura debe pertenecer a una función autorizada (original: solo writeQcCell_/ensurePesoFormula_).
+const lines = CODE.split('\n');
+const fnDe = n => { for (let i = n - 1; i >= 0; i--) { const m = lines[i].match(/^function ([A-Za-z0-9_]+)\s*\(/); if (m) return m[1]; } return '?'; };
+const DESTINO = {
+  writeQcCell_: 'ORIGINAL (lista blanca de Calidad, celda por celda, sin fórmulas)',
+  ensurePesoFormula_: 'ORIGINAL (solo replica la fórmula de PESO LIBERADO en celda vacía)',
+  ensureAuxSheets_: 'base auxiliar', saveRegistry_: 'base auxiliar', appendHistorial_: 'base auxiliar',
+  apiSetInspectores_: 'base auxiliar', setConfig_: 'base auxiliar', respaldarOriginal_: 'copia de respaldo / base auxiliar'
+};
+const porFn = {};
+setters.forEach(([n]) => { const f = fnDe(n); (porFn[f] = porFn[f] || []).push(n); });
+Object.keys(porFn).forEach(f => console.log('    ' + f + ' (líneas ' + porFn[f].join(', ') + ') → ' + (DESTINO[f] || 'NO AUTORIZADA')));
+ok(Object.keys(porFn).every(f => DESTINO[f]), 'Toda escritura está en una función autorizada');
+const enOriginal = Object.keys(porFn).filter(f => /^ORIGINAL/.test(DESTINO[f]));
+ok(enOriginal.sort().join() === 'ensurePesoFormula_,writeQcCell_', 'Solo writeQcCell_ y ensurePesoFormula_ pueden escribir en el original');
+const cuerpo = name => { const i = CODE.indexOf('function ' + name + '('); return CODE.slice(i, CODE.indexOf('\nfunction ', i + 10)); };
+ok(/QC_WRITABLE\.indexOf\(field\) < 0/.test(cuerpo('writeQcCell_')) && /getFormula\(\)/.test(cuerpo('writeQcCell_')),
+  'writeQcCell_ valida lista blanca y no sobrescribe fórmulas');
+ok(!/setValues/.test(cuerpo('writeQcCell_')) && !/setValues/.test(cuerpo('ensurePesoFormula_')), 'En el original no hay escrituras de rangos completos (setValues)');
 
 console.log(`\nRESULTADO: ${pass} pruebas OK, ${fail} fallidas`);
 process.exit(fail ? 1 : 0);

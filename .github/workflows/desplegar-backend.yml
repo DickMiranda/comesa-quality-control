@@ -78,6 +78,10 @@ jobs:
           n=$(find . -maxdepth 1 -type f \( -name '*.gs' -o -name '*.js' \) | wc -l)
           if [ "$n" -lt 1 ] || [ ! -s appsscript.json ]; then echo "::error::No se pudo descargar el código actual (ver registro de clasp)."; exit 1; fi
           echo "Respaldo listo: $n archivo(s) de código + appsscript.json"
+          find . -maxdepth 1 -type f \( -name '*.js' -o -name '*.gs' -o -name 'appsscript.json' \) -printf '%f\n' | sort | xargs -d '\n' sha256sum | tee SHA256SUMS.txt
+          sha256sum -c SHA256SUMS.txt >/dev/null && echo "Respaldo legible y verificado (SHA-256)."
+          echo "### Respaldo del código Apps Script previo al despliegue" >> "$GITHUB_STEP_SUMMARY"
+          sed 's/^/    /' SHA256SUMS.txt >> "$GITHUB_STEP_SUMMARY"
 
       - uses: actions/upload-artifact@v4
         with:

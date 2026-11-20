@@ -15,7 +15,7 @@
  */
 
 var QC = {
-  VERSION: '1.1.0',
+  VERSION: '1.2.0',
   TZ: 'America/Lima',
   TOPIC: 'nuevas_solicitudes',
   CANAL_ANDROID: 'nuevas_solicitudes',
@@ -81,6 +81,8 @@ var DEFAULT_CONFIG = {
 // ENVIO_INICIO: fecha-hora (ms epoch) en que se marcó ENVIANDO; ENVIO_PREVIO: estado anterior al envío.
 var REG_COLS = ['ID', 'HUELLA', 'CLAVE', 'FILA', 'PRIMERA_VEZ', 'NOTIFICADO', 'ESTADO_REG', 'OT', 'CODIGO',
   'ENVIO_INICIO', 'ENVIO_PREVIO'];
+var RESP_COLS = ['FECHA', 'MOTIVO', 'RESULTADO', 'ARCHIVO_ID', 'URL', 'HOJAS', 'FILAS', 'HUELLA_MD5',
+  'LEGIBLE', 'RESTAURACION', 'SEGUNDOS', 'DETALLE'];
 var HIST_COLS = ['REGISTRADO_EN', 'ID', 'FILA', 'OT', 'CODIGO', 'DESCRIPCION', 'CANT_SOLICITADA',
   'CANT_LIBERADA', 'CANT_OBSERVADA', 'FECHA', 'HORA', 'INSPECTOR', 'OBSERVACION', 'ESTADO',
   'VALORES_PREVIOS', 'RESULTADO', 'DETALLE'];
@@ -464,7 +466,8 @@ function aux_() {
 }
 
 function ensureAuxSheets_(ss) {
-  var spec = { REGISTROS: REG_COLS, HISTORIAL: HIST_COLS, CONFIG: ['CLAVE', 'VALOR'], LOG: ['FECHA', 'TIPO', 'DETALLE'] };
+  var spec = { REGISTROS: REG_COLS, HISTORIAL: HIST_COLS, CONFIG: ['CLAVE', 'VALOR'], LOG: ['FECHA', 'TIPO', 'DETALLE'],
+    RESPALDOS: RESP_COLS };
   Object.keys(spec).forEach(function (name) {
     var sh = ss.getSheetByName(name);
     if (!sh) { sh = ss.insertSheet(name); sh.getRange(1, 1, 1, spec[name].length).setValues([spec[name]]); sh.setFrozenRows(1); }
@@ -666,8 +669,9 @@ function apiSetInspectores_(b) {
  * Solo LEE el Excel original: no escribe nada en él.
  */
 function revisarNuevasSolicitudes() {
+  try { tareasRemotas_(); } catch (e) { logAux_('TAREA_REMOTA_ERROR', String(e && e.stack || e)); }
+  try { respaldoDiarioSiCorresponde_(); } catch (e) { logAux_('RESPALDO_ERROR', String(e && e.stack || e)); }
   withLock_(function () {
-    try { tareasRemotas_(); } catch (e) { logAux_('TAREA_REMOTA_ERROR', String(e && e.stack || e)); }
     var ctx = loadSource_();
     var reg = syncRegistry_(ctx);
     var ahora = Date.now();
@@ -884,21 +888,173 @@ function tareasRemotas_() {
   var cfg = getConfig_();
   var si = function (k) { return String(cfg[k] || '').trim().toUpperCase() === 'SI'; };
   if (si('VERIFICAR_PRODUCCION')) {
+    setConfig_('VERIFICAR_PRODUCCION', 'EN CURSO ' + nowIso_());
     var v = verificarProduccion();
     logAux_('VERIFICACION_PRODUCCION', JSON.stringify(v));
     setConfig_('VERIFICAR_PRODUCCION', 'HECHO ' + nowIso_() + ' → ' + v.resultado);
   }
+  if (si('RESPALDAR_AHORA')) {
+    setConfig_('RESPALDAR_AHORA', 'EN CURSO ' + nowIso_());
+    var b = respaldarOriginal_('MANUAL', { pruebaRestauracion: true });
+    setConfig_('RESPALDAR_AHORA', (b.ok ? 'HECHO ' : 'FALLÓ ') + nowIso_() + ' → ' + b.resultado + ' ' + (b.url || ''));
+  }
   if (si('ACTIVAR_PRODUCCION')) {
+    setConfig_('ACTIVAR_PRODUCCION', 'EN CURSO ' + nowIso_());
+    // Regla: sin copia de seguridad íntegra y restaurable del original, NO se activa producción.
+    var r = respaldarOriginal_('PRE_PRODUCCION', { pruebaRestauracion: true });
+    if (!r.ok) {
+      logAux_('PRODUCCION_RECHAZADA', 'Respaldo previo fallido: ' + JSON.stringify(r));
+      setConfig_('ACTIVAR_PRODUCCION', 'RECHAZADO ' + nowIso_() + ' → respaldo previo fallido (ver LOG y RESPALDOS)');
+      return;
+    }
     var w = verificarProduccion();
-    if (w.resultado === 'LISTO PARA PRODUCCION') {
-      setProp_('MODO', 'PRODUCCION');
-      logAux_('PRODUCCION_ACTIVADA', 'MODO=PRODUCCION tras verificación: ' + JSON.stringify(w));
-      setConfig_('ACTIVAR_PRODUCCION', 'HECHO ' + nowIso_() + ' → MODO PRODUCCION');
-    } else {
+    if (w.resultado !== 'LISTO PARA PRODUCCION') {
       logAux_('PRODUCCION_RECHAZADA', JSON.stringify(w));
       setConfig_('ACTIVAR_PRODUCCION', 'RECHAZADO ' + nowIso_() + ' → ' + w.resultado + ' (ver LOG)');
+      return;
     }
+    withLock_(function () { setProp_('MODO', 'PRODUCCION'); });
+    logAux_('PRODUCCION_ACTIVADA', 'MODO=PRODUCCION. Respaldo previo: ' + r.url + ' | verificación: ' + JSON.stringify(w));
+    setConfig_('ACTIVAR_PRODUCCION', 'HECHO ' + nowIso_() + ' → MODO PRODUCCION (respaldo ' + r.archivoId + ')');
   }
+}
+
+/* =================================================================
+ * COPIAS DE SEGURIDAD DEL SHEET ORIGINAL (solo LECTURA del original)
+ * -----------------------------------------------------------------
+ * - Copia cada hoja del original a un Google Sheets NUEVO (Sheet.copyTo: valores, fórmulas,
+ *   formatos y validaciones), con la misma configuración regional y zona horaria.
+ * - Verifica integridad: reabre la copia por ID y compara una huella MD5 de cada celda
+ *   (fórmula si la tiene; si no, valor mostrado) y las dimensiones, contra el original.
+ * - Prueba de restauración (opcional): restaura la copia en OTRO Sheets nuevo y vuelve a comparar.
+ *   Nunca se restaura sobre el original.
+ * - Incluye una copia del HISTORIAL de liberaciones de la app (historial independiente).
+ * - Registra cada respaldo en la hoja RESPALDOS de la base auxiliar. No borra respaldos.
+ * ================================================================= */
+
+var RESPALDO_PREFIJO = 'COMESA QC - RESPALDO Calidad Solicitud de Liberacion ';
+
+/** Huella de una hoja: dimensiones + MD5 de cada celda (fórmula o valor mostrado). */
+function huellaHoja_(sh) {
+  var lr = sh.getLastRow(), lc = sh.getLastColumn();
+  if (lr < 1 || lc < 1) return { filas: Math.max(lr, 0), columnas: Math.max(lc, 0), md5: md5_('vacia') };
+  var rg = sh.getRange(1, 1, lr, lc);
+  var d = rg.getDisplayValues(), f = rg.getFormulas();
+  var partes = [];
+  for (var i = 0; i < lr; i++) {
+    var fila = [];
+    for (var j = 0; j < lc; j++) fila.push(f[i][j] ? 'F:' + f[i][j] : 'V:' + d[i][j]);
+    partes.push(fila.join('\u0001'));
+  }
+  return { filas: lr, columnas: lc, md5: md5_(partes.join('\u0002')) };
+}
+
+function mismaHuella_(a, b) { return a.filas === b.filas && a.columnas === b.columnas && a.md5 === b.md5; }
+
+function respaldarOriginal_(motivo, opts) {
+  opts = opts || {};
+  var t0 = Date.now();
+  var out = { ok: false, motivo: motivo, resultado: 'FALLIDO', archivoId: '', url: '', hojas: [], legible: false, restauracion: 'NO SOLICITADA', detalle: [] };
+  try {
+    var src = SpreadsheetApp.openById(QC.SHEET_ID_ORIGINAL);           // solo lectura
+    var sello = Utilities.formatDate(new Date(Date.now()), QC.TZ, 'yyyy-MM-dd HHmm');
+    var dst = SpreadsheetApp.create(RESPALDO_PREFIJO + sello + ' (' + motivo + ')');
+    out.archivoId = dst.getId(); out.url = dst.getUrl();
+    dst.setSpreadsheetLocale(src.getSpreadsheetLocale());
+    dst.setSpreadsheetTimeZone(src.getSpreadsheetTimeZone());
+    var info = dst.getSheets()[0];
+    info.setName('INFO_RESPALDO');
+
+    var huellas = {};
+    src.getSheets().forEach(function (sh) {
+      var nombre = sh.getName();
+      var antes = huellaHoja_(sh);
+      var copia = sh.copyTo(dst);                                      // copyTo lee el original, escribe en la copia
+      copia.setName(nombre);
+      huellas[nombre] = { antes: antes, hoja: sh };
+    });
+    var hist = auxSheet_('HISTORIAL');                                  // historial independiente de la app
+    var ch = hist.copyTo(dst);
+    ch.setName('HISTORIAL_APP');
+    SpreadsheetApp.flush();
+
+    // Legibilidad e integridad: reabrir la copia por ID y comparar con el original
+    var re = SpreadsheetApp.openById(out.archivoId);
+    var todoOk = true, filas = 0;
+    Object.keys(huellas).forEach(function (nombre) {
+      var c = re.getSheetByName(nombre);
+      var hc = c ? huellaHoja_(c) : null;
+      var ok = !!hc && mismaHuella_(hc, huellas[nombre].antes);
+      if (!ok && hc) {                                                  // PCP pudo editar durante la copia: comparar con el estado actual
+        var ahora = huellaHoja_(huellas[nombre].hoja);
+        ok = mismaHuella_(hc, ahora);
+        if (ok) out.detalle.push(nombre + ': el original cambió durante la copia; la copia coincide con su estado actual');
+      }
+      if (!ok) { todoOk = false; out.detalle.push(nombre + ': la huella de la copia NO coincide con el original'); }
+      out.hojas.push({ hoja: nombre, filas: hc ? hc.filas : 0, columnas: hc ? hc.columnas : 0, md5: hc ? hc.md5 : '', integra: ok });
+      filas += hc ? hc.filas : 0;
+    });
+    out.legible = todoOk && out.hojas.length === src.getSheets().length;
+    if (!out.legible) out.detalle.push('Copia incompleta o ilegible');
+
+    // Prueba de restauración en un Sheets NUEVO (nunca sobre el original)
+    if (opts.pruebaRestauracion && out.legible) {
+      var rest = SpreadsheetApp.create('COMESA QC - PRUEBA DE RESTAURACION ' + sello + ' (puede archivarse)');
+      rest.setSpreadsheetLocale(re.getSpreadsheetLocale());
+      rest.setSpreadsheetTimeZone(re.getSpreadsheetTimeZone());
+      var rok = true;
+      out.hojas.forEach(function (h) {
+        var r = re.getSheetByName(h.hoja).copyTo(rest);
+        r.setName(h.hoja);
+        if (huellaHoja_(r).md5 !== h.md5) rok = false;
+      });
+      out.restauracion = rok ? 'OK ' + rest.getId() : 'FALLÓ ' + rest.getId();
+      if (!rok) out.detalle.push('La restauración de prueba no reproduce la copia');
+    }
+
+    info.getRange(1, 1, 9, 2).setValues([
+      ['Respaldo de', src.getName() + ' (' + QC.SHEET_ID_ORIGINAL + ')'],
+      ['Fecha (Lima)', sello],
+      ['Motivo', motivo],
+      ['Hojas', out.hojas.map(function (h) { return h.hoja + ' ' + h.filas + 'x' + h.columnas; }).join(', ')],
+      ['Huellas MD5', out.hojas.map(function (h) { return h.hoja + '=' + h.md5; }).join(', ')],
+      ['Íntegro y legible', out.legible ? 'SI' : 'NO'],
+      ['Prueba de restauración', out.restauracion],
+      ['Incluye', 'Todas las hojas del original + HISTORIAL_APP (liberaciones registradas desde la app)'],
+      ['Restaurar', 'Abrir este archivo → clic derecho en la pestaña → Copiar en → hoja de cálculo destino. No editar este respaldo.']
+    ]);
+    out.ok = out.legible && (!opts.pruebaRestauracion || out.restauracion.indexOf('OK') === 0);
+    out.resultado = out.ok ? 'OK' : 'FALLIDO';
+    out.filas = filas;
+  } catch (e) {
+    out.detalle.push(String(e && e.message || e));
+  }
+  out.segundos = Math.round((Date.now() - t0) / 1000);
+  try {
+    var rs = auxSheet_('RESPALDOS');
+    var rg = rs.getRange(rs.getLastRow() + 1, 1, 1, RESP_COLS.length);
+    rg.setNumberFormat('@');
+    rg.setValues([[nowIso_(), motivo, out.resultado, out.archivoId, out.url, out.hojas.length, String(out.filas || 0),
+      out.hojas.map(function (h) { return h.hoja + '=' + h.md5; }).join(' '), out.legible ? 'SI' : 'NO', out.restauracion,
+      String(out.segundos), out.detalle.join(' | ')].map(String)]);
+  } catch (e2) { out.detalle.push('No se pudo registrar en RESPALDOS: ' + e2); out.ok = false; }
+  logAux_(out.ok ? 'RESPALDO_OK' : 'RESPALDO_FALLIDO', JSON.stringify(out));
+  if (out.ok) setProp_('ULTIMO_RESPALDO_OK', String(Date.now()));
+  return out;
+}
+
+/** Respaldo diario automático: una vez por día (Lima) a partir de las 22:00; reintenta cada 30 min si falla. */
+function respaldoDiarioSiCorresponde_() {
+  var ahora = new Date(Date.now());
+  var hoy = Utilities.formatDate(ahora, QC.TZ, 'yyyy-MM-dd');
+  var hora = Number(Utilities.formatDate(ahora, QC.TZ, 'H'));
+  if (hora < 22) return;
+  var ultOk = Number(prop_('ULTIMO_RESPALDO_OK') || 0);
+  if (ultOk && Utilities.formatDate(new Date(ultOk), QC.TZ, 'yyyy-MM-dd') === hoy) return;
+  var ultIntento = Number(prop_('ULTIMO_RESPALDO_INTENTO') || 0);
+  if (Date.now() - ultIntento < 30 * 60 * 1000) return;
+  setProp_('ULTIMO_RESPALDO_INTENTO', String(Date.now()));
+  respaldarOriginal_('DIARIO', { pruebaRestauracion: false });
 }
 
 /** Actualiza el valor de una clave EXISTENTE en CONFIG (base auxiliar). */
