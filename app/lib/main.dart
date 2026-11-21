@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 
 import 'constantes.dart';
@@ -33,6 +35,9 @@ Future<void> main() async {
     appState.medidor.marcarPrimeraPantalla();
     appState.cargarDatosLocales();
   });
+  // Respaldo: si Android retrasa la primera pantalla (p. ej. app abierta con la pantalla
+  // bloqueada), los datos se cargan igual a los 3 s. La llamada es idempotente.
+  Timer(const Duration(seconds: 3), appState.cargarDatosLocales);
   // Canal, permiso Android 13+, topic y toques en notificaciones: no bloquean el arranque.
   Push.init(
     activo: appState.pushActivo,

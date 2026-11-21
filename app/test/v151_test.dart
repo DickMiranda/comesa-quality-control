@@ -149,6 +149,18 @@ void main() {
       a.sync.detener();
     });
 
+    test('la carga de datos locales es idempotente (primera pantalla + respaldo de 3 s)', () async {
+      await cache.guardar(respuestaSintetica(filas: 20));
+      SharedPreferences.setMockInitialValues(prefsV150());
+      final a = AppState(cache: cache);
+      await a.init();
+      await Future.wait([a.cargarDatosLocales(), a.cargarDatosLocales()]);
+      await a.cargarDatosLocales();
+      expect(a.data!.filas.length, 20);
+      expect(a.cargandoCache, isFalse);
+      a.sync.detener();
+    });
+
     test('sin conexión y sin datos guardados: nunca se informa «cero pendientes»', () {
       final vacio = SheetData.fromJson(respuestaSintetica(filas: 0));
       expect(modoResumen(data: null, confirmadoConServidor: false, sincronizando: false), ModoResumen.sinDatos);

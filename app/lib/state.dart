@@ -59,6 +59,7 @@ class AppState extends ChangeNotifier {
   bool cargandoCache = true;
   final Completer<void> _cacheLista = Completer<void>();
   Future<void> get cacheLista => _cacheLista.future;
+  bool _cargaIniciada = false;
 
   /// v1.5.1: última vez que el servidor confirmó los datos guardados (de una sesión anterior).
   DateTime? datosConfirmadosEn;
@@ -91,6 +92,8 @@ class AppState extends ChangeNotifier {
   /// Paso 2 (DESPUÉS de la primera pantalla): migra la caché antigua si hace falta, la lee y
   /// procesa en un isolate, y recién entonces inicia la sincronización (incremental si hay caché).
   Future<void> cargarDatosLocales() async {
+    if (_cargaIniciada) return; // idempotente: primera pantalla o respaldo de 3 s, lo que ocurra antes
+    _cargaIniciada = true;
     try {
       final p = await SharedPreferences.getInstance();
       await cacheLocal.migrarSiHaceFalta(p);
