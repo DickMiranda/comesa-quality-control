@@ -145,7 +145,7 @@ class AvisoConexion extends StatelessWidget {
         if (appState.datosSinConfirmar) {
           final (_, _, texto) = descripcionEstado(appState);
           return _barra(Icons.history, ambar,
-              '$texto. Las cifras pueden no estar al día hasta que el servidor responda.');
+              '${texto.replaceFirst(RegExp(r'…$'), '')}. Las cifras pueden no estar al día hasta que el servidor responda.');
         }
         if (s.estado == EstadoConexion.sinConexion && appState.prefs.avisoErroresSync) {
           final (_, color, texto) = descripcionEstado(appState);

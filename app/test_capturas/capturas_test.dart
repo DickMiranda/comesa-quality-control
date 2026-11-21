@@ -52,7 +52,7 @@ void main() {
 
   setUpAll(() async {
     final flutter = Platform.environment['FLUTTER_ROOT'] ?? '';
-    await cargarFuente('Roboto', [
+    for (final familia in ['FlutterTest', 'Roboto']) await cargarFuente(familia, [
       '/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf',
       '/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf',
     ]);
