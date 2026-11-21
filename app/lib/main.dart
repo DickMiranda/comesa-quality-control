@@ -1,7 +1,6 @@
 import 'package:flutter/material.dart';
 
 import 'constantes.dart';
-import 'models.dart';
 import 'notif_routing.dart';
 import 'push.dart';
 import 'screens/ajustes.dart';
@@ -11,6 +10,7 @@ import 'screens/gerencial.dart';
 import 'screens/historial.dart';
 import 'screens/mas.dart';
 import 'screens/notificaciones.dart';
+import 'screens/pendientes.dart';
 import 'screens/solicitudes.dart';
 import 'state.dart';
 import 'theme.dart';
@@ -199,7 +199,7 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
     if (!_visitadas.contains(i)) return const SizedBox.shrink();
     return switch (i) {
       0 => DashboardScreen(onIrSolicitudes: () => _ir(2)),
-      1 => SolicitudesScreen(key: const PageStorageKey('pendientes'), titulo: 'Solicitudes pendientes', inicial: Filtro(estado: EstadoQC.pendiente), enTab: true),
+      1 => PendientesScreen(onVerTodas: () => _ir(2)),
       2 => SolicitudesScreen(key: const PageStorageKey('todas'), titulo: 'Liberaciones', inicial: Filtro(), enTab: true),
       3 => const GerencialScreen(),
       4 => const HistorialScreen(),

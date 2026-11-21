@@ -158,3 +158,4 @@ void main() {
     expect(textoDuracion(const Duration(hours: 50)), '2 d 2 h');
   });
 }
+

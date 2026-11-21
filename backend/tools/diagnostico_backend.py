@@ -144,6 +144,33 @@ else:
         b = (dd["kpi"]["total"], dd["kpi"]["liberadas"], dd["kpi"]["observadas"], dd["kpi"]["pendientes"])
         print("  filtro %-9s backend %s · python %s → %s" % (nombre, b, e, "COINCIDE" if b == e else "DIFERENTE"))
     if not ok_kpi: print("::warning::KPI del dashboard difieren del cálculo independiente")
+    # v1.5.0: pendientes por día (fecha DECLARADA) vs cálculo independiente
+    pc = (dash.get("pendientes") or {}).get("conteos")
+    if pc:
+        hoy = dt.datetime.utcnow() - dt.timedelta(hours=5); hoy_d = hoy.date(); ayer_d = hoy_d - dt.timedelta(days=1)
+        def hdec(r):
+            f = fecha_txt(val(r, "FECHA"), anio)
+            if not f: return None
+            m = re.match(r"^(\d{1,2})[:.](\d{2})", val(r, "HORA_SOL"))
+            hh, mm = (int(m.group(1)), int(m.group(2))) if m and int(m.group(1)) < 24 and int(m.group(2)) < 60 else (0, 0)
+            return (hoy - dt.datetime(f.year, f.month, f.day, hh, mm)).total_seconds() / 3600
+        pend = [r for r in listas if est(r) == "PENDIENTE"]
+        fx = [fecha_txt(val(r, "FECHA"), anio) for r in pend]
+        exp_c = {"hoy": sum(1 for f in fx if f == hoy_d), "ayer": sum(1 for f in fx if f == ayer_d),
+                 "anteriores": sum(1 for f in fx if f and f < ayer_d), "sinFecha": sum(1 for f in fx if not f),
+                 "mas48": sum(1 for r in pend if (hdec(r) or -1) >= 48), "mas72": sum(1 for r in pend if (hdec(r) or -1) >= 72)}
+        back_c = {k: pc.get(k) for k in exp_c}
+        print("pendientes por día · backend %s · python %s → %s" % (back_c, exp_c, "COINCIDE" if back_c == exp_c else "DIFERENTE"))
+
+esc = dg.get("escaneo")
+if esc:
+    print("\n=== ESCANEO Y CUOTA (v1.5.0) ===")
+    print("uso hoy %.1f min (%.1f %%) · proyección %.1f min · riesgo %s · nivel %s · cada %s min" % (
+        esc["usoHoyMs"] / 60000, esc["pctUsado"], esc["proyeccionMs"] / 60000, esc["riesgo"], esc["nivel"], esc["intervaloMin"]))
+    print("ejecutadas %s · omitidas %s · fallidas %s · ocupadas %s · promedio %s ms · máximo %s ms" % (
+        esc["ejecutadas"], esc["omitidas"], esc["fallidas"], esc["ocupadas"], esc["promedioMs"], esc["maximoMs"]))
+    print("rápidas %s · verificaciones %s · completas %s · nuevas %s · pendientes de aviso %s · FCM error %s · horario %s" % (
+        esc["rapidas"], esc["verificaciones"], esc["completas"], esc["nuevasDetectadas"], esc["pendientesAviso"], esc["fcmError"], esc["horario"]))
 
 rs, errr = get("respaldos")
 print("\n=== CENTRO DE RESPALDOS ===")

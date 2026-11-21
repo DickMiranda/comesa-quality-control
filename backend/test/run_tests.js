@@ -40,7 +40,7 @@ class MockRange {
   constructor(sh, r, c, nr, nc) { if (r < 1 || c < 1) throw new Error('rango inválido'); Object.assign(this, { sh, r, c, nr, nc }); }
   map(fn) { const out = []; for (let i = 0; i < this.nr; i++) { const row = []; for (let j = 0; j < this.nc; j++) row.push(fn(this.sh.cell(this.r + i, this.c + j), this.r + i, this.c + j)); out.push(row); } return out; }
   getValues() { return this.map(x => x.v && x.v.d ? new Date(Date.UTC(x.v.d[0], x.v.d[1] - 1, x.v.d[2], 5)) : (x.v && x.v.t != null ? x.v.t / 1440 : (x.v == null ? '' : x.v))); }
-  getDisplayValues() { return this.map(x => x.s == null ? '' : String(x.s)); }
+  getDisplayValues() { if (this.sh.ss === 'ORIG') CELDAS_ORIG.n += this.nr * this.nc; return this.map(x => x.s == null ? '' : String(x.s)); }
   getDisplayValue() { return this.getDisplayValues()[0][0]; }
   getFormulas() { return this.map(x => x.f || ''); }
   getFormula() { return this.getFormulas()[0][0]; }
@@ -90,6 +90,7 @@ function buildOriginal() {
 /* ---------------- Contexto Apps Script ---------------- */
 const TEST_ID = '1k7WU2mX62Zs2OonfcZNHzhtA4T1DMMWqqCd7v0MRLoc';
 const ORIG_ID = '1vMPySaCKDNzZVLfpTunzAKmS3QiBFLE9EK0Ux7mWea0';
+const CELDAS_ORIG = { n: 0 };
 let DRIVE = {}, DRIVE_OPS = [], MAIL_OK = false, MAILS = [], DRIVE_SEQ = 0;
 const VER = (CODE.match(/VERSION: '([^']+)'/) || [])[1];
 let ORIG, FILES, PROPS, FCM_SENT, FCM_FAIL = 0, ABIERTOS = [], CACHE = {}, TRIGGERS = [], TRIG_SEQ = 0, TRIG_CREADOS = 0;
@@ -146,7 +147,7 @@ function makeContext(opts) {
         DRIVE[id] = { id, name, mimeType: 'application/vnd.google-apps.spreadsheet', parents: ['root'], trashed: false, createdTime: new Date().toISOString(), quotaBytesUsed: '250000' }; return ss; },
       flush: () => {}, DataValidationCriteria: { VALUE_IN_LIST: 'VALUE_IN_LIST' }
     },
-    PropertiesService: { getScriptProperties: () => ({ getProperty: k => (k in PROPS ? PROPS[k] : null), setProperty: (k, v) => { PROPS[k] = String(v); }, deleteProperty: k => { delete PROPS[k]; } }) },
+    PropertiesService: { getScriptProperties: () => ({ getProperty: k => (k in PROPS ? PROPS[k] : null), setProperty: (k, v) => { PROPS[k] = String(v); }, deleteProperty: k => { delete PROPS[k]; }, setProperties: o => { Object.keys(o).forEach(k => { PROPS[k] = String(o[k]); }); }, getKeys: () => Object.keys(PROPS) }) },
     LockService: { getScriptLock: () => ({ tryLock: () => true, releaseLock: () => {} }) },
     CacheService: { getScriptCache: () => ({
       get: k => (k in CACHE ? CACHE[k] : null), put: (k, v) => { CACHE[k] = String(v); }, remove: k => { delete CACHE[k]; },
@@ -190,6 +191,9 @@ function makeContext(opts) {
   vm.runInContext(CODE, ctx);
   // Secciones [1]–[12]: aviso inmediato (comportamiento previo). La espera de estabilidad real se prueba en [13].
   if (!(opts && opts.estable)) vm.runInContext('QC.ESTABLE_MS = 0', ctx);
+  // Secciones previas a v1.5.0: horario de avisos de 24 h y presupuesto sin límite (el planificador y el
+  // horario reales se prueban en [17]).
+  if (!(opts && opts.v15)) vm.runInContext("QC.NOTIF_INICIO = '00:00'; QC.NOTIF_FIN = '23:59'; DEFAULT_CONFIG.NOTIF_INICIO = '00:00'; DEFAULT_CONFIG.NOTIF_FIN = '23:59'; QC.PRESUPUESTO_MS_DIA = 1e12; QC.TAREAS_CADA_MIN = 1; QC.DISPARADOR_CADA_MIN = 1;", ctx);
   return ctx;
 }
 
@@ -396,7 +400,7 @@ addRow('0900-2026', 'INT-1', 2);
 let threw = false; try { G.revisarNuevasSolicitudes(); } catch (e) { threw = true; }
 G.sendFcm_ = realSend;
 let st = estadoDe('0900-2026');
-ok(threw && st.n === 'ENVIANDO' && st.inicio instanceof vm.runInContext('Date', G) && st.previo === 'NO', 'Ejecución interrumpida: queda ENVIANDO con fecha-hora de inicio y estado previo');
+ok((threw || logs2(G, 'ESCANEO_ERROR') >= 1) && st.n === 'ENVIANDO' && st.inicio instanceof vm.runInContext('Date', G) && st.previo === 'NO', 'Ejecución interrumpida: queda ENVIANDO con fecha-hora de inicio y estado previo');
 G.revisarNuevasSolicitudes();
 ok(FCM_SENT.length === sentBefore && estadoDe('0900-2026').n === 'ENVIANDO', 'Antes del plazo (10 min) NO se reenvía: protección contra duplicados');
 const CDate = vm.runInContext('Date', G); const realNow = CDate.now; let desfase = 11 * 60 * 1000; CDate.now = () => realNow() + desfase;
@@ -567,13 +571,13 @@ console.log('\n[11] Copias de seguridad del Sheet original');
   const CD = vm.runInContext('Date', B); const realNow = CD.now;
   const at = iso => { const t = Date.parse(iso); CD.now = () => t; };
   const n0 = resp().length;
-  at('2026-11-22T02:30:00Z'); B.revisarNuevasSolicitudes();   // 21:30 Lima
+  at('2026-12-03T02:30:00Z'); B.revisarNuevasSolicitudes();   // 21:30 Lima
   ok(resp().length === n0, '21:30 Lima: todavía no hace el respaldo diario');
-  at('2026-11-22T03:10:00Z'); B.revisarNuevasSolicitudes();   // 22:10 Lima
+  at('2026-12-03T03:10:00Z'); B.revisarNuevasSolicitudes();   // 22:10 Lima
   ok(resp().length === n0 + 1 && resp()[n0][1].v === 'DIARIO' && resp()[n0][2].v === 'OK', '22:10 Lima: respaldo DIARIO OK');
-  at('2026-11-22T04:40:00Z'); B.revisarNuevasSolicitudes();   // 23:40 Lima
+  at('2026-12-03T04:40:00Z'); B.revisarNuevasSolicitudes();   // 23:40 Lima
   ok(resp().length === n0 + 1, 'Mismo día: no repite');
-  at('2026-11-23T03:05:00Z'); B.revisarNuevasSolicitudes();   // día siguiente 22:05
+  at('2026-12-04T03:05:00Z'); B.revisarNuevasSolicitudes();   // día siguiente 22:05
   ok(resp().length === n0 + 2, 'Día siguiente: nuevo respaldo diario (se conservan todos, no se borra ninguno)');
   CD.now = realNow;
 }
@@ -641,14 +645,7 @@ console.log('\n[12] v1.3.0: hora de detección, notificación completa, escaneo 
   const c0 = TRIG_CREADOS; N.revisarNuevasSolicitudes(); N.revisarNuevasSolicitudes();
   ok(TRIG_CREADOS === c0, 'Sin cambios no recrea el disparador');
 
-  // Presupuesto de cuota
-  const hoy = '20261120'; PROPS['USO_MS_' + hoy] = String(71 * 60 * 1000);
-  let l2 = 0; N.loadSource_ = o => { l2++; return realLoad(o); }; PROPS.SCAN_FIRMA = 'forzar';
-  at('2026-11-20T22:33:00Z'); N.revisarNuevasSolicitudes();
-  ok(l2 === 0, 'Presupuesto diario > 70 min: a las 17:33 no escanea (modo ahorro)');
-  at('2026-11-20T22:35:00Z'); N.revisarNuevasSolicitudes();
-  ok(l2 === 1, '… y a las 17:35 (múltiplo de 5) sí escanea');
-  N.loadSource_ = realLoad; delete PROPS['USO_MS_' + hoy];
+  // (El presupuesto adaptativo v1.5.0 se prueba en [17].)
   ok(Number(PROPS['USO_MS_' + '20261120'] || 0) >= 0, 'Se contabiliza el tiempo de ejecución por día');
 
   // Consultas incrementales
@@ -659,6 +656,9 @@ console.log('\n[12] v1.3.0: hora de detección, notificación completa, escaneo 
   const bytesIgual = JSON.stringify(igual).length;
   ok(igual.sinCambios === true && bytesIgual < 400, 'Sin cambios → respuesta mínima (' + bytesIgual + ' B vs ' + Math.round(bytesFull / 1024) + ' KB completa)');
   { const x = sh.cell(2601, 17); x.s = x.v = (x.s === 'Observado' ? 'Liberado' : 'Observado'); }
+  const comp = get(N, { action: 'cambios', base: full.datosVersion });
+  ok(comp.sinCambios === true && comp.compartida === true, 'Edición directa en el Excel dentro de 45 s → «sin cambios» compartido (desfase máximo documentado: 45 s)');
+  delete CACHE.EST_ULT;                                          // pasaron 45 s
   const d1 = get(N, { action: 'cambios', base: full.datosVersion });
   ok(d1.completo === false && d1.cambios.length === 1 && d1.cambios[0].fila === 2601 && d1.eliminados.length === 0,
     'Una celda editada → 1 fila en el delta (' + JSON.stringify(d1).length + ' B)');
@@ -666,14 +666,16 @@ console.log('\n[12] v1.3.0: hora de detección, notificación completa, escaneo 
   const aplicar = (filas, delta) => { const m = {}; filas.forEach(f => { m[f.k] = f; }); delta.eliminados.forEach(k => delete m[k]); delta.cambios.forEach(f => { m[f.k] = f; });
     return Object.values(m).sort((a, b) => a.fila - b.fila); };
   const fNueva = nuevaFila({ 1: '20/11', 2: '17:20', 3: 'A. Ccala', 4: '0703-2026', 5: '2', 6: 'Z-9', 7: 'FORRO', 10: '3', 13: 'Acabados - Fundicion' });
+  delete CACHE.EST_ULT;
   const d2 = get(N, { action: 'cambios', base: d1.datosVersion });
   ok(d2.cambios.some(f => f.fila === fNueva && f.id), 'Fila nueva aparece en el delta con su ID');
   sh.g.splice(2500, 1);                                         // PCP elimina una fila
+  delete CACHE.EST_ULT;
   const d3 = get(N, { action: 'cambios', base: d2.datosVersion });
   const actual = get(N, { action: 'cambios', base: '' });
   const recon = aplicar(aplicar(aplicar(full.filas, d1), d2), d3);
   ok(d3.eliminados.length === 1 && JSON.stringify(recon) === JSON.stringify(actual.filas), 'Fila eliminada por PCP: delta + base reconstruye EXACTAMENTE el estado actual');
-  sh.cell(1, 23).s = 'PCP ESTADO'; sh.cell(1, 23).v = 'PCP ESTADO';
+  sh.cell(1, 23).s = 'PCP ESTADO'; sh.cell(1, 23).v = 'PCP ESTADO'; delete CACHE.EST_ULT;
   ok(get(N, { action: 'cambios', base: actual.datosVersion }).completo === true, 'Cambio de encabezados → respuesta completa');
   CACHE = {};
   ok(get(N, { action: 'cambios', base: d3.datosVersion }).completo === true, 'Caché vacía → respuesta completa (exactitud ante todo)');
@@ -868,6 +870,145 @@ console.log('\n[16] v1.4.0: recordatorio de pendientes antiguos y diagnóstico')
   ok(Array.isArray(dg.erroresRecientes) && 'fcmConfigurado' in dg && !/private_key|BEGIN PRIVATE/.test(JSON.stringify(dg)), 'Diagnóstico con errores recientes y sin credenciales');
 }
 
+console.log('\n[17] v1.5.0: escaneo optimizado, horario de avisos, cuota adaptativa y monitoreo');
+{
+  const N = makeContext({ v15: true, estable: true }); N.instalar(); PROPS.MODO = 'PRODUCCION';
+  const CD = vm.runInContext('Date', N); let T = Date.parse('2026-11-23T15:00:00Z'); CD.now = () => T;   // lunes 10:00 Lima
+  const corre = ms => { T = ms; N.revisarNuevasSolicitudes(); };
+  corre(T);                                                     // línea base
+  PROPS.FCM_SERVICE_ACCOUNT = JSON.stringify({ project_id: 'comesa-qc', client_email: 'fcm@comesa-qc.iam.gserviceaccount.com', private_key: PEM });
+  const sh = sheet2026(), aux = FILES[PROPS.AUX_ID], regSh = aux.getSheetByName('REGISTROS');
+  const COLS = vm.runInContext('REG_COLS', N), iNot = COLS.indexOf('NOTIFICADO'), iOt = COLS.indexOf('OT');
+  const notif = ot => (regSh.g.find(r => r[iOt] && r[iOt].v === ot) || [])[iNot];
+  const poner = (r, o) => Object.keys(o).forEach(c => { const x = sh.cell(r, +c); x.v = o[c]; x.s = o[c]; });
+  const base = { 1: '23/11', 2: '09:30', 3: 'C. Suarez', 5: '1', 7: 'PIEZA', 10: '2', 13: 'Montaje', 17: 'Por Liberar' };
+  let lecturas = 0; const realLoad = N.loadSource_; N.loadSource_ = o => { lecturas++; return realLoad(o); };
+  const MIN = 60000;
+
+  // --- Consumo: celdas leídas del Excel por ejecución sin cambios (antes vs después) ---
+  CELDAS_ORIG.n = 0; N.firmaClave_(); const antes = CELDAS_ORIG.n;
+  CELDAS_ORIG.n = 0; lecturas = 0; corre(T + MIN); const despues = CELDAS_ORIG.n;
+  ok(lecturas === 0 && despues < 800 && antes > 20000,
+    `Sin cambios: ${despues} celdas leídas por minuto (v1.4.0: ${antes}) → −${Math.round((1 - despues / antes) * 100)} %`);
+  const t15 = T + 16 * MIN; CELDAS_ORIG.n = 0; corre(t15);
+  ok(lecturas === 0 && CELDAS_ORIG.n > 20000 && CELDAS_ORIG.n < antes + 1000, 'Cada 15 min: verificación completa del bloque clave (sin reconciliar si no cambió)');
+
+  // --- Registros nuevos, eliminados, movidos y duplicados ---
+  const n0 = FCM_SENT.length; let r1 = sh.getLastRow() + 1;
+  poner(r1, Object.assign({}, base, { 4: '1501-2026', 6: 'A-1' })); corre(T + MIN); corre(T + MIN);
+  ok(FCM_SENT.length === n0 + 1 && notif('1501-2026').v === 'SI', 'Fila nueva al final → detectada en ≤ 1 min y 1 aviso (tras estabilidad)');
+  sh.g.splice(1500, 0, sh.g[1500].map(() => ({ v: '', s: '' })));      // PCP inserta una fila vacía en medio
+  poner(1501, Object.assign({}, base, { 4: '1502-2026', 6: 'B-1' }));
+  lecturas = 0; corre(T + MIN); corre(T + MIN);
+  ok(lecturas >= 1 && FCM_SENT.length === n0 + 2 && notif('1502-2026').v === 'SI', 'Fila insertada en medio → n.º de filas cambia → reconciliación inmediata y 1 aviso (ninguna desplazada se re-notifica)');
+  sh.g.splice(800, 1); lecturas = 0; corre(T + MIN);
+  ok(lecturas === 1 && FCM_SENT.length === n0 + 2, 'Fila eliminada → reconciliación, sin avisos');
+  const a = sh.g[700], b = sh.g[701]; sh.g[700] = b; sh.g[701] = a;   // PCP mueve (intercambia) dos filas: mismo total
+  lecturas = 0; corre(T + MIN);
+  ok(lecturas === 0, 'Movimiento en medio sin cambio de total ni de cola → no se detecta al minuto…');
+  corre(T + 16 * MIN);
+  ok(lecturas === 1 && FCM_SENT.length === n0 + 2, '… la verificación de 15 min lo detecta y reconcilia por huella (sin avisos)');
+  r1 = sh.getLastRow() + 1; poner(r1, Object.assign({}, base, { 4: '1501-2026', 6: 'A-1' }));   // duplicado exacto de una activa
+  corre(T + MIN); corre(T + MIN); corre(T + MIN);
+  const dup = regSh.g.filter(r => r[iOt] && r[iOt].v === '1501-2026');
+  ok(FCM_SENT.length === n0 + 2 && dup.some(r => r[iNot].v === 'REVISION') && logs2(N, 'DUPLICADO_REVISION') === 1,
+    'Duplicado exacto → queda en REVISION (no se notifica) y se registra para revisión');
+  poner(r1, { 5: '7' }); corre(T + MIN); corre(T + MIN);
+  ok(FCM_SENT.length === n0 + 3, 'Al diferenciarse (otro ítem) se notifica una sola vez');
+
+  // --- Horario 07:00–18:00 ---
+  const n1 = FCM_SENT.length;
+  T = Date.parse('2026-11-24T00:00:00Z');                       // 19:00 Lima
+  r1 = sh.getLastRow() + 1; poner(r1, Object.assign({}, base, { 4: '1900-2026', 6: 'N-1' }));
+  corre(T); corre(T + 5 * MIN); corre(T + 5 * MIN);
+  ok(FCM_SENT.length === n1 && notif('1900-2026').v === 'NO' && PROPS.PEND_NOTIF === 'DIFERIDO', '19:00: detectada y registrada, SIN aviso inmediato');
+  const T19 = Date.parse('2026-11-24T00:00:00Z'); lecturas = 0; for (let i = 3; i <= 20; i++) corre(T19 + i * 5 * MIN);
+  ok(lecturas === 0, 'Durante la noche no se repiten escaneos completos por la pendiente diferida');
+  r1 = sh.getLastRow() + 1; poner(r1, Object.assign({}, base, { 4: '2300-2026', 6: 'N-2' })); corre(Date.parse('2026-11-24T04:00:00Z'));  // 23:00
+  r1 = sh.getLastRow() + 1; poner(r1, Object.assign({}, base, { 4: '0200-2026', 6: 'N-3' })); corre(Date.parse('2026-11-24T07:00:00Z'));  // 02:00
+  poner(r1, { 17: 'Liberado' }); corre(Date.parse('2026-11-24T08:00:00Z'));                                   // liberada a las 03:00
+  corre(Date.parse('2026-11-24T11:55:00Z'));                    // 06:55
+  ok(FCM_SENT.length === n1, '06:55: todavía sin avisos');
+  ok(logs2(N, 'FCM_DIFERIDO') <= 2, 'Fuera de horario: registro FCM_DIFERIDO acotado (no uno por minuto)');
+  corre(Date.parse('2026-11-24T12:00:00Z'));                    // 07:00
+  const lote = FCM_SENT.slice(n1);
+  ok(lote.length === 1 && /2 SOLICITUDES RECIBIDAS FUERA DE HORARIO/.test(lote[0].notification.title) && lote[0].data.ids.split(',').length === 2,
+    '07:00: UN aviso agrupado con las 2 que siguen pendientes (' + (lote[0] ? lote[0].notification.title : '') + ')');
+  ok(notif('0200-2026').v === 'NO_REQUERIDO' && logs2(N, 'FCM_NO_REQUERIDO') >= 1, 'La liberada a las 03:00 no se notifica (NO_REQUERIDO)');
+  corre(Date.parse('2026-11-24T12:01:00Z')); corre(Date.parse('2026-11-24T12:05:00Z'));
+  ok(FCM_SENT.length === n1 + 1 && notif('1900-2026').v === 'SI' && notif('2300-2026').v === 'SI', 'Sin duplicados después de las 07:00');
+  const hj = get(N, { action: 'data' }).config.horarioNotificaciones;
+  ok(hj.inicio === '07:00' && hj.fin === '18:00' && hj.zona === 'America/Lima', 'Horario expuesto a la app: 07:00–18:00 America/Lima');
+  N.setConfig_('NOTIF_INICIO', '19:00'); N.getConfig_();
+  ok(get(N, { action: 'data' }).config.horarioNotificaciones.inicio === '07:00' &&
+     /inválido/.test(get(N, { action: 'data' }).config.horarioNotificaciones.advertencia), 'Horario inválido en CONFIG → se mantiene 07:00–18:00 con advertencia');
+  N.setConfig_('NOTIF_INICIO', '07:00'); N.getConfig_();
+
+  // --- Cuota adaptativa ---
+  const dia = '20261125';
+  const plan = (usoMin, hora) => { PROPS['USO_MS_' + dia] = String(usoMin * MIN); PROPS['ESTAD_' + dia] = JSON.stringify({ ejec: 100, ms: 100 * 900 });
+    return N.planificarRevision_(Date.parse('2026-11-25T' + hora + ':00Z')); };
+  const p1 = plan(5, '14:00'), p2 = plan(40, '14:00'), p3 = plan(62, '14:00'), p4 = plan(71, '14:00'), p5 = plan(5, '02:00');
+  ok(p1.nivel === 'NORMAL' && p1.intervalo === 1, 'Consumo normal (5 min a las 09:00) → cada 1 min');
+  ok(p2.nivel === 'ELEVADO' && p2.intervalo === 3, 'Proyección > 60 % → cada 3 min');
+  ok(p3.nivel === 'CRITICO' && p3.intervalo === 5, 'Usado ≥ 85 % → cada 5 min (solo detección)');
+  ok(p4.nivel === 'AGOTADO' && p4.intervalo === 10, 'Presupuesto agotado → cada 10 min, nunca se detiene la detección');
+  ok(p5.intervalo === 5 && !p5.enHorario, 'Fuera de horario (21:00) → cada 5 min');
+  ok(N.planificarRevision_(Date.parse('2026-11-25T12:00:00Z')).ejecutar === true, 'El inicio del horario (07:00) siempre se revisa');
+  delete PROPS['USO_MS_' + dia]; delete PROPS['ESTAD_' + dia];
+
+  // --- Concurrencia y fallos ---
+  const realLock = N.LockService.getScriptLock; N.LockService.getScriptLock = () => ({ tryLock: () => false, releaseLock() {} });
+  T = Date.parse('2026-11-24T15:00:00Z'); r1 = sh.getLastRow() + 1; poner(r1, Object.assign({}, base, { 4: '1000-2026', 6: 'C-1' })); corre(T);
+  N.LockService.getScriptLock = realLock;
+  const est = JSON.parse(PROPS.ESTAD_20261124);
+  ok(est.ocupadas >= 1 && est.fallos === 0 && logs2(N, 'ESCANEO_ERROR') === 0, 'Ejecución simultánea → «ocupada» (no es fallo); se reintenta al minuto');
+  corre(T + MIN); corre(T + 2 * MIN);
+  ok(notif('1000-2026').v === 'SI', '… y la solicitud se procesa en la ejecución siguiente (no se omite)');
+  const realDet = N.detectarCambios_; N.detectarCambios_ = () => { throw new Error('Service Spreadsheets timed out'); };
+  lecturas = 0; corre(T + 3 * MIN); N.detectarCambios_ = realDet;
+  ok(lecturas === 1, 'Error del detector → reconciliación completa (ante la duda nunca se omite)');
+
+  // --- Escritura incremental del registro ---
+  const w0 = WRITES.filter(w => w.sheet === 'REGISTROS' && w.m === 'setValues').length; const rows0 = WRITES.filter(w => w.sheet === 'REGISTROS' && w.m === 'setValues').reduce((s, w) => s + w.nr, 0);
+  r1 = sh.getLastRow() + 1; poner(r1, Object.assign({}, base, { 4: '1001-2026', 6: 'C-2' })); corre(T + 4 * MIN);
+  const ws = WRITES.filter(w => w.sheet === 'REGISTROS' && w.m === 'setValues').slice(w0);
+  ok(ws.length >= 1 && ws.reduce((s, w) => s + w.nr, 0) - 0 <= 3, 'Registro: solo se escriben las filas nuevas o cambiadas (' + ws.reduce((s, w) => s + w.nr, 0) + ' filas, antes ~2.700)');
+
+  // --- Estadísticas y diagnóstico ---
+  T = Date.parse('2026-11-24T16:00:30Z'); corre(T);             // cambio de hora → fila en ESTADISTICA
+  const esh = aux.getSheetByName('ESTADISTICA');
+  ok(esh && esh.getLastRow() >= 2, 'Resumen por hora en la hoja ESTADISTICA de la base auxiliar');
+  const e = get(N, { action: 'diagnostico' }).escaneo;
+  ok(e && e.ejecutadas > 0 && e.promedioMs != null && e.maximoMs != null && 'riesgo' in e && e.horario.inicio === '07:00' && 'pendientesAviso' in e && 'fcmError' in e && e.nuevasDetectadas >= 1,
+    'Diagnóstico: cuota, % usado, promedio y máximo, ejecuciones, frecuencia, nuevas, pendientes de aviso, errores FCM y riesgo');
+  ok(Number(PROPS['USO_MS_20261124']) >= est.ms, 'El uso diario incluye el arranque estimado de cada ejecución (también las omitidas)');
+
+  // --- Caché compartida entre teléfonos ---
+  const c1 = get(N, { action: 'cambios', base: '' }); CELDAS_ORIG.n = 0;
+  const c2 = get(N, { action: 'cambios', base: c1.datosVersion });
+  ok(c2.sinCambios && c2.compartida && CELDAS_ORIG.n === 0, '2.º teléfono en < 45 s → «sin cambios» sin leer el Excel');
+  N.doPost({ postData: { contents: JSON.stringify({ key: PROPS.APP_KEY, action: 'setInspectores', inspectores: ['Dick Miranda', 'Levi Dominguez'] }) } });
+  ok(!('EST_ULT' in CACHE), 'Una acción POST invalida la respuesta compartida');
+
+  // --- Pendientes por día (Dashboard) ---
+  T = Date.parse('2026-11-24T20:00:00Z'); CACHE = {};
+  const pd = get(N, { action: 'dashboard' }).pendientes;
+  const sum = pd.porDia.reduce((s, x) => s + x.n, 0);
+  ok(sum === pd.total && pd.conteos.hoy + pd.conteos.ayer + pd.conteos.anteriores + pd.conteos.posteriores + pd.conteos.sinFecha === pd.total &&
+     pd.porDia.every((x, i, arr) => i === 0 || x.fecha === '' || arr[i - 1].fecha <= x.fecha), 'Pendientes por día: suman el total, orden del más antiguo al más reciente');
+
+  // --- Entorno de pruebas: nunca accede al original ---
+  PROPS.ENTORNO = 'PRUEBAS';
+  ok(N.modo_() === 'PRUEBA' && N.respaldarOriginal_('MANUAL', {}).resultado === 'NO_PERMITIDO', 'Entorno de pruebas: MODO forzado a PRUEBA y respaldo del original bloqueado');
+  PROPS.PRUEBAS_HASTA = String(T - 1); TRIGGERS.length = 0; TRIGGERS.push({ h: 'revisarNuevasSolicitudes', n: 1, id: 'S', getHandlerFunction: () => 'revisarNuevasSolicitudes', getUniqueId: () => 'S' });
+  corre(T + MIN);
+  ok(TRIGGERS.length === 0, 'Entorno de pruebas: el disparador se elimina solo al terminar la ventana de medición (cuota compartida)');
+  delete PROPS.ENTORNO;
+  N.loadSource_ = realLoad;
+  ok(WRITES.filter(w => w.ss === 'ORIG').length === 0, 'Ninguna escritura en el Excel original en todo el escenario');
+}
+
 console.log('\n[10] Auditoría estática del código');
 const forbidden = ['.clear(', 'clearContent', 'clearFormat', 'clearDataValidations', 'deleteRow', 'deleteColumn', 'deleteSheet', 'deleteCells', 'insertColumn', 'insertRow', 'moveRows', 'moveColumns', 'setTrashed', 'removeFile', '.trash(', 'replaceAllWith', 'createTextFinder', 'copyValuesToRange', 'copyFormatToRange', '.moveTo(', 'DriveApp'];
 const codeNoComments = CODE.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/.*$/gm, '');
@@ -876,7 +1017,7 @@ ok(hits.length === 0, 'Sin operaciones de borrado/limpieza/inserción en el cód
 { // .sort( solo sobre ARREGLOS en memoria (nunca Range.sort): todas las apariciones están en funciones de cálculo/listado
   const L = codeNoComments.split('\n'); const fnDe2 = i => { for (let j = i; j >= 0; j--) { const m = L[j].match(/^function ([A-Za-z0-9_]+)\s*\(/); if (m) return m[1]; } return '?'; };
   const fns = [...new Set(L.map((l, i) => /\.sort\(/.test(l) ? fnDe2(i) : null).filter(Boolean))];
-  ok(fns.every(f => ['calcularDashboard_'].includes(f)) && !/getRange\([^)]*\)\.sort/.test(codeNoComments), '.sort( solo en arreglos de calcularDashboard_ (' + fns.join(', ') + '); ningún Range.sort');
+  ok(fns.every(f => ['calcularDashboard_', 'syncRegistry_'].includes(f)) && !/getRange\([^)]*\)\.sort/.test(codeNoComments), '.sort( solo en arreglos en memoria (' + fns.join(', ') + '); ningún Range.sort');
   const papelera = [...new Set(L.map((l, i) => /trashed:\s*true/.test(l) ? fnDe2(i) : null).filter(Boolean))];
   const ret = CODE.slice(CODE.indexOf('function aplicarRetencion_('), CODE.indexOf('\nfunction ', CODE.indexOf('function aplicarRetencion_(') + 10));
   ok(papelera.join() === 'aplicarRetencion_' && /indexOf\(RESPALDO_PREFIJO\) !== 0 && f\.name\.indexOf\(PRUEBA_PREFIJO\) !== 0/.test(ret) && /f\.id === proteger/.test(ret),
