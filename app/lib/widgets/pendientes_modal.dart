@@ -10,6 +10,7 @@ import '../screens/detalle.dart';
 import '../sync.dart';
 import '../theme.dart';
 import 'estado_sync.dart';
+import '../etiquetas_tiempo.dart';
 
 enum ModoResumen { cargando, sinDatos, sinPendientesConfirmado, sinPendientesNoConfirmado, conPendientes }
 
@@ -207,16 +208,16 @@ class _EstadoDatos extends StatelessWidget {
     // datos guardados. Nunca se presenta como actualizado algo que el servidor no confirmó.
     final String txt;
     if (enLinea) {
-      txt = 'Datos del servidor de producción · ${texto.replaceFirst('En línea · ', 'actualizado ')}';
+      txt = 'Datos del servidor de producción · ${texto.replaceFirst('En línea · ', '')}';
     } else if (s.ultimaOk != null) {
-      txt = 'Sin conexión · últimos datos válidos de ${horaCorta(s.ultimaOk!)}';
+      txt = 'Sin conexión · última sincronización ${horaCorta(s.ultimaOk!)}';
     } else if (appState.data != null) {
       final fh = fechaHoraDatos(appState.datosConfirmadosEn);
       txt = s.estado == EstadoConexion.error
-          ? 'Problema con el servidor · datos guardados del $fh (sin confirmar)'
+          ? 'Problema con el servidor · datos guardados, última sincronización $fh (sin confirmar)'
           : (s.sincronizando || s.estado == EstadoConexion.inicial
-              ? 'Datos guardados del $fh · sin confirmar · sincronizando…'
-              : 'Sin conexión · datos guardados del $fh (sin confirmar)');
+              ? 'Datos guardados · última sincronización $fh · sin confirmar · sincronizando…'
+              : 'Sin conexión · datos guardados, última sincronización $fh (sin confirmar)');
     } else {
       txt = texto;
     }
@@ -286,8 +287,8 @@ class _Tarjeta extends StatelessWidget {
             const SizedBox(height: 4),
             Text('Cliente: ${v('CLIENTE').isEmpty ? '—' : v('CLIENTE')}', style: linea),
             Text('Proceso: ${v('PROCESO').isEmpty ? '—' : v('PROCESO')}', style: linea),
-            Text('Solicitud (Excel): ${v('FECHA')} ${v('HORA_SOL')}', style: linea),
-            Text('Detección del sistema: ${s.detectado.isEmpty ? 'anterior a la línea base de producción' : s.detectado}', style: linea),
+            Text(textoDeclarada(v('FECHA'), v('HORA_SOL')), style: linea),
+            Text(textoDeteccion(s), style: linea),
             if (edad != null) Text('Antigüedad ${edad!.$2}', style: linea.copyWith(fontStyle: FontStyle.italic)),
             if (!s.lista) Text('Solicitud incompleta en el Excel (faltan datos de PCP).', style: linea.copyWith(color: ambar)),
           ]),

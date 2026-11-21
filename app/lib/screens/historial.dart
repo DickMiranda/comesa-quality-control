@@ -107,7 +107,8 @@ class _HistCard extends StatelessWidget {
             Icon(obs > 0 ? Icons.report_problem : Icons.verified, color: c),
             const SizedBox(width: 8),
             Expanded(child: Text('OT ${h['OT']} · ${h['CODIGO']}', style: const TextStyle(fontWeight: FontWeight.w800))),
-            Text('${h['FECHA']} ${h['HORA']}', style: const TextStyle(fontSize: 12)),
+            // v1.5.1: es la hora en que COMESA QC registró la LIBERACIÓN (no la creación de la solicitud).
+            Text('Liberación: ${h['FECHA']} ${h['HORA']}', style: const TextStyle(fontSize: 12)),
           ]),
           const SizedBox(height: 4),
           Text(h['DESCRIPCION'], maxLines: 2, overflow: TextOverflow.ellipsis),

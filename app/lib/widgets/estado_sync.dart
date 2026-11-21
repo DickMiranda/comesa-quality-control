@@ -7,10 +7,12 @@ import '../theme.dart';
 
 String horaCorta(DateTime d) => '${two(d.hour)}:${two(d.minute)}:${two(d.second)}';
 
-/// v1.5.1: fecha y hora de los datos guardados («20/11 18:05»). Sin registro (caché de
-/// v1.5.0 o anterior) se dice explícitamente: nunca se inventa una hora.
+/// v1.5.1: fecha y hora de la ÚLTIMA SINCRONIZACIÓN confirmada de los datos guardados
+/// («20/11 18:05»). Es la hora en que el teléfono recibió los datos del servidor, NO la hora de
+/// creación de ninguna solicitud. Sin registro (caché de v1.5.0 o anterior) se dice
+/// explícitamente: nunca se inventa una hora.
 String fechaHoraDatos(DateTime? d) =>
-    d == null ? 'fecha no registrada' : '${two(d.day)}/${two(d.month)} ${two(d.hour)}:${two(d.minute)}';
+    d == null ? 'no registrada' : '${two(d.day)}/${two(d.month)} ${two(d.hour)}:${two(d.minute)}';
 
 /// Texto y color del estado de conexión (sin errores rojos por cortes momentáneos).
 /// v1.5.1: los datos guardados en el teléfono se rotulan «sin confirmar» con su fecha y hora
@@ -18,20 +20,20 @@ String fechaHoraDatos(DateTime? d) =>
 (IconData, Color, String) descripcionEstado(AppState a) {
   final s = a.sync;
   final ult = s.ultimaOk == null ? null : horaCorta(s.ultimaOk!);
-  final guardados = 'Datos guardados del ${fechaHoraDatos(a.datosConfirmadosEn)} · sin confirmar';
+  final guardados = 'Datos guardados · última sincronización ${fechaHoraDatos(a.datosConfirmadosEn)} · sin confirmar';
   if (s.estado == EstadoConexion.error) return (Icons.error_outline, rojo, 'Requiere atención');
   if (a.cargandoCache && a.data == null) return (Icons.hourglass_top, Colors.white70, 'Cargando datos guardados…');
   if (s.sincronizando && s.estado != EstadoConexion.sinConexion) {
-    if (ult != null) return (Icons.sync, Colors.lightBlueAccent, 'Sincronizando · $ult');
+    if (ult != null) return (Icons.sync, Colors.lightBlueAccent, 'Sincronizando · última sincronización $ult');
     return a.data != null
         ? (Icons.sync, ambar, '$guardados · sincronizando…')
         : (Icons.sync, Colors.lightBlueAccent, 'Descargando datos…');
   }
-  if (s.estado == EstadoConexion.enLinea) return (Icons.cloud_done, verdeComesa, 'En línea · $ult');
+  if (s.estado == EstadoConexion.enLinea) return (Icons.cloud_done, verdeComesa, 'En línea · sincronizado $ult');
   if (s.estado == EstadoConexion.sinConexion) {
     final seg = s.proximoIntento == null ? null : s.proximoIntento!.difference(DateTime.now()).inSeconds;
     final reintento = seg == null ? '' : ' · reintento en ${seg < 1 ? 1 : seg} s';
-    if (ult != null) return (Icons.cloud_off, ambar, 'Sin conexión · datos de $ult$reintento');
+    if (ult != null) return (Icons.cloud_off, ambar, 'Sin conexión · última sincronización $ult$reintento');
     return (Icons.cloud_off, ambar,
         a.data != null ? 'Sin conexión · ${guardados[0].toLowerCase()}${guardados.substring(1)}$reintento' : 'Sin conexión$reintento');
   }

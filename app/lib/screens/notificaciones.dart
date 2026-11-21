@@ -7,6 +7,7 @@ import '../models.dart';
 import '../push.dart';
 import '../theme.dart';
 import 'detalle.dart';
+import '../etiquetas_tiempo.dart';
 
 /// Abre la configuración de notificaciones de Android para esta app (sonido, vibración por canal).
 Future<void> abrirAjustesNotificacionesAndroid() async {
@@ -65,7 +66,7 @@ class _PreferenciasNotificacionState extends State<PreferenciasNotificacion> {
             : null,
         title: const Text('Nuevas solicitudes de PCP'),
         subtitle: Text(disp
-            ? 'OT, ítem, código, descripción, solicitante, hora declarada y hora de detección.'
+            ? 'OT, ítem, código, descripción, solicitante, hora declarada y referencia de detección.'
             : 'No disponible: ${Push.ultimoError ?? 'el APK se compiló sin Firebase.'}'),
       ),
       SwitchListTile(
@@ -165,7 +166,7 @@ class NotificacionesScreen extends StatelessWidget {
                 child: ListTile(
                   leading: const CircleAvatar(backgroundColor: azulComesa, child: Icon(Icons.notifications, color: Colors.white)),
                   title: Text('OT ${d!.val(s, 'OT')} · ${d.val(s, 'CODIGO')}', style: const TextStyle(fontWeight: FontWeight.w700)),
-                  subtitle: Text('${d.val(s, 'DESCRIPCION')}\nDeclarada: ${d.val(s, 'FECHA')} ${d.val(s, 'HORA_SOL')} · Detectada: ${s.detectado}'),
+                  subtitle: Text('${d.val(s, 'DESCRIPCION')}\n${textoDeclarada(d.val(s, 'FECHA'), d.val(s, 'HORA_SOL'))}\n${textoDeteccion(s)}'),
                   isThreeLine: true,
                   trailing: EstadoChip(s.estado, ''),
                   onTap: () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => DetalleScreen(id: s.id, fila: s.fila))),

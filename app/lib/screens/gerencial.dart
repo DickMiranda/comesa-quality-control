@@ -16,6 +16,7 @@ import '../reporte.dart';
 import '../state.dart';
 import '../theme.dart';
 import '../widgets/graficos.dart';
+import '../etiquetas_tiempo.dart';
 
 Map<String, dynamic> _m(dynamic v) => v is Map ? Map<String, dynamic>.from(v) : <String, dynamic>{};
 List<Map<String, dynamic>> _l(dynamic v) => (v as List? ?? const []).map(_m).toList();
@@ -537,7 +538,7 @@ class _AnalisisPendientes extends StatelessWidget {
       ('H48_72', 'De 48 a 72 horas', Colors.deepOrange), ('MAS_72', 'Más de 72 horas', rojo), ('SIN_DATO', 'Sin fecha interpretable', Colors.blueGrey)];
     return TarjetaGrafico(
       titulo: 'Análisis de pendientes (${p['total']})',
-      subtitulo: 'Tiempo transcurrido desde la solicitud DECLARADA; la detección del sistema se muestra aparte.',
+      subtitulo: 'Tiempo transcurrido desde la solicitud DECLARADA; la referencia de detección se muestra aparte.',
       icono: Icons.pending_actions,
       child: Column(children: [
         if (c.isNotEmpty)
@@ -566,7 +567,7 @@ class _AnalisisPendientes extends StatelessWidget {
                     contentPadding: const EdgeInsets.only(left: 8),
                     title: Text('OT ${x['ot']} · ${x['codigo']}', style: const TextStyle(fontWeight: FontWeight.w700)),
                     subtitle: Text('${x['proceso']} · solicitó ${x['solicitante']}\n'
-                        'Declarada: ${x['fecha']} ${x['hora']} · Detección: ${'${x['detectado']}'.isEmpty ? 'línea base' : x['detectado']}'),
+                        'Declarada: ${x['fecha']} ${x['hora']} · $kEtiquetaDeteccion: ${'${x['detectado']}'.isEmpty ? 'no disponible (línea base)' : x['detectado']}'),
                     isThreeLine: true,
                     trailing: Text(x['horas'] == null ? '—' : textoHoras((x['horas'] as num).toDouble()),
                         style: TextStyle(color: t.$3, fontWeight: FontWeight.w800)),
@@ -594,7 +595,7 @@ class _Trazabilidad extends StatelessWidget {
         );
     return TarjetaGrafico(
       titulo: 'Trazabilidad temporal',
-      subtitulo: 'Hora declarada (A/B) · hora real de registro · detección por COMESA QC',
+      subtitulo: 'Hora declarada (A/B) · hora real de creación (no verificable) · referencia de detección de COMESA QC',
       icono: Icons.schedule,
       child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
         Container(
@@ -603,12 +604,12 @@ class _Trazabilidad extends StatelessWidget {
           child: Text('$kHoraRealNoVerificable (${a['horaRealNoVerificables']} solicitudes). $kHoraRealMotivo', style: const TextStyle(fontSize: 12.5)),
         ),
         const SizedBox(height: 10),
-        fila('Solicitudes sin hora real verificable', '${a['horaRealNoVerificables']}', Colors.blueGrey),
-        fila('Comparadas: declarada vs. detección', '${a['comparadas']}'),
+        fila('Solicitudes con hora real de creación no verificable', '${a['horaRealNoVerificables']}', Colors.blueGrey),
+        fila('Comparadas: declarada vs. referencia de detección', '${a['comparadas']}'),
         fila('Diferencia mayor a 30 min', '${a['mayor30']}', ambar),
         fila('Diferencia mayor a 1 hora', '${a['mayor60']}', Colors.deepOrange),
         fila('Diferencia mayor a 2 horas', '${a['mayor120']}', rojo),
-        fila('Promedio declarada → detección', a['promedioMin'] == null ? '—' : '${a['promedioMin']} min'),
+        fila('Promedio declarada → referencia de detección', a['promedioMin'] == null ? '—' : '${a['promedioMin']} min'),
         const SizedBox(height: 8),
         BarrasHorizontales([for (final e in _l(a['distribucion'])) Punto('${e['k']}', (e['v'] as num).toDouble(), ambar)]),
         const SizedBox(height: 6),
@@ -621,7 +622,7 @@ class _Trazabilidad extends StatelessWidget {
               dense: true,
               contentPadding: EdgeInsets.zero,
               title: Text('OT ${x['ot']} · ${x['codigo']} · ${x['solicitante']}'),
-              subtitle: Text('Declarada ${x['declarada']} · Detectada ${x['detectado']}'),
+              subtitle: Text('Declarada ${x['declarada']} · $kEtiquetaDeteccion ${x['detectado']}'),
               trailing: Text('${x['difMin']} min', style: TextStyle(fontWeight: FontWeight.w800, color: ((x['difMin'] as num).abs() > 60) ? rojo : ambar)),
             ),
         ],

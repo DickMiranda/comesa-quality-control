@@ -6,9 +6,8 @@ const kExcelOficialId = '1vMPySaCKDNzZVLfpTunzAKmS3QiBFLE9EK0Ux7mWea0';
 const kExcelOficialUrl = 'https://docs.google.com/spreadsheets/d/$kExcelOficialId/edit';
 
 /// Texto obligatorio cuando no existe evidencia del instante real de registro.
-const kHoraRealNoVerificable = 'HORA REAL DE REGISTRO NO VERIFICABLE';
-const kHoraRealMotivo = 'No hay activadores de auditoría autorizados sobre el Excel de PCP y Google Sheets no '
-    'registra la hora de creación de cada fila. No se estima ni se inventa ninguna hora.';
+// v1.5.1: definidos en etiquetas_tiempo.dart (única fuente de las etiquetas de tiempo).
+export 'etiquetas_tiempo.dart' show kHoraRealNoVerificable, kHoraRealMotivo;
 
 /// Novedades que se muestran una vez tras actualizar.
 const kNovedades = [

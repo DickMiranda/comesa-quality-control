@@ -9,6 +9,7 @@ import 'package:pdf/pdf.dart';
 import 'package:pdf/widgets.dart' as pw;
 
 import 'constantes.dart';
+import 'etiquetas_tiempo.dart';
 
 /// Las fuentes estándar del PDF solo cubren Latin-1: se reemplazan símbolos fuera de ese rango.
 String pdfTxt(Object? v) {
@@ -63,7 +64,7 @@ List<String> resumenEjecutivo(Map<String, dynamic> d) {
   if (_n(k['liberadasConObsParcial']) > 0) {
     out.add('${k['liberadasConObsParcial']} solicitudes liberadas registran además cantidad observada parcial.');
   }
-  out.add('Hora real de registro: no verificable para ${a['horaRealNoVerificables']} solicitudes (sin evidencia de auditoría).');
+  out.add('$kHoraRealNoVerificable para ${a['horaRealNoVerificables']} solicitudes (sin evidencia técnica de creación).');
   return out;
 }
 
@@ -224,7 +225,7 @@ Future<Uint8List> construirPdf(Map<String, dynamic> d, {required Map<String, Str
       _titulo('Trazabilidad temporal'),
       pw.Text(pdfTxt('$kHoraRealNoVerificable para ${a['horaRealNoVerificables']} solicitudes. $kHoraRealMotivo'), style: const pw.TextStyle(fontSize: 8.5)),
       pw.SizedBox(height: 4),
-      pw.Text(pdfTxt('Diferencia declarada vs. detección (no es la hora real): comparadas ${a['comparadas']} · > 30 min: ${a['mayor30']} · '
+      pw.Text(pdfTxt('Diferencia declarada vs. referencia de detección (no es la hora real de creación): comparadas ${a['comparadas']} · > 30 min: ${a['mayor30']} · '
           '> 1 h: ${a['mayor60']} · > 2 h: ${a['mayor120']} · promedio: ${a['promedioMin'] ?? '-'} min.'), style: const pw.TextStyle(fontSize: 8.5)),
       _titulo('Observaciones sobre la calidad de los datos'),
       _tabla(['Observación', 'Cantidad'], [
@@ -310,11 +311,11 @@ Uint8List construirExcel(Map<String, dynamic> d, {required Map<String, String> n
       [for (final e in _l(g['porProceso'])) [e['n'], e['total'], e['LIBERADO'], e['OBSERVADO'], e['PENDIENTE']]]);
   hoja('Clientes', ['Cliente', 'Total', 'Liberado', 'Observado', 'Pendiente'],
       [for (final e in _l(g['porCliente'])) [e['n'], e['total'], e['LIBERADO'], e['OBSERVADO'], e['PENDIENTE']]]);
-  hoja('Pendientes', ['OT', 'Ítem', 'Código', 'Descripción', 'Cliente', 'Proceso', 'Solicitante', 'Fecha', 'Hora', 'Detectado', 'Antigüedad (h)', 'Tramo'],
+  hoja('Pendientes', ['OT', 'Ítem', 'Código', 'Descripción', 'Cliente', 'Proceso', 'Solicitante', 'Fecha declarada', 'Hora declarada', 'Referencia de detección', 'Antigüedad (h)', 'Tramo'],
       [for (final e in _l(_m(d['pendientes'])['lista'])) [e['ot'], e['item'], e['codigo'], e['descripcion'], e['cliente'], e['proceso'], e['solicitante'], e['fecha'], e['hora'], e['detectado'], e['horas'] ?? '', e['tramo']]]);
   final a = _m(d['auditoria']);
-  hoja('Trazabilidad', ['OT', 'Código', 'Solicitante', 'Declarada', 'Detectado', 'Diferencia (min)', 'Hora real de registro'], [
-    for (final e in _l(a['lista'])) [e['ot'], e['codigo'], e['solicitante'], e['declarada'], e['detectado'], e['difMin'], kHoraRealNoVerificable],
+  hoja('Trazabilidad', ['OT', 'Código', 'Solicitante', 'Declarada', 'Referencia de detección', 'Diferencia (min)', kEtiquetaHoraReal], [
+    for (final e in _l(a['lista'])) [e['ot'], e['codigo'], e['solicitante'], e['declarada'], e['detectado'], e['difMin'], kNoVerificable],
     ['', '', '', '', '', '', ''],
     ['Nota', '${a['nota']}', '', '', '', '', ''],
     ['Motivo', kHoraRealMotivo, '', '', '', '', ''],

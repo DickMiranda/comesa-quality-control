@@ -40,3 +40,12 @@ jobs:
 
       - name: Medición de arranque (VM de CI, no es un celular)
         run: flutter test test/arranque_bench_test.dart --reporter expanded | tee medicion.txt; grep "MEDICION|" medicion.txt >> "$GITHUB_STEP_SUMMARY" || true
+
+      - name: Capturas de pantalla de las etiquetas (widgets reales, datos ficticios)
+        run: flutter test --update-goldens test_capturas --reporter expanded
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: capturas-etiquetas
+          path: app/test_capturas/capturas/*.png
+          if-no-files-found: warn

@@ -342,7 +342,8 @@ String textoDuracion(Duration d) {
   final dec = instanteDeclarado(d.val(s, 'FECHA'), d.val(s, 'HORA_SOL'), anio);
   if (dec != null) return (ahoraUtc.difference(dec.$1), dec.$2 ? 'desde la hora declarada' : 'desde la fecha declarada (sin hora)');
   final det = instanteLima(s.detectado);
-  if (det != null) return (ahoraUtc.difference(det), 'desde la detección');
+  // v1.5.1: se dice expresamente que es una referencia, no la hora de creación.
+  if (det != null) return (ahoraUtc.difference(det), 'desde la referencia de detección (no es la hora real de creación)');
   return null;
 }
 

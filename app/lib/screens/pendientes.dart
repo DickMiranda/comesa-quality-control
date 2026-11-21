@@ -1,6 +1,6 @@
 // v1.5.0 · LIBERACIONES PENDIENTES agrupadas por FECHA DECLARADA (col. A del Excel).
 // Usa los datos ya sincronizados (cero consultas adicionales al backend). No confunde la fecha
-// declarada con la hora real de registro (no verificable) ni con la hora de detección del sistema.
+// declarada con la hora real de creación (no verificable) ni con la referencia de detección del sistema.
 import 'package:flutter/material.dart';
 
 import '../main.dart';
@@ -9,6 +9,7 @@ import '../state.dart';
 import '../theme.dart';
 import '../widgets/estado_sync.dart';
 import 'detalle.dart';
+import '../etiquetas_tiempo.dart';
 
 enum FiltroDia { todas, hoy, ayer, ultimos7, antiguas }
 
@@ -242,7 +243,7 @@ class _PendientesScreenState extends State<PendientesScreen> {
                     Padding(
                       padding: const EdgeInsets.fromLTRB(16, 2, 16, 6),
                       child: Text('$visibles de ${cont.total} pendientes · agrupadas por fecha DECLARADA (columna A) · '
-                          'la hora real de registro no es verificable', style: const TextStyle(fontSize: 11.5)),
+                          '$kHoraRealNoVerificable', style: const TextStyle(fontSize: 11.5)),
                     ),
                     if (grupos.isEmpty)
                       const Padding(padding: EdgeInsets.all(28), child: Center(child: Text('No hay solicitudes pendientes con estos filtros.'))),
@@ -373,8 +374,9 @@ class _Item extends StatelessWidget {
           if (v('DESCRIPCION') != '—') Padding(padding: const EdgeInsets.only(top: 2), child: Text(v('DESCRIPCION'))),
           const SizedBox(height: 3),
           Text('Cliente: ${v('CLIENTE')} · Proceso: ${v('PROCESO')}', style: pequeno),
-          Text('Solicitante: ${v('SOLICITADO_POR')} · Hora declarada: ${v('FECHA')} ${v('HORA_SOL')}', style: pequeno),
-          Text('Detección del sistema: ${x.s.detectado.isEmpty ? 'línea base de producción' : x.s.detectado}', style: pequeno),
+          Text('Solicitante: ${v('SOLICITADO_POR')}', style: pequeno),
+          Text(textoDeclarada(d.val(x.s, 'FECHA'), d.val(x.s, 'HORA_SOL')), style: pequeno),
+          Text(textoDeteccion(x.s), style: pequeno),
           if (x.edad != null) Text('Antigüedad ${x.edad!.$2}', style: pequeno.copyWith(fontStyle: FontStyle.italic)),
         ]),
       ),

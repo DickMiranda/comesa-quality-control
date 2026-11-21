@@ -5,6 +5,7 @@ import '../main.dart';
 import '../models.dart';
 import '../theme.dart';
 import 'liberar.dart';
+import '../etiquetas_tiempo.dart';
 
 /// Campos que administra Control de Calidad (se resaltan en verde).
 const camposQc = {'CANT_LIB', 'CANT_OBS', 'PESO_LIB', 'ESTADO', 'FECHA_LIB', 'HORA_LIB', 'LIB_POR', 'OBS'};
@@ -129,17 +130,13 @@ class DetalleScreen extends StatelessWidget {
 }
 
 /// Trazabilidad para Control de Calidad: hora escrita por PCP en el Excel (columnas A y B)
-/// frente a la hora real en que el sistema detectó la solicitud.
+/// frente a la referencia de detección de COMESA QC. La hora real de creación NO es verificable.
 class _Tiempos extends StatelessWidget {
   final SheetData d;
   final Solicitud s;
   const _Tiempos({required this.d, required this.s});
 
-  String _fmtDetectado(String iso) {
-    final m = RegExp(r'^(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2}):?(\d{2})?').firstMatch(iso);
-    if (m == null) return iso.isEmpty ? '—' : iso;
-    return '${m.group(3)}/${m.group(2)}/${m.group(1)} ${m.group(4)}:${m.group(5)}${m.group(6) != null ? ':${m.group(6)}' : ''}';
-  }
+  String _fmtDetectado(String iso) => fmtMarcaLima(iso);
 
   @override
   Widget build(BuildContext context) {
@@ -169,23 +166,23 @@ class _Tiempos extends StatelessWidget {
               style: TextStyle(fontWeight: FontWeight.w800, fontSize: 12, letterSpacing: 1, color: Theme.of(context).colorScheme.primary)),
           fila(Icons.edit_calendar, 'A · Hora DECLARADA por Operaciones (columnas A y B)', excel.isEmpty ? 'Sin fecha/hora' : excel,
               nota: 'Dato escrito manualmente por PCP.'),
-          fila(Icons.gpp_maybe, 'B · Hora REAL de registro en el Excel', kHoraRealNoVerificable,
+          fila(Icons.gpp_maybe, 'B · $kEtiquetaHoraReal', kNoVerificable,
               c: Colors.blueGrey, nota: kHoraRealMotivo),
-          fila(Icons.radar, 'C · Hora de DETECCIÓN por COMESA QC (Lima)', s.detectado.isEmpty ? '—' : _fmtDetectado(s.detectado),
+          fila(Icons.radar, 'C · $kEtiquetaDeteccion por COMESA QC (Lima) · $kAclaracionReferencia', valorDeteccion(s),
               c: verdeComesa,
               nota: s.lineaBase ? 'Ya existía al iniciar producción (línea base): no es la hora de creación.' : 'Guardada en la base auxiliar; no cambia al volver a consultar.'),
-          fila(Icons.edit_note, 'D · Modificación posterior detectada', s.modificado.isEmpty ? 'Sin modificaciones detectadas' : _fmtDetectado(s.modificado),
+          fila(Icons.edit_note, 'D · Modificación posterior detectada por COMESA QC', s.modificado.isEmpty ? 'Sin modificaciones detectadas' : _fmtDetectado(s.modificado),
               c: s.modificado.isEmpty ? verdeComesa : ambar,
               nota: s.modificado.isEmpty ? null : 'Evidencia: el backend vio cambiar el contenido de la fila. La marca de detección original se conserva.'),
           if (!s.lineaBase)
-            fila(Icons.timer_outlined, 'Diferencia declarada → detección', textoRetraso(retraso),
+            fila(Icons.timer_outlined, 'Diferencia declarada → referencia de detección', textoRetraso(retraso),
                 c: (retraso ?? 0) > 30 ? ambar : verdeComesa,
-                nota: (retraso ?? 0) > 30 ? 'Estado: DIFERENCIA DETECTADA (declarada vs. detección; la hora real no es verificable).' : null),
+                nota: (retraso ?? 0) > 30 ? 'Estado: DIFERENCIA DETECTADA (declarada vs. referencia de detección). $kHoraRealNoVerificable.' : null),
           const SizedBox(height: 4),
           Container(
             padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
             decoration: BoxDecoration(color: Colors.blueGrey.withOpacity(.12), borderRadius: BorderRadius.circular(8)),
-            child: const Text('Estado de verificación: HORA REAL NO VERIFICABLE · las marcas no se pueden modificar desde la aplicación.',
+            child: const Text('$kHoraRealNoVerificable · las marcas de tiempo no se pueden modificar desde la aplicación.',
                 style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600)),
           ),
         ]),

@@ -172,7 +172,7 @@ void main() {
 
     test('la hora de los datos guardados se muestra; sin registro se dice explícitamente', () {
       expect(fechaHoraDatos(DateTime(2026, 11, 20, 18, 5)), '20/11 18:05');
-      expect(fechaHoraDatos(null), 'fecha no registrada');
+      expect(fechaHoraDatos(null), 'no registrada');
     });
   });
 
