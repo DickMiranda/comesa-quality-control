@@ -1,7 +1,6 @@
 import 'package:flutter/material.dart';
 
 import 'constantes.dart';
-import 'models.dart';
 import 'notif_routing.dart';
 import 'push.dart';
 import 'screens/ajustes.dart';
