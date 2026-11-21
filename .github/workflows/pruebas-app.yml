@@ -49,3 +49,10 @@ jobs:
           name: capturas-etiquetas
           path: app/test_capturas/capturas/*.png
           if-no-files-found: warn
+
+      - name: Capturas en el registro (base64, por si el artefacto no es accesible)
+        run: |
+          for f in test_capturas/capturas/*.png; do
+            n=$(basename "$f"); i=0
+            base64 -w0 "$f" | fold -w 50000 | while read -r part; do echo "PNGB64|$n|$i|$part"; i=$((i+1)); done
+          done
