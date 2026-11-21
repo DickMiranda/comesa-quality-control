@@ -174,7 +174,7 @@ void main() {
     await preparar(t, confirmado: true);
     await t.pumpWidget(app(const DetalleScreen(id: 'm1', fila: 30)));
     await t.pump();
-    await t.scrollUntilVisible(find.text('MODIFICACIONES DETECTADAS EN EL EXCEL'), 400, scrollable: find.byType(Scrollable).first);
+    await t.scrollUntilVisible(find.text('MODIFICACIONES DETECTADAS'), 400, scrollable: find.byType(Scrollable).first);
     await t.drag(find.byType(Scrollable).first, const Offset(0, -500));
     await capturar(t, '10_v160_detalle_modificaciones');
   });
