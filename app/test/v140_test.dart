@@ -115,7 +115,7 @@ void main() {
       final r = resumenEjecutivo(d).join(' ');
       expect(r, contains('10 solicitudes'));
       expect(r, contains('7 liberadas (70.0 %)'));
-      expect(r, contains('no verificable para 10'));
+      expect(r, contains('HORA REAL DE CREACIÓN: NO VERIFICABLE para 10'));
     });
     test('PDF válido (encabezado %PDF) con caracteres fuera de Latin-1 saneados', () async {
       final b = await construirPdf(d, nombresFiltros: const {'proceso': 'Montaje'}, generadoLima: gen);
