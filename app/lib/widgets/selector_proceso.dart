@@ -67,10 +67,14 @@ class TarjetasProceso extends StatelessWidget {
                     Row(crossAxisAlignment: CrossAxisAlignment.end, children: [
                       Text('${conteo.de(s)}', style: Theme.of(context).textTheme.headlineSmall?.copyWith(fontWeight: FontWeight.w800)),
                       const SizedBox(width: 6),
-                      Padding(
-                        padding: const EdgeInsets.only(bottom: 4),
-                        child: Text(sinConfirmar ? 'pendientes · sin confirmar' : 'pendientes',
-                            style: TextStyle(fontSize: 11, color: sinConfirmar ? ambar : null, fontWeight: FontWeight.w600)),
+                      Flexible(
+                        child: Padding(
+                          padding: const EdgeInsets.only(bottom: 4),
+                          child: Text(sinConfirmar ? 'pendientes\nsin confirmar' : 'pendientes',
+                              maxLines: 2,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(fontSize: 11, height: 1.1, color: sinConfirmar ? ambar : null, fontWeight: FontWeight.w600)),
+                        ),
                       ),
                     ]),
                   ]),
