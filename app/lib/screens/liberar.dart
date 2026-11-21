@@ -1,5 +1,8 @@
 import 'package:flutter/material.dart';
 
+import '../cambios_pcp.dart';
+import 'detalle.dart' show AvisoModificacionPcp;
+
 import '../main.dart';
 import '../models.dart';
 import '../state.dart';
@@ -154,6 +157,9 @@ class _LiberarScreenState extends State<LiberarScreen> {
                 isThreeLine: true,
               ),
             ),
+            // v1.6: avisos (solo visuales; la lógica de liberación no cambia).
+            AvisoModificacionPcp(s: s, margen: const EdgeInsets.only(top: 10)),
+            CambiosDuranteRegistro(d: d, s: s),
             const SizedBox(height: 14),
             const Text('Cantidades totales de la solicitud', style: TextStyle(fontWeight: FontWeight.w700)),
             const SizedBox(height: 8),
@@ -263,5 +269,66 @@ class _Selector extends StatelessWidget {
           decoration: InputDecoration(labelText: label, prefixIcon: Icon(icon)),
           child: Text(value, style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w600)),
         ),
+      );
+}
+
+
+/// v1.6 · Si PCP cambia la solicitud MIENTRAS el inspector llena el formulario, se muestra qué
+/// cambió (valor con el que abrió → valor actual). Solo aviso: no modifica ni bloquea el registro;
+/// el backend mantiene sus validaciones de siempre.
+List<CambioCampo> cambiosEnFila(SheetData dAntes, Solicitud antes, SheetData dAhora, Solicitud ahora) {
+  final out = <CambioCampo>[];
+  for (final c in dAhora.columnas) {
+    if (camposCalidad.contains(c.campo)) continue;
+    final ia = dAntes.columnas.indexWhere((x) => x.nombre == c.nombre);
+    if (ia < 0) continue;
+    final idxA = dAntes.columnas[ia].indice;
+    final a = idxA < antes.v.length ? antes.v[idxA].trim() : '';
+    final b = c.indice < ahora.v.length ? ahora.v[c.indice].trim() : '';
+    if (a != b) out.add(CambioCampo(c.nombre.replaceAll(RegExp(r'\s+'), ' ').trim(), a, b));
+  }
+  return out;
+}
+
+class CambiosDuranteRegistro extends StatelessWidget {
+  final SheetData d;
+  final Solicitud s;
+  const CambiosDuranteRegistro({super.key, required this.d, required this.s});
+
+  @override
+  Widget build(BuildContext context) {
+    return ListenableBuilder(
+      listenable: appState,
+      builder: (context, _) {
+        final dAhora = appState.data;
+        if (dAhora == null || identical(dAhora, d) || s.id == null) return const SizedBox.shrink();
+        Solicitud? actual;
+        for (final x in dAhora.filas) {
+          if (x.id == s.id) {
+            actual = x;
+            break;
+          }
+        }
+        if (actual == null) {
+          return _banner('La solicitud ya no aparece en el Excel. No registre la liberación hasta revisar con PCP.');
+        }
+        final cambios = cambiosEnFila(d, s, dAhora, actual);
+        if (cambios.isEmpty) return const SizedBox.shrink();
+        return _banner('PCP CAMBIÓ ESTA SOLICITUD MIENTRAS REGISTRABA. Vuelva al detalle para ver los datos actualizados:\n'
+            '${cambios.map((c) => '· ${c.nombre}: «${c.antes.isEmpty ? '—' : c.antes}» → «${c.despues.isEmpty ? '—' : c.despues}»').join('\n')}');
+      },
+    );
+  }
+
+  Widget _banner(String t) => Container(
+        key: const ValueKey('cambios_durante_registro'),
+        margin: const EdgeInsets.only(top: 10),
+        padding: const EdgeInsets.all(10),
+        decoration: BoxDecoration(color: rojo.withOpacity(.12), borderRadius: BorderRadius.circular(10), border: Border.all(color: rojo)),
+        child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          const Icon(Icons.warning_amber, color: rojo),
+          const SizedBox(width: 8),
+          Expanded(child: Text(t, style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600))),
+        ]),
       );
 }

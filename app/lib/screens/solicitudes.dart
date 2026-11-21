@@ -95,7 +95,7 @@ class _SolicitudesScreenState extends State<SolicitudesScreen> {
                         onSelected: (v) => setState(() => f.estado = v ? e : null),
                       ),
                     ),
-                  for (final c in [Categoria.fundicion, Categoria.metalmecanica])
+                  for (final c in Categoria.values)
                     Padding(
                       padding: const EdgeInsets.only(right: 6),
                       child: FilterChip(

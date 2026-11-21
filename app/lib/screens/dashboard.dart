@@ -4,13 +4,17 @@ import '../main.dart';
 import '../models.dart';
 import '../state.dart';
 import '../theme.dart';
+import '../procesos.dart';
 import '../widgets/estado_sync.dart';
+import '../widgets/selector_proceso.dart';
 import 'ajustes.dart';
 import 'solicitudes.dart';
 
 class DashboardScreen extends StatelessWidget {
   final VoidCallback onIrSolicitudes;
-  const DashboardScreen({super.key, required this.onIrSolicitudes});
+  /// v1.6: abre la pestaña Pendientes con el proceso ya elegido.
+  final VoidCallback? onIrPendientes;
+  const DashboardScreen({super.key, required this.onIrSolicitudes, this.onIrPendientes});
 
   void _abrir(BuildContext context, String titulo, Filtro f) {
     Navigator.of(context).push(MaterialPageRoute(builder: (_) => SolicitudesScreen(titulo: titulo, inicial: f)));
@@ -50,6 +54,19 @@ class DashboardScreen extends StatelessWidget {
                   _vacio(context)
                 else ...[
                   _encabezado(context, d),
+                  // v1.6: pendientes por proceso (catálogo exacto). TODAS = suma de las tres categorías.
+                  const _Seccion('Pendientes por proceso'),
+                  TarjetasProceso(
+                    conteo: contarPorProceso(pendientesValidas(d)),
+                    alElegir: (s) => onIrPendientes != null
+                        ? onIrPendientes!()
+                        : _abrir(context, 'Pendientes · ${nombresSeleccion[s]}',
+                            Filtro(estado: EstadoQC.pendiente, categoria: categoriaDe(s))),
+                  ),
+                  const Padding(
+                    padding: EdgeInsets.fromLTRB(16, 2, 16, 4),
+                    child: Text(notaCatalogoProcesos, style: TextStyle(fontSize: 11.5)),
+                  ),
                   Padding(
                     padding: const EdgeInsets.symmetric(horizontal: 8),
                     child: GridView.count(
@@ -81,10 +98,9 @@ class DashboardScreen extends StatelessWidget {
                     _Acceso(Icons.star, 'OT en seguimiento', '${d.filas.where((s) => appState.prefs.otSeguimiento.contains(d.val(s, 'OT'))).length}',
                         () => _abrir(context, 'OT en seguimiento', Filtro(ots: Set.of(appState.prefs.otSeguimiento)))),
                   _Acceso(Icons.assignment, 'Todas las solicitudes', '${d.filas.length}', onIrSolicitudes),
-                  _Acceso(Icons.local_fire_department, 'Fundición', '${d.filas.where((s) => s.categoria == Categoria.fundicion).length}',
-                      () => _abrir(context, 'Fundición', Filtro(categoria: Categoria.fundicion))),
-                  _Acceso(Icons.precision_manufacturing, 'Metalmecánica', '${d.filas.where((s) => s.categoria == Categoria.metalmecanica).length}',
-                      () => _abrir(context, 'Metalmecánica', Filtro(categoria: Categoria.metalmecanica))),
+                  for (final c in Categoria.values)
+                    _Acceso(iconoCategoria(c), '${nombreCategoria(c)} (todas)', '${d.filas.where((s) => s.categoria == c).length}',
+                        () => _abrir(context, nombreCategoria(c), Filtro(categoria: c))),
                   _Acceso(Icons.pending_actions, 'Pendientes', '${d.contar(EstadoQC.pendiente)}',
                       () => _abrir(context, 'Pendientes', Filtro(estado: EstadoQC.pendiente))),
                   _Acceso(Icons.verified, 'Liberados', '${d.contar(EstadoQC.liberado)}',

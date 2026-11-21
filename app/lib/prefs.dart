@@ -51,6 +51,8 @@ class Preferencias {
   bool avisoErroresSync = true;        // aviso visual en la app cuando no hay conexión
   Set<String> otSeguimiento = {};
   String ultimaVersionVista = '';
+  /// v1.6: última selección de proceso (FUNDICIÓN, METAL MECÁNICA, TODAS, SIN CLASIFICAR).
+  String procesoSeleccionado = 'todas';
 
   Future<void> cargar() async {
     final p = await SharedPreferences.getInstance();
@@ -70,6 +72,7 @@ class Preferencias {
     avisoErroresSync = p.getBool('pref_aviso_sync') ?? true;
     otSeguimiento = (p.getStringList('pref_ot_seg') ?? const []).toSet();
     ultimaVersionVista = p.getString('pref_version_vista') ?? '';
+    procesoSeleccionado = p.getString('pref_proceso') ?? 'todas';
   }
 
   Future<void> guardar() async {
@@ -91,6 +94,7 @@ class Preferencias {
     await p.setBool('pref_aviso_sync', avisoErroresSync);
     await p.setStringList('pref_ot_seg', otSeguimiento.toList());
     await p.setString('pref_version_vista', ultimaVersionVista);
+    await p.setString('pref_proceso', procesoSeleccionado);
   }
 
   /// Resumen exportable (para el informe de diagnóstico). No contiene credenciales.

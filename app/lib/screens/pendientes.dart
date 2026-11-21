@@ -10,6 +10,8 @@ import '../theme.dart';
 import '../widgets/estado_sync.dart';
 import 'detalle.dart';
 import '../etiquetas_tiempo.dart';
+import '../procesos.dart';
+import '../widgets/selector_proceso.dart';
 
 enum FiltroDia { todas, hoy, ayer, ultimos7, antiguas }
 
@@ -162,6 +164,22 @@ class _PendientesScreenState extends State<PendientesScreen> {
     if (r != null) setState(() => set(r));
   }
 
+  /// v1.6: al cambiar de proceso se CONSERVAN la búsqueda (OT o código), el día y el cliente.
+  /// Solo se quita el filtro de valor de PROCESO si ya no pertenece a la nueva selección (se avisa).
+  void _alCambiarProceso(SeleccionProceso s, SheetData d) {
+    final c = categoriaDe(s);
+    if (_proceso.isNotEmpty && c != null && clasificarProceso(_proceso) != c) {
+      final quitado = _proceso;
+      setState(() => _proceso = '');
+      ScaffoldMessenger.maybeOf(context)?.showSnackBar(SnackBar(
+        content: Text('Se quitó el filtro «$quitado» porque no pertenece a ${nombresSeleccion[s]}.'),
+        duration: const Duration(seconds: 3),
+      ));
+    } else {
+      setState(() {});
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     return ListenableBuilder(
@@ -170,7 +188,11 @@ class _PendientesScreenState extends State<PendientesScreen> {
         final d = appState.data;
         final ahora = DateTime.now().toUtc();
         final hoy = ahoraPeru();
-        final todas = d == null ? <ItemPendiente>[] : pendientesReales(d, ahora);
+        // v1.6: primero el proceso elegido (catálogo exacto); los contadores usan TODAS las pendientes.
+        final todasProcesos = d == null ? <ItemPendiente>[] : pendientesReales(d, ahora);
+        final conteoProc = contarPorProceso(todasProcesos.map((x) => x.s));
+        final sel = appState.proceso;
+        final todas = todasProcesos.where((x) => enSeleccion(x.s, sel)).toList();
         final cont = contarPendientes(todas, hoy);
         final grupos = d == null
             ? <GrupoDia>[]
@@ -199,6 +221,7 @@ class _PendientesScreenState extends State<PendientesScreen> {
                   onRefresh: () => appState.refresh(),
                   child: ListView(padding: const EdgeInsets.only(bottom: 24), children: [
                     const AvisoConexion(),
+                    ChipsProceso(conteo: conteoProc, alCambiar: (s) => _alCambiarProceso(s, d)),
                     _Resumen(c: cont),
                     Padding(
                       padding: const EdgeInsets.fromLTRB(12, 4, 12, 0),
@@ -242,7 +265,7 @@ class _PendientesScreenState extends State<PendientesScreen> {
                     ),
                     Padding(
                       padding: const EdgeInsets.fromLTRB(16, 2, 16, 6),
-                      child: Text('$visibles de ${cont.total} pendientes · agrupadas por fecha DECLARADA (columna A) · '
+                      child: Text('$visibles de ${cont.total} pendientes de ${nombresSeleccion[sel]} · agrupadas por fecha DECLARADA (columna A) · '
                           '$kHoraRealNoVerificable', style: const TextStyle(fontSize: 11.5)),
                     ),
                     if (grupos.isEmpty)

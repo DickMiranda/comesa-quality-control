@@ -8,6 +8,10 @@ import 'package:comesa_qc/main.dart';
 import 'package:comesa_qc/models.dart';
 import 'package:comesa_qc/screens/dashboard.dart';
 import 'package:comesa_qc/screens/detalle.dart';
+import 'package:comesa_qc/screens/liberar.dart';
+import 'package:comesa_qc/screens/pendientes.dart';
+import 'package:comesa_qc/procesos.dart';
+import 'package:comesa_qc/cambios_pcp.dart';
 import 'package:comesa_qc/sync.dart';
 import 'package:comesa_qc/theme.dart';
 import 'package:comesa_qc/widgets/pendientes_modal.dart';
@@ -27,7 +31,9 @@ Future<void> cargarFuente(String familia, List<String> rutas) async {
 
 const cols = ['FECHA', 'HORA_SOL', 'OT', 'ITEM', 'CODIGO', 'DESCRIPCION', 'CLIENTE', 'PROCESO', 'SOLICITADO_POR', 'ESTADO'];
 
-SheetData datos() => SheetData.fromJson({
+SheetData datos() => SheetData.fromJson(datosRaw());
+
+Map<String, dynamic> datosRaw() => {
       'ok': true, 'backend': '1.5.0', 'modo': 'PRODUCCION', 'hoja': {'nombre': '2026'}, 'datosVersion': 'v1',
       'columnas': [for (var i = 0; i < cols.length; i++) {'indice': i, 'nombre': cols[i], 'campo': cols[i]}],
       'campos': {for (var i = 0; i < cols.length; i++) cols[i]: i},
@@ -42,10 +48,19 @@ SheetData datos() => SheetData.fromJson({
          'v': ['21/11/2026', '08:00', '0598-2026', '2', '1106-114-R', 'Polea fundida (ejemplo)', 'Cliente Ejemplo', 'Acabados - Fundición', 'PCP Ejemplo', '']},
         {'id': 'a2', 'fila': 9, 'huella': 'h', 'lista': true, 'nuevo': false, 'd': '', 'b': true, 'm': '',
          'v': ['18/11/2026', '15:20', '0571-2026', '1', '1129-191M-D', 'Eje mecanizado (ejemplo)', 'Cliente Ejemplo', 'Montaje', 'PCP Ejemplo', 'Por Liberar']},
+        for (var i = 0; i < 6; i++)
+          {'id': 'f$i', 'fila': 20 + i, 'huella': 'h', 'lista': true, 'nuevo': false, 'd': '2026-11-21 0${7 + i % 3}:1$i:00', 'b': false, 'm': '',
+           'v': ['21/11/2026', '07:${(10 + i * 7).toString()}', '06${10 + i}-2026', '1', '11${40 + i}-2${i}-R', 'Pieza fundida (ejemplo)', 'Cliente Ejemplo', 'Acabados - Fundición', 'PCP Ejemplo', '']},
+        {'id': 'm1', 'fila': 30, 'huella': 'h', 'lista': true, 'nuevo': false, 'd': '2026-11-21 09:02:10', 'b': false, 'm': '2026-11-21 10:12:40',
+         'v': ['21/11/2026', '08:50', '0601-2026', '1', '2201-05-M', 'Brida mecanizada (ejemplo)', 'Cliente Ejemplo', 'Montaje', 'PCP Ejemplo', '']},
+        {'id': 't1', 'fila': 31, 'huella': 'h', 'lista': true, 'nuevo': false, 'd': '2026-11-20 15:40:00', 'b': false, 'm': '',
+         'v': ['20/11/2026', '15:30', '0590-2026', '2', '3301-01', 'Servicio externo (ejemplo)', 'Cliente Ejemplo', 'Terceros', 'PCP Ejemplo', '']},
+        {'id': 'x1', 'fila': 32, 'huella': 'h', 'lista': true, 'nuevo': false, 'd': '2026-11-20 16:10:00', 'b': false, 'm': '',
+         'v': ['20/11/2026', '16:00', '0591-2026', '1', '3302-01', 'Pieza (ejemplo)', 'Cliente Ejemplo', 'Acabados', 'PCP Ejemplo', '']},
         {'id': 'a3', 'fila': 8, 'huella': 'h', 'lista': true, 'nuevo': false, 'd': '2026-11-20 16:02:44', 'b': false, 'm': '',
          'v': ['20/11/2026', '15:45', '0566-2026', '1', '1113-113-R', 'Carcasa (ejemplo)', 'Cliente Ejemplo', 'Montaje', 'PCP Ejemplo', 'Liberado']},
       ],
-    });
+    };
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -122,5 +137,61 @@ void main() {
     await t.pump();
     await t.scrollUntilVisible(find.text('TRAZABILIDAD DE TIEMPOS'), 300, scrollable: find.byType(Scrollable).first);
     await capturar(t, '5_detalle_historico_linea_base');
+  });
+
+  testWidgets('v1.6 · Inicio con pendientes por proceso', (t) async {
+    await preparar(t, confirmado: true);
+    appState.prefs.procesoSeleccionado = SeleccionProceso.fundicion.name;
+    await t.pumpWidget(app(DashboardScreen(onIrSolicitudes: () {})));
+    await capturar(t, '6_v160_inicio_procesos');
+  });
+
+  testWidgets('v1.6 · Pendientes filtradas por FUNDICIÓN', (t) async {
+    await preparar(t, confirmado: true);
+    appState.prefs.procesoSeleccionado = SeleccionProceso.fundicion.name;
+    await t.pumpWidget(app(const PendientesScreen()));
+    await capturar(t, '7_v160_pendientes_fundicion');
+  });
+
+  testWidgets('v1.6 · Pendientes SIN CLASIFICAR', (t) async {
+    await preparar(t, confirmado: true);
+    appState.prefs.procesoSeleccionado = SeleccionProceso.sinClasificar.name;
+    await t.pumpWidget(app(const PendientesScreen()));
+    await capturar(t, '8_v160_pendientes_sin_clasificar');
+  });
+
+  testWidgets('v1.6 · Detalle modificado por PCP (inicio)', (t) async {
+    await preparar(t, confirmado: true);
+    await appState.cambiosPcp.agregar([
+      CambioPcp(id: 'm1', fila: 30, ot: '0601-2026', codigo: '2201-05-M', recibidoEn: DateTime(2026, 11, 21, 10, 14),
+          detectadoServidor: '2026-11-21 10:12:40', campos: const [CambioCampo('ITEM', '2', '1'), CambioCampo('DESCRIPCION', 'Brida (ejemplo)', 'Brida mecanizada (ejemplo)')]),
+    ]);
+    await t.pumpWidget(app(const DetalleScreen(id: 'm1', fila: 30)));
+    await capturar(t, '9_v160_detalle_modificado_inicio');
+  });
+
+  testWidgets('v1.6 · Detalle: modificaciones al final', (t) async {
+    await preparar(t, confirmado: true);
+    await t.pumpWidget(app(const DetalleScreen(id: 'm1', fila: 30)));
+    await t.pump();
+    await t.scrollUntilVisible(find.text('MODIFICACIONES DETECTADAS EN EL EXCEL'), 400, scrollable: find.byType(Scrollable).first);
+    await t.drag(find.byType(Scrollable).first, const Offset(0, -500));
+    await capturar(t, '10_v160_detalle_modificaciones');
+  });
+
+  testWidgets('v1.6 · PCP cambia la solicitud mientras se registra', (t) async {
+    await preparar(t, confirmado: true);
+    final antes = appState.data!;
+    final fila = antes.filas.firstWhere((x) => x.id == 'm1');
+    final raw = datosRaw();
+    final f = (raw['filas'] as List).firstWhere((x) => (x as Map)['id'] == 'm1') as Map;
+    (f['v'] as List)[3] = '2'; // ÍTEM cambia 1 → 2 mientras el formulario está abierto
+    (f['v'] as List)[5] = 'Brida mecanizada con chavetero (ejemplo)';
+    await t.pumpWidget(app(LiberarScreen(d: antes, s: fila)));
+    appState.data = SheetData.fromJson(raw);
+    appState.sync.ultimaOk = DateTime(2026, 11, 21, 10, 36);
+    appState.setProceso(SeleccionProceso.todas); // dispara notifyListeners
+    await t.pump();
+    await capturar(t, '11_v160_liberar_cambio_durante_registro');
   });
 }

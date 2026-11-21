@@ -75,13 +75,13 @@ String nombreEstado(EstadoQC e) => switch (e) {
 IconData iconoCategoria(Categoria c) => switch (c) {
       Categoria.fundicion => Icons.local_fire_department,
       Categoria.metalmecanica => Icons.precision_manufacturing,
-      Categoria.otros => Icons.category_outlined,
+      Categoria.sinClasificar => Icons.help_outline,
     };
 
 String nombreCategoria(Categoria c) => switch (c) {
       Categoria.fundicion => 'Fundición',
-      Categoria.metalmecanica => 'Metalmecánica',
-      Categoria.otros => 'Otros',
+      Categoria.metalmecanica => 'Metal mecánica',
+      Categoria.sinClasificar => 'Sin clasificar',
     };
 
 class EstadoChip extends StatelessWidget {

@@ -212,7 +212,7 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
   Widget _pagina(int i) {
     if (!_visitadas.contains(i)) return const SizedBox.shrink();
     return switch (i) {
-      0 => DashboardScreen(onIrSolicitudes: () => _ir(2)),
+      0 => DashboardScreen(onIrSolicitudes: () => _ir(2), onIrPendientes: () => _ir(1)),
       1 => PendientesScreen(onVerTodas: () => _ir(2)),
       2 => SolicitudesScreen(key: const PageStorageKey('todas'), titulo: 'Liberaciones', inicial: Filtro(), enTab: true),
       3 => const GerencialScreen(),

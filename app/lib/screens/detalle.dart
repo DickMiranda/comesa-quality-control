@@ -66,7 +66,8 @@ class DetalleScreen extends StatelessWidget {
                 ]),
               ]),
             ),
-            _Tiempos(d: d, s: s),
+            // v1.6: resumen de tiempos al inicio; la trazabilidad completa va al final.
+            _ResumenTiempos(d: d, s: s),
             if (bloqueo != null)
               Container(
                 margin: const EdgeInsets.symmetric(horizontal: 12),
@@ -100,6 +101,8 @@ class DetalleScreen extends StatelessWidget {
                     ),
               ]),
             ),
+            _Tiempos(d: d, s: s),
+            _Modificaciones(d: d, s: s),
           ]),
           floatingActionButtonLocation: FloatingActionButtonLocation.centerFloat,
           floatingActionButton: Padding(
@@ -212,6 +215,147 @@ class _SeguimientoState extends State<_Seguimiento> {
               await appState.prefs.guardar();
               if (mounted) setState(() {});
             },
+    );
+  }
+}
+
+
+/// v1.6 · ¿PCP modificó esta solicitud? (servidor o cambios vistos por este teléfono)
+bool fueModificadaPorPcp(Solicitud s) => s.modificado.trim().isNotEmpty || appState.cambiosPcp.de(s.id).isNotEmpty;
+
+/// Aviso para el inspector cuando una solicitud PENDIENTE fue modificada por PCP.
+class AvisoModificacionPcp extends StatelessWidget {
+  final Solicitud s;
+  final EdgeInsets margen;
+  const AvisoModificacionPcp({super.key, required this.s, this.margen = const EdgeInsets.fromLTRB(12, 0, 12, 8)});
+
+  @override
+  Widget build(BuildContext context) {
+    if (!fueModificadaPorPcp(s)) return const SizedBox.shrink();
+    final pendiente = s.estado == EstadoQC.pendiente;
+    final cuando = s.modificado.trim().isEmpty ? null : fmtMarcaLima(s.modificado);
+    return Container(
+      key: const ValueKey('aviso_modificacion_pcp'),
+      margin: margen,
+      padding: const EdgeInsets.all(10),
+      decoration: BoxDecoration(color: ambar.withOpacity(.16), borderRadius: BorderRadius.circular(10), border: Border.all(color: ambar)),
+      child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        const Icon(Icons.edit_note, color: ambar),
+        const SizedBox(width: 8),
+        Expanded(
+          child: Text(
+            'PCP MODIFICÓ ESTA SOLICITUD'
+            '${cuando == null ? '' : ' · cambio detectado por COMESA QC: $cuando'}.'
+            '${pendiente ? ' Los datos mostrados ya están actualizados: revíselos antes de liberar.' : ''}'
+            ' $kModificacionRealNoVerificable.',
+            style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600),
+          ),
+        ),
+      ]),
+    );
+  }
+}
+
+/// Resumen al inicio del detalle: hora declarada, referencia de detección y diferencia.
+class _ResumenTiempos extends StatelessWidget {
+  final SheetData d;
+  final Solicitud s;
+  const _ResumenTiempos({required this.d, required this.s});
+
+  @override
+  Widget build(BuildContext context) {
+    final fecha = d.val(s, 'FECHA'), hora = d.val(s, 'HORA_SOL');
+    final retraso = s.lineaBase ? null : retrasoDeteccion(fecha, hora, s.detectado);
+    final muted = Theme.of(context).textTheme.bodySmall;
+    Widget linea(IconData i, String t, {Color? c}) => Padding(
+          padding: const EdgeInsets.symmetric(vertical: 2),
+          child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Icon(i, size: 16, color: c ?? Theme.of(context).colorScheme.primary),
+            const SizedBox(width: 8),
+            Expanded(child: Text(t, style: const TextStyle(fontSize: 13))),
+          ]),
+        );
+    return Column(children: [
+      AvisoModificacionPcp(s: s),
+      Card(
+        key: const ValueKey('resumen_tiempos'),
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(14, 10, 14, 10),
+          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Text('RESUMEN DE TIEMPOS', style: TextStyle(fontWeight: FontWeight.w800, fontSize: 12, letterSpacing: 1, color: Theme.of(context).colorScheme.primary)),
+            const SizedBox(height: 4),
+            linea(Icons.edit_calendar, textoDeclarada(fecha, hora)),
+            linea(Icons.radar, textoDeteccion(s), c: verdeComesa),
+            if (!s.lineaBase)
+              linea(Icons.timer_outlined, 'Diferencia declarada → referencia de detección: ${textoRetraso(retraso)}',
+                  c: (retraso ?? 0) > 30 ? ambar : verdeComesa),
+            linea(Icons.gpp_maybe, kHoraRealNoVerificable, c: Colors.blueGrey),
+            Text('La trazabilidad completa está al final de esta pantalla.', style: muted),
+          ]),
+        ),
+      ),
+    ]);
+  }
+}
+
+/// Modificaciones detectadas: servidor (hora de detección) + valores anteriores y actuales vistos
+/// por este teléfono. La hora real de modificación en el Excel no es verificable.
+class _Modificaciones extends StatelessWidget {
+  final SheetData d;
+  final Solicitud s;
+  const _Modificaciones({required this.d, required this.s});
+
+  @override
+  Widget build(BuildContext context) {
+    final locales = appState.cambiosPcp.de(s.id);
+    final muted = Theme.of(context).textTheme.bodySmall;
+    String fh(DateTime t) =>
+        '${t.day.toString().padLeft(2, '0')}/${t.month.toString().padLeft(2, '0')}/${t.year} ${t.hour.toString().padLeft(2, '0')}:${t.minute.toString().padLeft(2, '0')}';
+    return Card(
+      key: const ValueKey('modificaciones_pcp'),
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(14, 10, 14, 12),
+        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          Text('MODIFICACIONES DETECTADAS EN EL EXCEL',
+              style: TextStyle(fontWeight: FontWeight.w800, fontSize: 12, letterSpacing: 1, color: Theme.of(context).colorScheme.primary)),
+          const SizedBox(height: 6),
+          Text(kModificacionRealNoVerificable, style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 12.5)),
+          const SizedBox(height: 4),
+          Text(
+            s.modificado.trim().isEmpty
+                ? 'Cambio detectado por COMESA QC (servidor): sin modificaciones de los datos clave.'
+                : 'Último cambio detectado por COMESA QC (servidor): ${fmtMarcaLima(s.modificado)}',
+            style: const TextStyle(fontSize: 13),
+          ),
+          Text('Datos clave vigilados por el servidor: fecha, solicitante, OT, ítem, código, descripción y cantidad.', style: muted),
+          const Divider(),
+          if (locales.isEmpty)
+            Text('Este teléfono no registró valores anteriores de esta solicitud '
+                '(el cambio ocurrió antes de que la app empezara a registrarlos o mientras el teléfono no sincronizaba).', style: muted)
+          else
+            for (final c in locales) ...[
+              Text('Recibido en este teléfono: ${fh(c.recibidoEn)} (hora de sincronización, no de modificación)',
+                  style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600)),
+              Table(
+                columnWidths: const {0: FlexColumnWidth(1.1), 1: FlexColumnWidth(1), 2: FlexColumnWidth(1)},
+                children: [
+                  const TableRow(children: [
+                    Text('Campo', style: TextStyle(fontWeight: FontWeight.w700, fontSize: 12)),
+                    Text('Valor anterior', style: TextStyle(fontWeight: FontWeight.w700, fontSize: 12)),
+                    Text('Valor actual', style: TextStyle(fontWeight: FontWeight.w700, fontSize: 12)),
+                  ]),
+                  for (final x in c.campos)
+                    TableRow(children: [
+                      Text(x.nombre, style: const TextStyle(fontSize: 12)),
+                      Text(x.antes.isEmpty ? '—' : x.antes, style: const TextStyle(fontSize: 12, decoration: TextDecoration.lineThrough)),
+                      Text(x.despues.isEmpty ? '—' : x.despues, style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w700)),
+                    ]),
+                ],
+              ),
+              const SizedBox(height: 8),
+            ],
+        ]),
+      ),
     );
   }
 }

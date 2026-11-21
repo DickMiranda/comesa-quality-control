@@ -1,9 +1,11 @@
 // Modelos del visor inteligente: todo se construye a partir de los encabezados
 // que entrega el backend; no hay posiciones de columna fijas en la app.
+import 'procesos.dart';
 
 enum EstadoQC { pendiente, liberado, observado, otro }
 
-enum Categoria { fundicion, metalmecanica, otros }
+/// v1.6: categoría por catálogo EXACTO de la columna PROCESO (ver procesos.dart).
+enum Categoria { fundicion, metalmecanica, sinClasificar }
 
 /// Normaliza texto: mayúsculas, sin tildes, solo letras/números y espacios.
 String normalizar(String? s) {
@@ -251,10 +253,6 @@ class SheetData {
   late final Set<String> _pendientesNorm = config.estadosPendientes.map(normalizar).toSet();
   late final String _observadoNorm = normalizar(config.estadoObservado);
   late final String _liberadoNorm = normalizar(config.estadoLiberado);
-  late final List<String> _fundicionNorm =
-      config.palabrasFundicion.where((k) => k.isNotEmpty).map(normalizar).toList();
-  late final List<String> _metalmecanicaNorm =
-      config.palabrasMetalmecanica.where((k) => k.isNotEmpty).map(normalizar).toList();
 
   EstadoQC _estadoDe(Solicitud s) {
     final e = normalizar(val(s, 'ESTADO'));
@@ -266,16 +264,9 @@ class SheetData {
     return EstadoQC.otro;
   }
 
-  Categoria _categoriaDe(Solicitud s) {
-    final p = normalizar(val(s, 'PROCESO'));
-    if (_fundicionNorm.any(p.contains)) {
-      return Categoria.fundicion;
-    }
-    if (_metalmecanicaNorm.any(p.contains)) {
-      return Categoria.metalmecanica;
-    }
-    return Categoria.otros;
-  }
+  /// v1.6: catálogo exacto aprobado (ACABADOS FUNDICION / MONTAJE); sin palabras sueltas ni suposiciones.
+  /// Las listas de palabras clave de CONFIG ya no se usan en la app.
+  Categoria _categoriaDe(Solicitud s) => clasificarProceso(val(s, 'PROCESO'));
 
   int contar(EstadoQC e) => filas.where((s) => s.estado == e).length;
   int get nuevas => filas.where((s) => s.nuevo).length;

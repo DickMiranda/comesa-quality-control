@@ -6,8 +6,10 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'api.dart';
 import 'arranque.dart';
 import 'cache_local.dart';
+import 'cambios_pcp.dart';
 import 'models.dart';
 import 'prefs.dart';
+import 'procesos.dart';
 import 'sync.dart';
 
 /// Hora local de Perú (UTC-5, sin horario de verano).
@@ -18,7 +20,12 @@ String ymd(DateTime d) => '${d.year}-${two(d.month)}-${two(d.day)}';
 String dmy(DateTime d) => '${two(d.day)}/${two(d.month)}/${d.year}';
 
 class AppState extends ChangeNotifier {
-  AppState({CacheLocal? cache}) : cacheLocal = cache ?? CacheLocal();
+  AppState({CacheLocal? cache, RegistroCambiosPcp? cambios})
+      : cacheLocal = cache ?? CacheLocal(),
+        cambiosPcp = cambios ?? RegistroCambiosPcp();
+
+  /// v1.6: modificaciones de PCP vistas por este teléfono (valores anteriores y actuales).
+  final RegistroCambiosPcp cambiosPcp;
 
   final AppConfig config = AppConfig();
   late final ApiClient api = ApiClient(config);
@@ -97,6 +104,7 @@ class AppState extends ChangeNotifier {
     try {
       final p = await SharedPreferences.getInstance();
       await cacheLocal.migrarSiHaceFalta(p);
+      await cambiosPcp.cargar();
       final c = await cacheLocal.leer();
       if (c != null && data == null) {
         data = c.data;
@@ -127,6 +135,13 @@ class AppState extends ChangeNotifier {
     if (filasCambiaron || data == null) {
       // v1.5.1: las 2 764 solicitudes se construyen fuera del hilo de la interfaz.
       final nueva = await construirDatos(raw);
+      // v1.6: valores anteriores y actuales de columnas de PCP que cambiaron (solo lectura).
+      final previo = data;
+      if (previo != null) {
+        try {
+          unawaited(cambiosPcp.agregar(detectarCambiosPcp(previo, nueva, DateTime.now())));
+        } catch (_) {/* nunca impide aplicar los datos */}
+      }
       data = nueva;
       unawaited(cacheLocal.guardar(raw));
       _guardarConfirmacion(forzar: true);
@@ -166,6 +181,17 @@ class AppState extends ChangeNotifier {
     await prefs.guardar();
     apariencia.value++;
     notifyListeners();
+  }
+
+  /// v1.6: proceso elegido en Inicio / Pendientes (se recuerda en el teléfono).
+  SeleccionProceso get proceso => seleccionDesdeTexto(prefs.procesoSeleccionado);
+  Future<void> setProceso(SeleccionProceso s) async {
+    if (prefs.procesoSeleccionado == s.name) return;
+    prefs.procesoSeleccionado = s.name;
+    notifyListeners();
+    try {
+      (await SharedPreferences.getInstance()).setString('pref_proceso', s.name);
+    } catch (_) {}
   }
 
   Future<void> setPushActivo(bool v) async {

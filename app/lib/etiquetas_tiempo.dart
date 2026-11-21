@@ -24,6 +24,10 @@ const kHoraRealNoVerificable = '$kEtiquetaHoraReal: $kNoVerificable';
 const kHoraRealMotivo = 'No hay activadores de auditoría autorizados sobre el Excel de PCP y Google Sheets no '
     'registra la hora de creación de cada fila. No se estima ni se inventa ninguna hora.';
 
+/// v1.6: la hora real en que PCP modificó una celda tampoco es verificable.
+const kEtiquetaModificacionReal = 'HORA REAL DE MODIFICACIÓN EN EL EXCEL';
+const kModificacionRealNoVerificable = '$kEtiquetaModificacionReal: $kNoVerificable';
+
 const kEtiquetaDeclarada = 'Hora declarada (Excel, columnas A y B)';
 const kEtiquetaDeteccion = 'Referencia de detección';
 const kEtiquetaSincronizacion = 'Última sincronización';
