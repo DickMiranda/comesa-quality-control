@@ -181,7 +181,7 @@ void main() {
       await r2.cargar();
       expect(r2.de('a').single.campos.single.despues, '4');
       expect(r2.de('a').single.detectadoServidor, '2026-11-21 10:35:00');
-      await r2.agregar([cambio('c', DateTime(2026, 11, 21))], ahora: DateTime(2027, 3, 1)); // > 60 días
+      await r2.agregar([cambio('c', DateTime(2027, 2, 28))], ahora: DateTime(2027, 3, 1)); // > 60 días
       expect(r2.de('a'), isEmpty);
       expect(r2.total, 1);
       await dir.delete(recursive: true);
