@@ -161,7 +161,10 @@ class _RespaldosScreenState extends State<RespaldosScreen> {
                 ),
               Card(
                 child: Column(children: [
-                  fila(Icons.folder, 'Ubicación exacta en Google Drive', c.isEmpty ? 'No disponible: ${(r['errores'] as List? ?? []).join(' · ')}' : '${c['ubicacion']}'),
+                  fila(Icons.folder, 'Ubicación exacta en Google Drive',
+                      c.isNotEmpty ? '${c['ubicacion']}' : (r['ubicacionSinApi'] != null ? '${r['ubicacionSinApi']}' : 'No disponible'), c.isEmpty ? ambar : null),
+                  if ((r['errores'] as List? ?? const []).isNotEmpty)
+                    fila(Icons.warning_amber, 'Aviso técnico', (r['errores'] as List).join(' · '), ambar),
                   fila(Icons.person, 'Cuenta propietaria / responsable', '${r['propietario']}'.isEmpty ? 'no informada' : '${r['propietario']}'),
                   fila(Icons.inventory_2, 'Respaldos disponibles en la carpeta', r['disponibles'] == null ? 'no disponible' : '${r['disponibles']} archivo(s)'),
                   fila(Icons.list_alt, 'Respaldos registrados', '${r['registrados']} (${r['registradosOk']} íntegros)'),

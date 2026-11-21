@@ -80,6 +80,7 @@ var READY_FIELDS = ['OT', 'CODIGO', 'CANT'];
 var DEFAULT_CONFIG = {
   INSPECTORES: 'Jesús Ccala;Dick Miranda;Victor Terry;Levi Dominguez;Paul Perez',
   RESPALDO_CORREO: '',
+  ORGANIZAR_RESPALDOS: '',
   ESTADO_LIBERADO: 'Liberado',
   ESTADO_OBSERVADO: 'Observado',
   ESTADO_PARCIAL: 'Liberado',
@@ -1142,6 +1143,15 @@ function tareasRemotas_() {
     var b = respaldarOriginal_('MANUAL', { pruebaRestauracion: true });
     setConfig_('RESPALDAR_AHORA', (b.ok ? 'HECHO ' : 'FALLÓ ') + nowIso_() + ' → ' + b.resultado + ' ' + (b.url || ''));
   }
+  if (si('ORGANIZAR_RESPALDOS')) {
+    // v1.4.0: ordena los respaldos existentes en la carpeta dedicada (mover, nunca borrar) y aplica retención.
+    setConfig_('ORGANIZAR_RESPALDOS', 'EN CURSO ' + nowIso_());
+    deleteProp_('RESPALDOS_ORG_INTENTO');
+    var res = 'OK';
+    try { organizarRespaldosSiCorresponde_(); aplicarRetencion_(Date.now()); }
+    catch (eo) { res = 'FALLÓ: ' + String(eo.message || eo).slice(0, 160); }
+    setConfig_('ORGANIZAR_RESPALDOS', 'HECHO ' + nowIso_() + ' → ' + (prop_('RESPALDOS_ORGANIZADOS') === QC.VERSION ? 'carpeta organizada' : res));
+  }
   if (si('PREPARAR_PRODUCCION')) {
     // Procedimiento previo SIN activar: respaldo PRE_PRODUCCION + restauración + verificación. Nunca cambia MODO.
     setConfig_('PREPARAR_PRODUCCION', 'EN CURSO ' + nowIso_());
@@ -1383,6 +1393,7 @@ function checkKey_(k) {
 function modo_() { return prop_('MODO') === 'PRODUCCION' ? 'PRODUCCION' : 'PRUEBA'; }
 function prop_(k) { return PropertiesService.getScriptProperties().getProperty(k); }
 function setProp_(k, v) { PropertiesService.getScriptProperties().setProperty(k, v); }
+function deleteProp_(k) { PropertiesService.getScriptProperties().deleteProperty(k); }
 function qcErr_(code, msg) { var e = new Error(msg); e.qcCode = code; return e; }
 function nowIso_() { return Utilities.formatDate(new Date(), QC.TZ, "yyyy-MM-dd'T'HH:mm:ss"); }
 
@@ -1923,7 +1934,16 @@ function apiRespaldos_() {
       var r = driveApi_('get', 'files', q); n += (r.files || []).length; tok = r.nextPageToken || '';
     } while (tok);
     out.disponibles = n;
-  } catch (e) { out.errores.push(String(e.message || e)); }
+  } catch (e) {
+    var msg = String(e.message || e);
+    var apiOff = /has not been used|is disabled|accessNotConfigured|SERVICE_DISABLED/i.test(msg);
+    out.errores.push(apiOff ? 'La API de Google Drive no está habilitada en el proyecto de Apps Script: no se puede consultar ni ordenar la carpeta.' : msg);
+    out.apiDriveDeshabilitada = apiOff;
+    if (prop_('RESPALDOS_ORGANIZADOS') !== QC.VERSION) {
+      out.ubicacionSinApi = 'Raíz de «Mi unidad» de la cuenta propietaria del backend (verificado en la auditoría del 20/11/2026; ' +
+        'los respaldos aún no se han movido a la carpeta dedicada).';
+    }
+  }
   try {
     var o = SpreadsheetApp.openById(QC.SHEET_ID_ORIGINAL);
     out.original.nombre = o.getName(); out.original.conectado = true;

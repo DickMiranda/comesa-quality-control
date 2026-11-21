@@ -146,7 +146,7 @@ function makeContext(opts) {
         DRIVE[id] = { id, name, mimeType: 'application/vnd.google-apps.spreadsheet', parents: ['root'], trashed: false, createdTime: new Date().toISOString(), quotaBytesUsed: '250000' }; return ss; },
       flush: () => {}, DataValidationCriteria: { VALUE_IN_LIST: 'VALUE_IN_LIST' }
     },
-    PropertiesService: { getScriptProperties: () => ({ getProperty: k => (k in PROPS ? PROPS[k] : null), setProperty: (k, v) => { PROPS[k] = String(v); } }) },
+    PropertiesService: { getScriptProperties: () => ({ getProperty: k => (k in PROPS ? PROPS[k] : null), setProperty: (k, v) => { PROPS[k] = String(v); }, deleteProperty: k => { delete PROPS[k]; } }) },
     LockService: { getScriptLock: () => ({ tryLock: () => true, releaseLock: () => {} }) },
     CacheService: { getScriptCache: () => ({
       get: k => (k in CACHE ? CACHE[k] : null), put: (k, v) => { CACHE[k] = String(v); }, remove: k => { delete CACHE[k]; },
@@ -834,6 +834,19 @@ console.log('\n[15] v1.4.0: Centro de seguridad y respaldos');
   N.respaldarOriginal_('DIARIO', {}); N.respaldarOriginal_('DIARIO', {});
   N.SpreadsheetApp.openById = realOpen;
   ok(FCM_SENT.filter(m => m.topic === 'alertas_sistema').length === antes + 1, 'Respaldo fallido → 1 alerta (no se repite en el día)');
+  // API de Drive deshabilitada (caso real de producción) → mensaje claro, nada se rompe, sin LOG cada minuto
+  { const realF = N.UrlFetchApp.fetch; N.UrlFetchApp.fetch = (u, o) => u.includes('/drive/v3/') ? ({ getResponseCode: () => 403, getContentText: () => '{"error":{"message":"Google Drive API has not been used in project 1 before or it is disabled."}}' }) : realF(u, o);
+    delete PROPS.CARPETA_RESPALDOS; delete PROPS.RESPALDOS_ORGANIZADOS; delete PROPS.RESPALDOS_ORG_INTENTO;
+    const l0 = logs2(N, 'RESPALDO_ORGANIZACION_ERROR'); N.revisarNuevasSolicitudes(); N.revisarNuevasSolicitudes();
+    const inf = get(N, { action: 'respaldos' });
+    ok(inf.ok && inf.apiDriveDeshabilitada === true && /no está habilitada/.test(inf.errores[0]) && /Raíz de «Mi unidad»/.test(inf.ubicacionSinApi) &&
+       logs2(N, 'RESPALDO_ORGANIZACION_ERROR') === l0 + 1, 'API de Drive deshabilitada: aviso claro, un solo registro en LOG, la app sigue funcionando');
+    const r2 = N.respaldarOriginal_('MANUAL', {});
+    ok(r2.ok && r2.detalle.some(x => /No se movió/.test(x)), 'Sin API de Drive el respaldo se crea igual (queda en Mi unidad) y se informa');
+    N.UrlFetchApp.fetch = realF;
+    N.setConfig_('ORGANIZAR_RESPALDOS', 'SI'); N.tareasRemotas_();
+    ok(/^HECHO .*carpeta organizada/.test(N.getConfig_().ORGANIZAR_RESPALDOS) && DRIVE[r2.archivoId].parents.join() === PROPS.CARPETA_RESPALDOS,
+      'Tarea remota ORGANIZAR_RESPALDOS: tras habilitar la API, ordena la carpeta (mover, no borrar)'); }
   ok(!/restaurar|restore/i.test(Object.keys(N).filter(k => /^api/.test(k)).join()) && !/case 'restaurar'/.test(CODE), 'No existe ninguna acción de restauración en la API');
 }
 
