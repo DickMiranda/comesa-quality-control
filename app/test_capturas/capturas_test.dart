@@ -12,6 +12,7 @@ import 'package:comesa_qc/screens/liberar.dart';
 import 'package:comesa_qc/screens/pendientes.dart';
 import 'package:comesa_qc/procesos.dart';
 import 'package:comesa_qc/cambios_pcp.dart';
+import 'package:comesa_qc/verificacion_liberacion.dart';
 import 'package:comesa_qc/sync.dart';
 import 'package:comesa_qc/theme.dart';
 import 'package:comesa_qc/widgets/pendientes_modal.dart';
@@ -193,5 +194,20 @@ void main() {
     appState.setProceso(SeleccionProceso.todas); // dispara notifyListeners
     await t.pump();
     await capturar(t, '11_v160_liberar_cambio_durante_registro');
+  });
+
+  testWidgets('v1.6 · Bloqueo: PCP cambió la solicitud (no se registra)', (t) async {
+    await preparar(t, confirmado: true);
+    await t.pumpWidget(app(Scaffold(
+      body: DialogoDatosCambiados(
+        resultado: const ResultadoVerificacion(TipoVerificacion.modificada, cambiosPcp: [
+          CambioCampo('CANT', '2', '3'),
+          CambioCampo('DESCRIPCION', 'CASQUILLO DE BRONCE', 'CASQUILLO DE BRONCE SAE-64'),
+          CambioCampo('CLIENTE', 'COMPAÑIA MINERA', 'PAN AMERICAN SILVER'),
+        ]),
+        onVolver: () {},
+      ),
+    )));
+    await capturar(t, '12_v160_bloqueo_datos_cambiados');
   });
 }
