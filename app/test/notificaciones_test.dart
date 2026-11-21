@@ -73,6 +73,10 @@ void main() {
     final gs = File('../backend/Code.gs').readAsStringSync();
     expect(gs.contains("CANAL_ANDROID: 'nuevas_solicitudes'"), isTrue);
     expect(gs.contains("icon: 'ic_stat_comesa'"), isTrue);
-    expect(gs.contains("topic: QC.TOPIC") && gs.contains("TOPIC: '$topicNuevas'"), isTrue);
+    expect(gs.contains("topic: opts.topic || QC.TOPIC") && gs.contains("TOPIC: '$topicNuevas'"), isTrue);
+    // v1.4.0: temas y canales adicionales idénticos en app y backend
+    expect(gs.contains("topic: '$topicRecordatorios', canal: '${canalRecordatorios.id}'"), isTrue);
+    expect(gs.contains("topic: '$topicAlertas', canal: '${canalAlertas.id}'"), isTrue);
+    expect(gs.contains("channel_id: opts.canal || QC.CANAL_ANDROID"), isTrue);
   });
 }
