@@ -1,3 +1,4 @@
+// ignore_for_file: invalid_use_of_visible_for_testing_member
 // Capturas de pantalla REALES de los widgets de la app (renderizados por Flutter en CI) para
 // revisar las etiquetas de tiempo. Se ejecuta aparte: flutter test --update-goldens test_capturas
 // Datos ficticios: no contienen información de PCP.
