@@ -519,7 +519,7 @@ class DialogoEscrituraInterrumpida extends StatelessWidget {
         child: Column(crossAxisAlignment: CrossAxisAlignment.start, mainAxisSize: MainAxisSize.min, children: [
           const Text('Google Sheets falló mientras se escribía en el Excel. La liberación quedó INCOMPLETA.'),
           const SizedBox(height: 8),
-          Text('Operación: $id', style: const TextStyle(fontFamily: 'monospace', fontWeight: FontWeight.bold)),
+          Text('Operación: $id', style: const TextStyle(fontWeight: FontWeight.bold)),
           lista('Celdas que SÍ se escribieron', x.celdasEscritas, verdeComesa, Icons.check),
           lista('Celdas que NO se escribieron', x.celdasNoEscritas, rojo, Icons.close),
           const SizedBox(height: 12),
