@@ -19,7 +19,8 @@ print("URL del backend termina en /exec:", URL.endswith("/exec"), "| host:", url
 
 
 def get(action, **extra):
-    q = urllib.parse.urlencode({"action": action, "key": KEY, **extra})
+    # v1.6: se identifica como herramienta de diagnóstico (no cuenta como teléfono ni como app antigua).
+    q = urllib.parse.urlencode({"action": action, "key": KEY, "app": "diagnostico", **extra})
     req = urllib.request.Request(URL + ("&" if "?" in URL else "?") + q, headers={"User-Agent": "COMESA-QC-diagnostico"})
     try:
         with urllib.request.urlopen(req, timeout=120) as r:

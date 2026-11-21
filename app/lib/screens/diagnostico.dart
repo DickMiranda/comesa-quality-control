@@ -149,6 +149,7 @@ class _DiagnosticoScreenState extends State<DiagnosticoScreen> {
           ]),
         ),
         if (d?['escaneo'] is Map) _Cuota(e: Map<String, dynamic>.from(d!['escaneo'] as Map)),
+        if (d?['aplicaciones'] is Map) _Versiones(a: Map<String, dynamic>.from(d!['aplicaciones'] as Map)), // v1.6
         const TiemposArranque(), // v1.5.1
         Card(
           child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
@@ -213,6 +214,38 @@ class _Cuota extends StatelessWidget {
             ),
         ]),
       ),
+    );
+  }
+}
+
+
+/// v1.6 · Versiones de COMESA QC vistas por el backend (actualización coordinada). Solo lectura.
+class _Versiones extends StatelessWidget {
+  final Map<String, dynamic> a;
+  const _Versiones({required this.a});
+
+  @override
+  Widget build(BuildContext context) {
+    final l = (a['instalaciones'] as List? ?? const []).map((e) => Map<String, dynamic>.from(e as Map)).toList()
+      ..sort((x, y) => '${y['ultimaVez']}'.compareTo('${x['ultimaVez']}'));
+    final antigua = '${a['ultimaSolicitudAppAntigua'] ?? ''}';
+    return Card(
+      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        const ListTile(title: Text('VERSIONES DE LA APP EN USO', style: TextStyle(fontWeight: FontWeight.w800, fontSize: 12.5))),
+        for (final i in l)
+          ListTile(
+            dense: true,
+            leading: Icon(Icons.phone_android, color: '${i['version']}'.startsWith('1.6') ? verdeComesa : ambar),
+            title: Text('Instalación ${i['id']} · v${i['version']}'),
+            subtitle: Text('Última vez: ${i['ultimaVez']}'),
+          ),
+        ListTile(
+          dense: true,
+          leading: Icon(Icons.history, color: antigua.isEmpty ? verdeComesa : ambar),
+          title: Text(antigua.isEmpty ? 'Sin solicitudes de apps anteriores a v1.6' : 'Última solicitud de una app anterior a v1.6: $antigua'),
+          subtitle: Text('Exigir verificación completa: ${a['exigirVerificacionCompleta'] ?? 'NO'}'),
+        ),
+      ]),
     );
   }
 }

@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'dart:io' show HttpClient;
+import 'dart:math' show Random;
 
 import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
@@ -7,6 +8,7 @@ import 'package:http/io_client.dart' show IOClient;
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'cambios_pcp.dart';
+import 'constantes.dart' show kAppVersion;
 import 'models.dart';
 
 /// Configuración de conexión. Se puede compilar con:
@@ -19,6 +21,9 @@ class AppConfig {
 
   String url = _defUrl;
   String key = _defKey;
+  /// v1.6: identificador ALEATORIO de esta instalación (sin datos personales) para saber qué versión
+  /// de COMESA QC usa cada teléfono durante la actualización coordinada.
+  String instalacion = '';
 
   bool get configurado => url.startsWith('https://') && key.isNotEmpty;
 
@@ -26,6 +31,12 @@ class AppConfig {
     final p = await SharedPreferences.getInstance();
     url = p.getString('backend_url') ?? _defUrl;
     key = p.getString('app_key') ?? _defKey;
+    instalacion = p.getString('instalacion_id') ?? '';
+    if (instalacion.isEmpty) {
+      final r = Random.secure();
+      instalacion = List.generate(16, (_) => r.nextInt(256).toRadixString(16).padLeft(2, '0')).join();
+      await p.setString('instalacion_id', instalacion);
+    }
   }
 
   Future<void> save(String newUrl, String newKey) async {
@@ -73,7 +84,7 @@ class ApiClient {
     if (!cfg.configurado) {
       throw ApiException('SIN_CONFIG', 'Configure la URL del backend en Ajustes.');
     }
-    final uri = Uri.parse(cfg.url).replace(queryParameters: {...params, 'key': cfg.key});
+    final uri = Uri.parse(cfg.url).replace(queryParameters: {...params, 'key': cfg.key, 'app': kAppVersion, 'ins': cfg.instalacion});
     final c = cliente ?? http.Client();
     try {
       final resp = await c.get(uri).timeout(_timeout);
@@ -111,7 +122,7 @@ class ApiClient {
       final req = http.Request('POST', Uri.parse(cfg.url))
         ..followRedirects = false
         ..headers['Content-Type'] = 'text/plain; charset=utf-8'
-        ..body = jsonEncode({...body, 'key': cfg.key});
+        ..body = jsonEncode({...body, 'key': cfg.key, 'app': kAppVersion, 'ins': cfg.instalacion});
       var resp = await http.Response.fromStream(await client.send(req).timeout(_timeout));
       if (resp.statusCode >= 300 && resp.statusCode < 400) {
         final loc = resp.headers['location'];

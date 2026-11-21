@@ -246,6 +246,8 @@ void main() {
       expect(pcp['CLIENTE'], 'COMPAÑIA MINERA');
       expect(pcp.keys, isNot(contains('CANTIDAD LIBERADA')));
       expect((enviado!['pcpOrden'] as List).first, 'FECHA');
+      expect(enviado!['app'], '1.6.0', reason: 'versión para la actualización coordinada');
+      expect(enviado!.containsKey('ins'), isTrue);
       expect(r.ok, isFalse);
       expect(codigosCerrarFormulario.contains(r.code), isTrue);
     });

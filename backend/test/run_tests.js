@@ -1119,6 +1119,37 @@ console.log('\n[18] v1.6 · Etapa 2: verificación COMPLETA de PCP dentro del bl
   ok(primeraEscritura > 0 && ultimoRechazo < primeraEscritura, 'Todos los rechazos de apiLiberar_ están ANTES de la primera escritura (sin escrituras parciales)');
 }
 
+
+console.log('\n[19] v1.6 · Versiones de la app en uso (actualización coordinada)');
+{
+  const G = makeContext(); G.instalar();
+  const n0 = origWrites().length;
+  get(G, { action: 'cambios', base: '', app: '1.6.0', ins: 'aaaa1111' });
+  get(G, { action: 'cambios', base: '', app: '1.6.0', ins: 'aaaa1111' });
+  get(G, { action: 'data', app: '1.6.0', ins: 'bbbb2222' });
+  let m = JSON.parse(PROPS.APPS_VISTAS || '{}');
+  ok(Object.keys(m).length === 2 && m.aaaa1111[0] === '1.6.0', 'Registra cada instalación con su versión (2 instalaciones)');
+  const escritas = Object.keys(PROPS).length;
+  for (let i = 0; i < 20; i++) get(G, { action: 'cambios', base: '', app: '1.6.0', ins: 'aaaa1111' });
+  ok(Object.keys(PROPS).length === escritas, 'Escrituras limitadas: consultas repetidas no reescriben');
+  ok(!PROPS.APP_ANTIGUA_ULTIMA, 'Sin solicitudes antiguas todavía');
+  get(G, { action: 'cambios', base: '' });                       // APK anterior: sin versión
+  ok(!!PROPS.APP_ANTIGUA_ULTIMA, 'Una solicitud sin versión (APK anterior) queda registrada con su hora');
+  get(G, { action: 'data', app: 'diagnostico' });
+  m = JSON.parse(PROPS.APPS_VISTAS || '{}');
+  ok(!Object.values(m).some(v => v[0] === 'diagnostico'), 'La herramienta de diagnóstico no cuenta como teléfono');
+  const di = get(G, { action: 'diagnostico' });
+  ok(di.aplicaciones && di.aplicaciones.instalaciones.length === 2 && di.aplicaciones.exigirVerificacionCompleta === 'NO' && !!di.aplicaciones.ultimaSolicitudAppAntigua,
+    'Diagnóstico informa instalaciones, versiones, última app antigua y estado de EXIGIR');
+  get(G, { action: 'cambios', base: '', app: '1.6.1', ins: 'aaaa1111' });
+  m = JSON.parse(PROPS.APPS_VISTAS || '{}');
+  ok(m.aaaa1111[0] === '1.6.1', 'Un cambio de versión se registra de inmediato');
+  ok(origWrites().length === n0, 'La telemetría no escribe en el Excel original');
+  get(G, { action: 'cambios', base: '', app: '1.6.0', ins: '../../<script>' });
+  m = JSON.parse(PROPS.APPS_VISTAS || '{}');
+  ok(Object.keys(m).every(k => /^[A-Za-z0-9-]+$/.test(k)), 'Identificadores saneados');
+}
+
 const setters = CODE.split('\n').map((l, i) => [i + 1, l]).filter(([, l]) => /\.(setValue|setValues|setFormulaR1C1|setNumberFormat)\(/.test(l));
 // Cada línea con escritura debe pertenecer a una función autorizada (original: solo writeQcCell_/ensurePesoFormula_).
 const lines = CODE.split('\n');

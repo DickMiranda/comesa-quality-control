@@ -126,6 +126,7 @@ function doGet(e) {
   return handle_(function () {
     var p = (e && e.parameter) || {};
     checkKey_(p.key);
+    registrarVersionApp_(p.app, p.ins, p.action);   // v1.6: versiones en uso (actualización coordinada)
     switch (p.action || 'ping') {
       case 'ping': return { ok: true, version: QC.VERSION, modo: modo_(), serverTime: nowIso_() };
       case 'data': return apiData_();
@@ -148,6 +149,7 @@ function doPost(e) {
     try { body = JSON.parse((e && e.postData && e.postData.contents) || '{}'); }
     catch (x) { throw qcErr_('JSON_INVALIDO', 'Cuerpo JSON inválido.'); }
     checkKey_(body.key);
+    registrarVersionApp_(body.app, body.ins, body.action);
     switch (body.action) {
       case 'liberar': try { return apiLiberar_(body); } finally { invalidarCompartida_(); }
       case 'setInspectores': return apiSetInspectores_(body);
@@ -288,9 +290,56 @@ function leerInstantanea_(version) {
   } catch (e) { return null; }
 }
 
+/**
+ * v1.6 · Versiones de COMESA QC en uso, para la actualización coordinada de los teléfonos.
+ * Solo un identificador ALEATORIO de instalación + versión (sin nombres ni datos del teléfono).
+ * Escrituras limitadas: como máximo 1 cada 30 min por instalación (CacheService). Nunca falla la consulta.
+ * Las solicitudes SIN versión (APK anteriores a v1.6) quedan registradas como «última solicitud de app antigua».
+ */
+function registrarVersionApp_(app, ins, accion) {
+  try {
+    var cache = CacheService.getScriptCache();
+    if (!app) {
+      if (['cambios', 'data', 'liberar'].indexOf(String(accion || '')) < 0) return;
+      if (cache.get('APP_ANTIGUA_VISTA')) return;
+      cache.put('APP_ANTIGUA_VISTA', '1', 600);
+      setProp_('APP_ANTIGUA_ULTIMA', nowIso_());
+      return;
+    }
+    app = String(app).slice(0, 20);
+    if (/^diag/i.test(app)) return;                       // herramientas de diagnóstico: no son teléfonos
+    ins = String(ins || 'sin-id').replace(/[^A-Za-z0-9-]/g, '').slice(0, 40) || 'sin-id';
+    if (cache.get('APPV_' + ins) === app) return;
+    cache.put('APPV_' + ins, app, 1800);
+    var m = {};
+    try { m = JSON.parse(prop_('APPS_VISTAS') || '{}') || {}; } catch (e) { m = {}; }
+    m[ins] = [app, nowIso_()];
+    var claves = Object.keys(m);
+    while (claves.length > 30) {               // se descarta la instalación vista hace más tiempo
+      var vieja = claves[0];
+      claves.forEach(function (x) { if (String(m[x][1]) < String(m[vieja][1])) vieja = x; });
+      delete m[vieja];
+      claves = Object.keys(m);
+    }
+    setProp_('APPS_VISTAS', JSON.stringify(m));
+  } catch (e) { /* la telemetría nunca afecta la operación */ }
+}
+
+function resumenVersionesApp_() {
+  var m = {};
+  try { m = JSON.parse(prop_('APPS_VISTAS') || '{}') || {}; } catch (e) { m = {}; }
+  return {
+    // (la app las ordena por fecha)
+    instalaciones: Object.keys(m).map(function (k) { return { id: k.slice(0, 8), version: m[k][0], ultimaVez: m[k][1] }; }),
+    ultimaSolicitudAppAntigua: prop_('APP_ANTIGUA_ULTIMA') || '',
+    exigirVerificacionCompleta: String(getConfig_().EXIGIR_VERIFICACION_COMPLETA || 'NO')
+  };
+}
+
 function apiDiagnostico_() {
   var ctx = loadSource_();
   return {
+    aplicaciones: resumenVersionesApp_(),
     ok: true, version: QC.VERSION, modo: modo_(), archivo: ctx.ss.getName(), archivoId: ctx.ss.getId(),
     hoja: ctx.sheetName, filaEncabezado: ctx.headerRow,
     totalFilas: ctx.rows.length, campos: ctx.fields, advertencias: ctx.warnings,
