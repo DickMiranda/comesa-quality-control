@@ -861,7 +861,8 @@ function countLiberacionesHoy_() {
   var take = Math.min(n, 1000);
   var vals = sh.getRange(sh.getLastRow() - take + 1, 1, take, HIST_COLS.length).getDisplayValues();
   var iR = HIST_COLS.indexOf('RESULTADO');
-  return vals.filter(function (r) { return String(r[0]).slice(0, 10) === hoy && r[iR] === 'OK'; }).length;
+  // v1.6: también cuenta las liberaciones escritas con alerta (MODIFICADA_DURANTE_ESCRITURA).
+  return vals.filter(function (r) { return String(r[0]).slice(0, 10) === hoy && (r[iR] === 'OK' || r[iR] === 'MODIFICADA_DURANTE_ESCRITURA'); }).length;
 }
 
 function logAux_(tipo, detalle) {
