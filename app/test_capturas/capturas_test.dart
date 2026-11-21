@@ -162,10 +162,10 @@ void main() {
 
   testWidgets('v1.6 · Detalle modificado por PCP (inicio)', (t) async {
     await preparar(t, confirmado: true);
-    await appState.cambiosPcp.agregar([
+    await t.runAsync(() => appState.cambiosPcp.agregar([
       CambioPcp(id: 'm1', fila: 30, ot: '0601-2026', codigo: '2201-05-M', recibidoEn: DateTime(2026, 11, 21, 10, 14),
           detectadoServidor: '2026-11-21 10:12:40', campos: const [CambioCampo('ITEM', '2', '1'), CambioCampo('DESCRIPCION', 'Brida (ejemplo)', 'Brida mecanizada (ejemplo)')]),
-    ]);
+    ]));
     await t.pumpWidget(app(const DetalleScreen(id: 'm1', fila: 30)));
     await capturar(t, '9_v160_detalle_modificado_inicio');
   });
