@@ -3,6 +3,7 @@
 import 'dart:io';
 
 import 'package:comesa_qc/cambios_pcp.dart';
+import 'package:comesa_qc/etiquetas_tiempo.dart';
 import 'package:comesa_qc/models.dart';
 import 'package:comesa_qc/procesos.dart';
 import 'package:comesa_qc/screens/liberar.dart' show cambiosEnFila;
@@ -193,6 +194,21 @@ void main() {
       ]));
       final c = cambiosEnFila(antes, antes.filas[0], ahora, ahora.filas[0]);
       expect(c.map((x) => x.nombre), ['CANT'], reason: 'ESTADO, CANT_LIB y LIB_POR son de Calidad: no cuentan');
+    });
+  });
+
+  group('Historial: formato DD/MM/AAAA y HH:mm', () {
+    test('fechas', () {
+      expect(fmtFechaDMA('2026-11-21'), '21/11/2026');
+      expect(fmtFechaDMA('2026-1-5'), '05/01/2026');
+      expect(fmtFechaDMA('5/1/2026'), '05/01/2026');
+      expect(fmtFechaDMA('texto libre'), 'texto libre', reason: 'no se inventa una fecha');
+    });
+    test('horas', () {
+      expect(fmtHoraHM('9:05'), '09:05');
+      expect(fmtHoraHM('10:15'), '10:15');
+      expect(fmtHoraHM('10:14:53'), '10:14');
+      expect(fmtHoraHM('—'), '—');
     });
   });
 }

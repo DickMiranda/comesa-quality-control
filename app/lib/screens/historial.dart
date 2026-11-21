@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import '../main.dart';
 import '../models.dart';
 import '../theme.dart';
+import '../etiquetas_tiempo.dart';
 
 class HistorialScreen extends StatefulWidget {
   const HistorialScreen({super.key});
@@ -108,7 +109,7 @@ class _HistCard extends StatelessWidget {
             const SizedBox(width: 8),
             Expanded(child: Text('OT ${h['OT']} · ${h['CODIGO']}', style: const TextStyle(fontWeight: FontWeight.w800))),
             // v1.5.1: es la hora en que COMESA QC registró la LIBERACIÓN (no la creación de la solicitud).
-            Text('Liberación: ${h['FECHA']} ${h['HORA']}', style: const TextStyle(fontSize: 12)),
+            Text('Liberación: ${fmtFechaDMA(h['FECHA'])} ${fmtHoraHM(h['HORA'])}', style: const TextStyle(fontSize: 12)),
           ]),
           const SizedBox(height: 4),
           Text(h['DESCRIPCION'], maxLines: 2, overflow: TextOverflow.ellipsis),

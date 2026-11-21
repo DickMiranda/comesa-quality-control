@@ -61,3 +61,20 @@ String textoDeclarada(String fecha, String hora) {
 /// No existe en los datos ninguna evidencia técnica de creación: el resultado es SIEMPRE
 /// [kHoraRealNoVerificable], aunque haya referencia de detección, modificación o sincronización.
 String horaRealCreacion(Solicitud s) => kHoraRealNoVerificable;
+
+/// v1.6 · Fecha de HISTORIAL («2026-11-21» o «21/11/2026») → «21/11/2026». Otro texto se deja igual.
+String fmtFechaDMA(String s) {
+  final t = s.trim();
+  final iso = RegExp(r'^(\d{4})-(\d{1,2})-(\d{1,2})').firstMatch(t);
+  if (iso != null) return '${iso.group(3)!.padLeft(2, '0')}/${iso.group(2)!.padLeft(2, '0')}/${iso.group(1)}';
+  final dma = RegExp(r'^(\d{1,2})/(\d{1,2})/(\d{4})$').firstMatch(t);
+  if (dma != null) return '${dma.group(1)!.padLeft(2, '0')}/${dma.group(2)!.padLeft(2, '0')}/${dma.group(3)}';
+  return t;
+}
+
+/// v1.6 · Hora «9:05» o «09:05:33» → «09:05» (HH:mm). Otro texto se deja igual.
+String fmtHoraHM(String s) {
+  final m = RegExp(r'^(\d{1,2}):(\d{2})').firstMatch(s.trim());
+  if (m == null) return s.trim();
+  return '${m.group(1)!.padLeft(2, '0')}:${m.group(2)}';
+}

@@ -316,7 +316,7 @@ class _Modificaciones extends StatelessWidget {
       child: Padding(
         padding: const EdgeInsets.fromLTRB(14, 10, 14, 12),
         child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-          Text('MODIFICACIONES DETECTADAS EN EL EXCEL',
+          Text('MODIFICACIONES DETECTADAS',
               style: TextStyle(fontWeight: FontWeight.w800, fontSize: 12, letterSpacing: 1, color: Theme.of(context).colorScheme.primary)),
           const SizedBox(height: 6),
           Text(kModificacionRealNoVerificable, style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 12.5)),
@@ -329,12 +329,26 @@ class _Modificaciones extends StatelessWidget {
           ),
           Text('Datos clave vigilados por el servidor: fecha, solicitante, OT, ítem, código, descripción y cantidad.', style: muted),
           const Divider(),
+          Text('VALORES ANTERIORES Y ACTUALES OBSERVADOS POR ESTE TELÉFONO',
+              style: TextStyle(fontWeight: FontWeight.w800, fontSize: 11.5, color: Theme.of(context).colorScheme.primary)),
+          Container(
+            key: const ValueKey('aviso_alcance_cambios'),
+            margin: const EdgeInsets.symmetric(vertical: 6),
+            padding: const EdgeInsets.all(8),
+            decoration: BoxDecoration(color: Colors.blueGrey.withOpacity(.12), borderRadius: BorderRadius.circular(8)),
+            child: const Text(
+              'Solo muestra lo que este teléfono pudo observar entre dos sincronizaciones. '
+              'NO es el historial completo de modificaciones del Excel: pudo haber otros cambios que este teléfono no vio '
+              '(por ejemplo, mientras estaba apagado o sin conexión, o cambios que se revirtieron entre dos sincronizaciones). '
+              'Otros teléfonos pueden mostrar registros distintos.',
+              style: TextStyle(fontSize: 12),
+            ),
+          ),
           if (locales.isEmpty)
-            Text('Este teléfono no registró valores anteriores de esta solicitud '
-                '(el cambio ocurrió antes de que la app empezara a registrarlos o mientras el teléfono no sincronizaba).', style: muted)
+            Text('Este teléfono no observó cambios de PCP en esta solicitud.', style: muted)
           else
             for (final c in locales) ...[
-              Text('Recibido en este teléfono: ${fh(c.recibidoEn)} (hora de sincronización, no de modificación)',
+              Text('Observado por este teléfono al sincronizar el ${fh(c.recibidoEn)} (hora de sincronización, no de modificación)',
                   style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600)),
               Table(
                 columnWidths: const {0: FlexColumnWidth(1.1), 1: FlexColumnWidth(1), 2: FlexColumnWidth(1)},
