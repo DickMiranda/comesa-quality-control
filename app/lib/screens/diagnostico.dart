@@ -149,7 +149,7 @@ class _DiagnosticoScreenState extends State<DiagnosticoScreen> {
           ]),
         ),
         if (d?['escaneo'] is Map) _Cuota(e: Map<String, dynamic>.from(d!['escaneo'] as Map)),
-        if (d?['aplicaciones'] is Map) _Versiones(a: Map<String, dynamic>.from(d!['aplicaciones'] as Map)), // v1.6
+        if (d?['aplicaciones'] is Map) _Versiones(a: Map<String, dynamic>.from(d!['aplicaciones'] as Map), propia: appState.api.cfg.instalacion), // v1.6
         const TiemposArranque(), // v1.5.1
         Card(
           child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
@@ -222,7 +222,9 @@ class _Cuota extends StatelessWidget {
 /// v1.6 · Versiones de COMESA QC vistas por el backend (actualización coordinada). Solo lectura.
 class _Versiones extends StatelessWidget {
   final Map<String, dynamic> a;
-  const _Versiones({required this.a});
+  /// ID de instalación de ESTE teléfono (para la lista de control de la actualización).
+  final String propia;
+  const _Versiones({required this.a, this.propia = ''});
 
   @override
   Widget build(BuildContext context) {
@@ -232,11 +234,17 @@ class _Versiones extends StatelessWidget {
     return Card(
       child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
         const ListTile(title: Text('VERSIONES DE LA APP EN USO', style: TextStyle(fontWeight: FontWeight.w800, fontSize: 12.5))),
+        ListTile(
+          dense: true,
+          leading: const Icon(Icons.badge_outlined),
+          title: Text('Este teléfono: ${propia.length >= 8 ? propia.substring(0, 8) : '—'} · v$kAppVersion',
+              style: const TextStyle(fontWeight: FontWeight.w800)),
+        ),
         for (final i in l)
           ListTile(
             dense: true,
             leading: Icon(Icons.phone_android, color: '${i['version']}'.startsWith('1.6') ? verdeComesa : ambar),
-            title: Text('Instalación ${i['id']} · v${i['version']}'),
+            title: Text('Instalación ${i['id']} · v${i['version']}${propia.startsWith('${i['id']}') ? '  (este teléfono)' : ''}'),
             subtitle: Text('Última vez: ${i['ultimaVez']}'),
           ),
         ListTile(
