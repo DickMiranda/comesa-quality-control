@@ -82,6 +82,8 @@ class Solicitud {
   final String detectado;
   /// true si la solicitud ya existía cuando se estableció la línea base de producción.
   final bool lineaBase;
+  /// Última modificación del contenido detectada por el backend (Lima). Vacío si no hubo.
+  final String modificado;
   late final EstadoQC estado;
   late final Categoria categoria;
   late final String textoBusqueda;
@@ -95,6 +97,7 @@ class Solicitud {
     required this.v,
     this.detectado = '',
     this.lineaBase = false,
+    this.modificado = '',
   });
 }
 
@@ -188,6 +191,7 @@ class SheetData {
           v: (m['v'] as List).map((x) => '${x ?? ''}').toList(),
           detectado: '${m['d'] ?? ''}',
           lineaBase: m['b'] == true,
+          modificado: '${m['m'] ?? ''}',
         );
       }).toList(),
     );
@@ -248,4 +252,53 @@ class LiberacionResult {
   final List<String> omitidos;
   final String estado;
   LiberacionResult(this.ok, this.code, this.message, this.escritos, this.omitidos, this.estado);
+}
+
+
+/// Instante (UTC) de una fecha dd/mm[/aaaa] y hora H:MM de Lima. Sin año → [anioRef].
+/// Devuelve (instante, horaValida). null si la fecha no se puede interpretar.
+(DateTime, bool)? instanteDeclarado(String fecha, String hora, int anioRef) {
+  final f = RegExp(r'^(\d{1,2})[/\-.](\d{1,2})(?:[/\-.](\d{2,4}))?').firstMatch(fecha.trim());
+  if (f == null) return null;
+  var anio = f.group(3) != null ? int.parse(f.group(3)!) : anioRef;
+  if (anio < 100) anio += 2000;
+  final mes = int.parse(f.group(2)!), dia = int.parse(f.group(1)!);
+  if (mes < 1 || mes > 12 || dia < 1 || dia > 31) return null;
+  final h = RegExp(r'^(\d{1,2})[:.](\d{2})').firstMatch(hora.trim());
+  var hh = 0, mm = 0;
+  var ok = false;
+  if (h != null && int.parse(h.group(1)!) < 24 && int.parse(h.group(2)!) < 60) {
+    hh = int.parse(h.group(1)!);
+    mm = int.parse(h.group(2)!);
+    ok = true;
+  }
+  return (DateTime.utc(anio, mes, dia, hh + 5, mm), ok);
+}
+
+/// Instante (UTC) de un texto Lima 'yyyy-MM-dd HH:mm[:ss]'.
+DateTime? instanteLima(String s) {
+  final d = RegExp(r'^(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2})').firstMatch(s.trim());
+  if (d == null) return null;
+  return DateTime.utc(int.parse(d.group(1)!), int.parse(d.group(2)!), int.parse(d.group(3)!),
+      int.parse(d.group(4)!) + 5, int.parse(d.group(5)!));
+}
+
+/// "3 d 4 h", "5 h 20 min", "12 min".
+String textoDuracion(Duration d) {
+  if (d.isNegative) return 'hora declarada futura';
+  final m = d.inMinutes;
+  if (m < 60) return '$m min';
+  if (m < 24 * 60) return '${m ~/ 60} h ${m % 60} min';
+  return '${m ~/ 1440} d ${(m % 1440) ~/ 60} h';
+}
+
+/// Antigüedad oficial de una solicitud: desde fecha/hora DECLARADAS (col. A y B); si no se
+/// pueden interpretar, desde la detección del sistema. Devuelve (duración, origen) o null.
+(Duration, String)? antiguedad(SheetData d, Solicitud s, DateTime ahoraUtc) {
+  final anio = int.tryParse(d.hojaNombre) ?? ahoraUtc.year;
+  final dec = instanteDeclarado(d.val(s, 'FECHA'), d.val(s, 'HORA_SOL'), anio);
+  if (dec != null) return (ahoraUtc.difference(dec.$1), dec.$2 ? 'desde la hora declarada' : 'desde la fecha declarada (sin hora)');
+  final det = instanteLima(s.detectado);
+  if (det != null) return (ahoraUtc.difference(det), 'desde la detección');
+  return null;
 }

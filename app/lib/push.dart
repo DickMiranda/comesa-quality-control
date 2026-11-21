@@ -20,6 +20,23 @@ const canal = AndroidNotificationChannel(
   enableVibration: true,
 );
 
+/// v1.4.0: canales y temas adicionales (cada usuario decide en Ajustes → Notificaciones).
+const topicRecordatorios = 'recordatorios';
+const topicAlertas = 'alertas_sistema';
+const canalRecordatorios = AndroidNotificationChannel(
+  'recordatorios',
+  'Recordatorios de pendientes antiguos',
+  description: 'Resumen a las 08:00 y 14:00 si hay solicitudes pendientes con 48 h o más.',
+  importance: Importance.defaultImportance,
+);
+const canalAlertas = AndroidNotificationChannel(
+  'alertas_sistema',
+  'Alertas de seguridad y respaldos',
+  description: 'Respaldo fallido o verificación de integridad fallida.',
+  importance: Importance.high,
+);
+const _canales = {canalId: canal, 'recordatorios': canalRecordatorios, 'alertas_sistema': canalAlertas};
+
 /// Handler de segundo plano / app cerrada.
 /// Los mensajes FCM con bloque "notification" los muestra Android en la bandeja
 /// automáticamente (canal, ícono y color incluidos); aquí solo se registra el evento.
@@ -65,7 +82,9 @@ class Push {
         onDidReceiveNotificationResponse: (r) => _tapLocal(r.payload),
       );
       final android = _local.resolvePlatformSpecificImplementation<AndroidFlutterLocalNotificationsPlugin>();
-      await android?.createNotificationChannel(canal);
+      for (final c in _canales.values) {
+        await android?.createNotificationChannel(c);
+      }
 
       // Permiso POST_NOTIFICATIONS (Android 13+). En Android 12 o menor se concede solo.
       await FirebaseMessaging.instance.requestPermission(alert: true, badge: true, sound: true);
@@ -79,17 +98,18 @@ class Push {
         final n = m.notification;
         if (n == null) return;
         final String tag = '${m.data['id'] ?? m.messageId ?? DateTime.now().millisecondsSinceEpoch}';
+        final ch = _canales[n.android?.channelId] ?? canal;
         await _local.show(
           tag.hashCode & 0x7fffffff,
           n.title ?? 'COMESA QC',
           n.body ?? '',
           NotificationDetails(
             android: AndroidNotificationDetails(
-              canal.id,
-              canal.name,
-              channelDescription: canal.description,
-              importance: Importance.high,
-              priority: Priority.high,
+              ch.id,
+              ch.name,
+              channelDescription: ch.description,
+              importance: ch.importance,
+              priority: ch.importance == Importance.high ? Priority.high : Priority.defaultPriority,
               icon: 'ic_stat_comesa',
               color: const Color(0xFF2E9E5B),
               tag: tag,
@@ -121,6 +141,17 @@ class Push {
       (await SharedPreferences.getInstance()).setBool('topic_ok', true);
     } catch (e) {
       ultimoError = 'No se pudo suscribir al topic (¿sin Internet?): $e';
+    }
+  }
+
+  /// Suscribe o retira este teléfono de un tema adicional (recordatorios / alertas).
+  static Future<String?> setTema(String tema, bool v) async {
+    if (!disponible) return 'Firebase no disponible en este APK';
+    try {
+      v ? await FirebaseMessaging.instance.subscribeToTopic(tema) : await FirebaseMessaging.instance.unsubscribeFromTopic(tema);
+      return null;
+    } catch (e) {
+      return 'Sin conexión: se aplicará en el próximo inicio ($e)';
     }
   }
 

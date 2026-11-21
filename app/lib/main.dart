@@ -1,13 +1,20 @@
 import 'package:flutter/material.dart';
 
+import 'constantes.dart';
+import 'models.dart';
 import 'notif_routing.dart';
 import 'push.dart';
+import 'screens/ajustes.dart';
 import 'screens/dashboard.dart';
 import 'screens/detalle.dart';
+import 'screens/gerencial.dart';
 import 'screens/historial.dart';
+import 'screens/mas.dart';
+import 'screens/notificaciones.dart';
 import 'screens/solicitudes.dart';
 import 'state.dart';
 import 'theme.dart';
+import 'widgets/pendientes_modal.dart';
 
 final appState = AppState();
 final messengerKey = GlobalKey<ScaffoldMessengerState>();
@@ -24,9 +31,12 @@ Future<void> main() async {
     activo: appState.pushActivo,
     onMensaje: () => appState.refresh(silent: true),
     onTap: abrirDesdeNotificacion,
-  ).then((_) {
+  ).then((_) async {
     appState.pushDisponible = Push.disponible;
     appState.refresh(silent: true);
+    // v1.4.0: temas adicionales según las preferencias de este teléfono.
+    await Push.setTema(topicRecordatorios, appState.prefs.notifRecordatorios);
+    await Push.setTema(topicAlertas, appState.prefs.notifAlertasSistema);
   });
 }
 
@@ -69,14 +79,42 @@ class ComesaQcApp extends StatelessWidget {
         debugShowCheckedModeBanner: false,
         scaffoldMessengerKey: messengerKey,
         navigatorKey: navKey,
-        theme: buildTheme(Brightness.light),
-        darkTheme: buildTheme(Brightness.dark),
+        theme: _tema(Brightness.light),
+        darkTheme: _tema(Brightness.dark),
         themeMode: appState.themeMode,
+        // v1.4.0: tamaño de texto y animaciones según las preferencias (accesibilidad).
+        builder: (context, child) {
+          final mq = MediaQuery.of(context);
+          return MediaQuery(
+            data: mq.copyWith(
+              textScaler: TextScaler.linear(appState.prefs.escalaTexto),
+              disableAnimations: mq.disableAnimations || !appState.prefs.animaciones,
+            ),
+            child: child ?? const SizedBox.shrink(),
+          );
+        },
         home: const HomeShell(),
       ),
     );
   }
 }
+
+ThemeData _tema(Brightness b) {
+  final t = buildTheme(b);
+  return appState.prefs.compacto ? t.copyWith(visualDensity: VisualDensity.compact) : t;
+}
+
+/// Menú principal: Inicio · Solicitudes pendientes · Liberaciones · Dashboard gerencial · Historial ·
+/// Notificaciones · Ajustes. En teléfonos los tres últimos están en «Más»; en tablets, en el riel lateral.
+const _destinos = [
+  (Icons.dashboard_outlined, Icons.dashboard, 'Inicio'),
+  (Icons.pending_actions_outlined, Icons.pending_actions, 'Pendientes'),
+  (Icons.assignment_outlined, Icons.assignment, 'Liberaciones'),
+  (Icons.insights_outlined, Icons.insights, 'Dashboard'),
+  (Icons.history, Icons.history, 'Historial'),
+  (Icons.notifications_outlined, Icons.notifications, 'Notificaciones'),
+  (Icons.settings_outlined, Icons.settings, 'Ajustes'),
+];
 
 class HomeShell extends StatefulWidget {
   const HomeShell({super.key});
@@ -86,11 +124,46 @@ class HomeShell extends StatefulWidget {
 
 class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
   int _tab = 0;
+  final Set<int> _visitadas = {0};     // las pantallas se crean al visitarlas (el Dashboard no consulta si no se abre)
+  DateTime? _ocultaDesde;
 
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    _ir(appState.prefs.pantallaInicio);
+    WidgetsBinding.instance.addPostFrameCallback((_) => _alAbrir());
+  }
+
+  void _ir(int i) => setState(() {
+        _tab = i;
+        _visitadas.add(i);
+      });
+
+  /// Al abrir la app: resumen de pendientes (si está activado) y, una vez por versión, las novedades.
+  Future<void> _alAbrir() async {
+    if (appState.prefs.modalPendientes) {
+      await mostrarResumenPendientes(context, onVerPendientes: () => _ir(1));
+    }
+    if (!mounted) return;
+    if (appState.prefs.ultimaVersionVista != kAppVersion) {
+      final primera = appState.prefs.ultimaVersionVista.isEmpty && appState.data == null;
+      appState.prefs.ultimaVersionVista = kAppVersion;
+      await appState.prefs.guardar();
+      if (!mounted || primera) return;
+      await showDialog<void>(
+        context: context,
+        builder: (_) => AlertDialog(
+          icon: const Icon(Icons.new_releases, color: verdeComesa),
+          title: const Text('Novedades de COMESA QC $kAppVersion'),
+          content: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
+            for (final n in kNovedades)
+              Padding(padding: const EdgeInsets.symmetric(vertical: 3), child: Text('• $n')),
+          ]),
+          actions: [TextButton(onPressed: () => Navigator.pop(context), child: const Text('ENTENDIDO'))],
+        ),
+      );
+    }
   }
 
   @override
@@ -106,31 +179,67 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
     switch (s) {
       case AppLifecycleState.resumed:
         appState.setVisible(true);
+        // Si la app estuvo 30 min o más en segundo plano, se vuelve a mostrar el resumen de pendientes.
+        final desde = _ocultaDesde;
+        _ocultaDesde = null;
+        if (desde != null && DateTime.now().difference(desde).inMinutes >= 30 && appState.prefs.modalPendientes) {
+          mostrarResumenPendientes(context, onVerPendientes: () => _ir(1));
+        }
       case AppLifecycleState.paused:
       case AppLifecycleState.hidden:
       case AppLifecycleState.detached:
+        _ocultaDesde ??= DateTime.now();
         appState.setVisible(false);
       case AppLifecycleState.inactive:
         break; // transición breve (p. ej. panel de notificaciones): no se interrumpe
     }
   }
 
+  Widget _pagina(int i) {
+    if (!_visitadas.contains(i)) return const SizedBox.shrink();
+    return switch (i) {
+      0 => DashboardScreen(onIrSolicitudes: () => _ir(2)),
+      1 => SolicitudesScreen(key: const PageStorageKey('pendientes'), titulo: 'Solicitudes pendientes', inicial: Filtro(estado: EstadoQC.pendiente), enTab: true),
+      2 => SolicitudesScreen(key: const PageStorageKey('todas'), titulo: 'Liberaciones', inicial: Filtro(), enTab: true),
+      3 => const GerencialScreen(),
+      4 => const HistorialScreen(),
+      5 => const NotificacionesScreen(),
+      _ => const AjustesScreen(),
+    };
+  }
+
   @override
   Widget build(BuildContext context) {
-    final pages = [
-      DashboardScreen(onIrSolicitudes: () => setState(() => _tab = 1)),
-      SolicitudesScreen(key: const PageStorageKey('todas'), titulo: 'Solicitudes', inicial: Filtro(), enTab: true),
-      const HistorialScreen(),
-    ];
+    final tablet = MediaQuery.of(context).size.width >= 840;
+    if (tablet) {
+      return Scaffold(
+        body: Row(children: [
+          NavigationRail(
+            selectedIndex: _tab,
+            onDestinationSelected: _ir,
+            labelType: NavigationRailLabelType.all,
+            leading: const Padding(padding: EdgeInsets.symmetric(vertical: 8), child: Icon(Icons.verified_user, color: verdeComesa, size: 32)),
+            destinations: [
+              for (final d in _destinos) NavigationRailDestination(icon: Icon(d.$1), selectedIcon: Icon(d.$2), label: Text(d.$3)),
+            ],
+          ),
+          const VerticalDivider(width: 1),
+          Expanded(child: IndexedStack(index: _tab, children: [for (var i = 0; i < _destinos.length; i++) _pagina(i)])),
+        ]),
+      );
+    }
+    final movil = _tab > 3 ? 4 : _tab;
     return Scaffold(
-      body: IndexedStack(index: _tab, children: pages),
+      body: IndexedStack(index: movil, children: [
+        for (var i = 0; i < 4; i++) _pagina(i),
+        MasScreen(onIr: _ir),
+      ]),
       bottomNavigationBar: NavigationBar(
-        selectedIndex: _tab,
-        onDestinationSelected: (i) => setState(() => _tab = i),
-        destinations: const [
-          NavigationDestination(icon: Icon(Icons.dashboard_outlined), selectedIcon: Icon(Icons.dashboard), label: 'Inicio'),
-          NavigationDestination(icon: Icon(Icons.assignment_outlined), selectedIcon: Icon(Icons.assignment), label: 'Solicitudes'),
-          NavigationDestination(icon: Icon(Icons.history), label: 'Historial'),
+        selectedIndex: movil,
+        onDestinationSelected: (i) => i == 4 ? setState(() => _tab = 7) : _ir(i),
+        destinations: [
+          for (final d in _destinos.take(4)) NavigationDestination(icon: Icon(d.$1), selectedIcon: Icon(d.$2), label: d.$3),
+          const NavigationDestination(icon: Icon(Icons.menu), label: 'Más'),
         ],
       ),
     );

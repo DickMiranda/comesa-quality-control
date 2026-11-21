@@ -1,0 +1,258 @@
+// v1.4.0 · Resumen automático de solicitudes pendientes al abrir la app.
+// Solo LEE los datos ya sincronizados: abrir o cerrar la ventana no modifica ninguna solicitud.
+import 'package:flutter/material.dart';
+
+import '../main.dart';
+import '../models.dart';
+import '../screens/detalle.dart';
+import '../sync.dart';
+import '../theme.dart';
+import 'estado_sync.dart';
+
+enum ModoResumen { cargando, sinDatos, sinPendientesConfirmado, sinPendientesNoConfirmado, conPendientes }
+
+/// Decide qué mostrar. Regla: una falla de conexión NUNCA se interpreta como «cero pendientes».
+ModoResumen modoResumen({required SheetData? data, required bool confirmadoConServidor, required bool sincronizando}) {
+  if (data == null) return sincronizando ? ModoResumen.cargando : ModoResumen.sinDatos;
+  final n = data.contar(EstadoQC.pendiente);
+  if (n > 0) return ModoResumen.conPendientes;
+  return confirmadoConServidor ? ModoResumen.sinPendientesConfirmado : ModoResumen.sinPendientesNoConfirmado;
+}
+
+/// Pendientes ordenadas de la más antigua a la más reciente (antigüedad desde lo declarado).
+List<(Solicitud, (Duration, String)?)> pendientesOrdenadas(SheetData d, DateTime ahoraUtc) {
+  final l = d.filas.where((s) => s.estado == EstadoQC.pendiente).map((s) => (s, antiguedad(d, s, ahoraUtc))).toList();
+  l.sort((a, b) => (b.$2?.$1 ?? Duration.zero).compareTo(a.$2?.$1 ?? Duration.zero));
+  return l;
+}
+
+Color colorAntiguedad(Duration? d) {
+  if (d == null) return Colors.blueGrey;
+  if (d.inHours < 24) return verdeComesa;
+  if (d.inHours < 72) return ambar;
+  return rojo;
+}
+
+/// Muestra el resumen. Si no hay pendientes confirmadas por el servidor: aviso discreto (sin ventana).
+Future<void> mostrarResumenPendientes(BuildContext context, {required VoidCallback onVerPendientes}) async {
+  // Espera breve a la primera sincronización (máx. 8 s) para no mostrar datos viejos si hay red.
+  for (var i = 0; i < 40 && appState.sync.ultimaOk == null && appState.sync.estado == EstadoConexion.inicial; i++) {
+    await Future<void>.delayed(const Duration(milliseconds: 200));
+  }
+  if (!context.mounted) return;
+  final modo = modoResumen(data: appState.data, confirmadoConServidor: appState.sync.ultimaOk != null, sincronizando: appState.loading);
+  if (modo == ModoResumen.sinPendientesConfirmado) {
+    messengerKey.currentState?.showSnackBar(const SnackBar(
+      content: Row(children: [
+        Icon(Icons.check_circle, color: Colors.white),
+        SizedBox(width: 10),
+        Expanded(child: Text('No tienes solicitudes pendientes de liberación')),
+      ]),
+      behavior: SnackBarBehavior.floating,
+      duration: Duration(seconds: 3),
+    ));
+    return;
+  }
+  await showDialog<void>(
+    context: context,
+    barrierDismissible: true,
+    builder: (_) => ResumenPendientesDialog(onVerPendientes: onVerPendientes),
+  );
+}
+
+class ResumenPendientesDialog extends StatelessWidget {
+  final VoidCallback onVerPendientes;
+  const ResumenPendientesDialog({super.key, required this.onVerPendientes});
+
+  @override
+  Widget build(BuildContext context) {
+    final alto = MediaQuery.of(context).size.height;
+    return Dialog(
+      insetPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 28),
+      clipBehavior: Clip.antiAlias,
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+      child: ConstrainedBox(
+        constraints: BoxConstraints(maxWidth: 680, maxHeight: alto * .86),
+        child: ListenableBuilder(
+          listenable: appState,
+          builder: (context, _) {
+            final d = appState.data;
+            final modo = modoResumen(data: d, confirmadoConServidor: appState.sync.ultimaOk != null, sincronizando: appState.loading);
+            final lista = d == null ? const <(Solicitud, (Duration, String)?)>[] : pendientesOrdenadas(d, DateTime.now().toUtc());
+            return Column(mainAxisSize: MainAxisSize.min, children: [
+              _Cabecera(total: modo == ModoResumen.conPendientes ? lista.length : null),
+              _EstadoDatos(modo: modo),
+              Flexible(
+                child: switch (modo) {
+                  ModoResumen.cargando => const Padding(padding: EdgeInsets.all(32), child: Center(child: CircularProgressIndicator())),
+                  ModoResumen.sinDatos => const _Mensaje(Icons.cloud_off, 'Sin datos disponibles',
+                      'No se pudo consultar el servidor y este teléfono aún no tiene datos guardados. No es posible saber cuántas solicitudes hay pendientes.'),
+                  ModoResumen.sinPendientesNoConfirmado => const _Mensaje(Icons.cloud_off, 'Sin confirmar',
+                      'Según los últimos datos guardados no había pendientes, pero aún no se pudo confirmar con el servidor.'),
+                  ModoResumen.sinPendientesConfirmado =>
+                    const _Mensaje(Icons.check_circle, 'Todo al día', 'No tienes solicitudes pendientes de liberación.'),
+                  ModoResumen.conPendientes => Scrollbar(
+                      child: ListView.separated(
+                        shrinkWrap: true,
+                        padding: const EdgeInsets.fromLTRB(12, 4, 12, 8),
+                        itemCount: lista.length,
+                        separatorBuilder: (_, __) => const SizedBox(height: 6),
+                        itemBuilder: (_, i) => _Tarjeta(d: d!, s: lista[i].$1, edad: lista[i].$2),
+                      ),
+                    ),
+                },
+              ),
+              const Divider(height: 1),
+              Padding(
+                padding: const EdgeInsets.fromLTRB(12, 10, 12, 12),
+                child: Row(children: [
+                  Expanded(
+                    child: OutlinedButton(
+                      style: OutlinedButton.styleFrom(minimumSize: const Size.fromHeight(48)),
+                      onPressed: () => Navigator.of(context).pop(),
+                      child: const Text('CERRAR'),
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    flex: 2,
+                    child: FilledButton.icon(
+                      style: FilledButton.styleFrom(minimumSize: const Size.fromHeight(48)),
+                      icon: const Icon(Icons.pending_actions),
+                      label: const Text('Ver solicitudes pendientes', overflow: TextOverflow.ellipsis),
+                      onPressed: () {
+                        Navigator.of(context).pop();
+                        onVerPendientes();
+                      },
+                    ),
+                  ),
+                ]),
+              ),
+            ]);
+          },
+        ),
+      ),
+    );
+  }
+}
+
+class _Cabecera extends StatelessWidget {
+  final int? total;
+  const _Cabecera({required this.total});
+  @override
+  Widget build(BuildContext context) => Container(
+        width: double.infinity,
+        padding: const EdgeInsets.fromLTRB(18, 14, 6, 14),
+        decoration: const BoxDecoration(gradient: LinearGradient(colors: [azulComesa, azulMedio])),
+        child: Row(children: [
+          const Icon(Icons.pending_actions, color: Colors.white, size: 30),
+          const SizedBox(width: 12),
+          const Expanded(
+            child: Text('SOLICITUDES PENDIENTES\nDE LIBERACIÓN',
+                style: TextStyle(color: Colors.white, fontWeight: FontWeight.w800, letterSpacing: .6, height: 1.2)),
+          ),
+          if (total != null)
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+              decoration: BoxDecoration(color: ambar, borderRadius: BorderRadius.circular(20)),
+              child: Text('$total', style: const TextStyle(fontWeight: FontWeight.w900, fontSize: 18)),
+            ),
+          IconButton(
+            tooltip: 'Cerrar',
+            icon: const Icon(Icons.close, color: Colors.white),
+            onPressed: () => Navigator.of(context).pop(),
+          ),
+        ]),
+      );
+}
+
+/// Origen de los datos: en línea, o últimos datos válidos con su hora (nunca se oculta una falla).
+class _EstadoDatos extends StatelessWidget {
+  final ModoResumen modo;
+  const _EstadoDatos({required this.modo});
+  @override
+  Widget build(BuildContext context) {
+    final s = appState.sync;
+    final enLinea = s.estado == EstadoConexion.enLinea;
+    final (icono, color, texto) = descripcionEstado(appState);
+    final txt = enLinea
+        ? 'Datos del servidor de producción · ${texto.replaceFirst('En línea · ', 'actualizado ')}'
+        : (s.ultimaOk != null
+            ? 'Sin conexión · últimos datos válidos de ${horaCorta(s.ultimaOk!)}'
+            : (appState.data != null ? 'Sin conexión · datos guardados en el teléfono (sin confirmar)' : texto));
+    return Container(
+      width: double.infinity,
+      color: color.withOpacity(.12),
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+      child: Row(children: [
+        Icon(icono, size: 16, color: color),
+        const SizedBox(width: 8),
+        Expanded(child: Text(txt, style: const TextStyle(fontSize: 12.5))),
+      ]),
+    );
+  }
+}
+
+class _Mensaje extends StatelessWidget {
+  final IconData icono;
+  final String titulo, texto;
+  const _Mensaje(this.icono, this.titulo, this.texto);
+  @override
+  Widget build(BuildContext context) => Padding(
+        padding: const EdgeInsets.all(28),
+        child: Column(mainAxisSize: MainAxisSize.min, children: [
+          Icon(icono, size: 52, color: Colors.blueGrey),
+          const SizedBox(height: 10),
+          Text(titulo, style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 16)),
+          const SizedBox(height: 6),
+          Text(texto, textAlign: TextAlign.center),
+        ]),
+      );
+}
+
+class _Tarjeta extends StatelessWidget {
+  final SheetData d;
+  final Solicitud s;
+  final (Duration, String)? edad;
+  const _Tarjeta({required this.d, required this.s, required this.edad});
+
+  @override
+  Widget build(BuildContext context) {
+    final c = colorAntiguedad(edad?.$1);
+    String v(String k) => d.val(s, k);
+    final linea = TextStyle(fontSize: 12.5, color: Theme.of(context).textTheme.bodySmall?.color);
+    return Material(
+      color: Theme.of(context).cardTheme.color,
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12), side: BorderSide(color: c.withOpacity(.5))),
+      child: InkWell(
+        borderRadius: BorderRadius.circular(12),
+        onTap: () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => DetalleScreen(id: s.id, fila: s.fila))),
+        child: Padding(
+          padding: const EdgeInsets.all(12),
+          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Row(children: [
+              Expanded(
+                child: Text('OT ${v('OT')} · Ítem ${v('ITEM').isEmpty ? '—' : v('ITEM')} · ${v('CODIGO')}',
+                    style: const TextStyle(fontWeight: FontWeight.w800)),
+              ),
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                decoration: BoxDecoration(color: c.withOpacity(.15), borderRadius: BorderRadius.circular(20)),
+                child: Text(edad == null ? 'sin fecha' : textoDuracion(edad!.$1),
+                    style: TextStyle(color: c, fontWeight: FontWeight.w800, fontSize: 12)),
+              ),
+            ]),
+            if (v('DESCRIPCION').isNotEmpty) Padding(padding: const EdgeInsets.only(top: 3), child: Text(v('DESCRIPCION'))),
+            const SizedBox(height: 4),
+            Text('Cliente: ${v('CLIENTE').isEmpty ? '—' : v('CLIENTE')}', style: linea),
+            Text('Proceso: ${v('PROCESO').isEmpty ? '—' : v('PROCESO')}', style: linea),
+            Text('Solicitud (Excel): ${v('FECHA')} ${v('HORA_SOL')}', style: linea),
+            Text('Detección del sistema: ${s.detectado.isEmpty ? 'anterior a la línea base de producción' : s.detectado}', style: linea),
+            if (edad != null) Text('Antigüedad ${edad!.$2}', style: linea.copyWith(fontStyle: FontStyle.italic)),
+            if (!s.lista) Text('Solicitud incompleta en el Excel (faltan datos de PCP).', style: linea.copyWith(color: ambar)),
+          ]),
+        ),
+      ),
+    );
+  }
+}

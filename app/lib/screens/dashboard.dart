@@ -75,6 +75,9 @@ class DashboardScreen extends StatelessWidget {
                     ),
                   ),
                   const _Seccion('Accesos directos'),
+                  if (appState.prefs.otSeguimiento.isNotEmpty)
+                    _Acceso(Icons.star, 'OT en seguimiento', '${d.filas.where((s) => appState.prefs.otSeguimiento.contains(d.val(s, 'OT'))).length}',
+                        () => _abrir(context, 'OT en seguimiento', Filtro(ots: Set.of(appState.prefs.otSeguimiento)))),
                   _Acceso(Icons.assignment, 'Todas las solicitudes', '${d.filas.length}', onIrSolicitudes),
                   _Acceso(Icons.local_fire_department, 'Fundición', '${d.filas.where((s) => s.categoria == Categoria.fundicion).length}',
                       () => _abrir(context, 'Fundición', Filtro(categoria: Categoria.fundicion))),

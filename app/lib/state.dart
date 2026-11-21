@@ -7,6 +7,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import 'api.dart';
 import 'models.dart';
+import 'prefs.dart';
 import 'sync.dart';
 
 /// Hora local de Perú (UTC-5, sin horario de verano).
@@ -29,6 +30,9 @@ class AppState extends ChangeNotifier {
     alCambiar: notifyListeners,
   );
 
+  /// Preferencias personales de este teléfono (v1.4.0).
+  final Preferencias prefs = Preferencias();
+
   SheetData? data;
   bool desdeCache = false;
   ThemeMode themeMode = ThemeMode.system;
@@ -44,6 +48,7 @@ class AppState extends ChangeNotifier {
 
   Future<void> init() async {
     await config.load();
+    await prefs.cargar();
     final p = await SharedPreferences.getInstance();
     themeMode = ThemeMode.values[p.getInt('theme') ?? 0];
     ultimoInspector = p.getString('ultimo_inspector');
@@ -95,6 +100,12 @@ class AppState extends ChangeNotifier {
     (await SharedPreferences.getInstance()).setString('ultimo_inspector', n);
   }
 
+  /// Guarda preferencias y redibuja (tema, tamaño de texto, densidad…).
+  Future<void> guardarPrefs() async {
+    await prefs.guardar();
+    notifyListeners();
+  }
+
   Future<void> setPushActivo(bool v) async {
     pushActivo = v;
     (await SharedPreferences.getInstance()).setBool('push_activo', v);
@@ -118,9 +129,12 @@ class Filtro {
   String orden;
   /// IDs de un aviso agrupado (lista exacta de solicitudes nuevas de ese aviso).
   Set<String>? ids;
+  /// OT en seguimiento (v1.4.0).
+  Set<String>? ots;
 
   Filtro({
     this.ids,
+    this.ots,
     this.estado,
     this.categoria,
     this.soloNuevas = false,
@@ -134,6 +148,7 @@ class Filtro {
       (categoria != null ? 1 : 0) +
       (soloNuevas ? 1 : 0) +
       (ids != null && ids!.isNotEmpty ? 1 : 0) +
+      (ots != null ? 1 : 0) +
       campos.values.where((v) => v.trim().isNotEmpty).length;
 
   List<Solicitud> aplicar(SheetData d) {
@@ -147,6 +162,7 @@ class Filtro {
       if (categoria != null && s.categoria != categoria) return false;
       if (soloNuevas && !s.nuevo) return false;
       if (ids != null && ids!.isNotEmpty && !ids!.contains(s.id)) return false;
+      if (ots != null && !ots!.contains(d.val(s, 'OT'))) return false;
       if (t.isNotEmpty && !t.split(' ').every(s.textoBusqueda.contains)) return false;
       for (final e in cf) {
         if (!normalizar(d.val(s, e.key)).contains(e.value)) return false;

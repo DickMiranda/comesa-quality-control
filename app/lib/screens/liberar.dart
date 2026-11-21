@@ -37,7 +37,7 @@ class _LiberarScreenState extends State<LiberarScreen> {
     final p = ahoraPeru();
     _fecha = DateTime(p.year, p.month, p.day);
     _hora = TimeOfDay(hour: p.hour, minute: p.minute);
-    final ult = appState.ultimoInspector;
+    final ult = appState.prefs.inspectorActivo ?? appState.ultimoInspector;   // v1.4.0: inspector activo del teléfono
     if (ult != null && d.config.inspectores.contains(ult)) _inspector = ult;
   }
 

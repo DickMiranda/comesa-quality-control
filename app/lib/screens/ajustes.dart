@@ -1,12 +1,19 @@
+// v1.4.0 · AJUSTES reorganizado por categorías.
+// Se distinguen: preferencias personales (solo este teléfono), configuración general de la app,
+// configuración administrativa (afecta a todo el equipo) y configuración crítica del backend
+// (solo lectura: no se puede cambiar desde la app).
 import 'package:flutter/material.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import '../constantes.dart';
 import '../main.dart';
-import '../push.dart';
+import '../prefs.dart';
 import '../sync.dart';
 import '../theme.dart';
 import '../widgets/estado_sync.dart';
+import 'diagnostico.dart';
+import 'notificaciones.dart';
+import 'respaldos.dart';
 
 class AjustesScreen extends StatefulWidget {
   const AjustesScreen({super.key});
@@ -21,15 +28,8 @@ class _AjustesScreenState extends State<AjustesScreen> {
   late List<String> _inspectores = List.of(appState.data?.config.inspectores ?? const <String>[]);
   bool _ocultarKey = true;
   bool _guardandoLista = false;
-  String? _permiso;
-
-  @override
-  void initState() {
-    super.initState();
-    Push.estadoPermiso().then((v) {
-      if (mounted) setState(() => _permiso = v);
-    });
-  }
+  bool _probando = false;
+  int? _latencia;
 
   @override
   void dispose() {
@@ -47,10 +47,23 @@ class _AjustesScreenState extends State<AjustesScreen> {
     await appState.refresh();
     if (!mounted) return;
     final s = appState.sync;
-    _snack(s.estado == EstadoConexion.enLinea
-        ? 'Conexión correcta.'
-        : 'No se pudo conectar: ${s.errorCritico ?? s.ultimoFallo ?? 'sin respuesta'}');
+    _snack(s.estado == EstadoConexion.enLinea ? 'Conexión correcta.' : 'No se pudo conectar: ${s.errorCritico ?? s.ultimoFallo ?? 'sin respuesta'}');
     setState(() => _inspectores = List.of(appState.data?.config.inspectores ?? _inspectores));
+  }
+
+  Future<void> _verificarConexion() async {
+    setState(() => _probando = true);
+    try {
+      final (j, ms) = await appState.api.ping();
+      if (mounted) {
+        setState(() => _latencia = ms);
+        _snack('Backend v${j['version']} · MODO ${j['modo']} · respuesta en $ms ms');
+      }
+    } catch (e) {
+      if (mounted) _snack('Sin conexión con el backend: $e');
+    } finally {
+      if (mounted) setState(() => _probando = false);
+    }
   }
 
   Future<void> _guardarLista() async {
@@ -60,7 +73,7 @@ class _AjustesScreenState extends State<AjustesScreen> {
       await appState.refresh(silent: true);
       if (mounted) {
         setState(() => _inspectores = r);
-        _snack('Lista de inspectores actualizada.');
+        _snack('Lista de inspectores actualizada para todo el equipo.');
       }
     } catch (e) {
       if (mounted) _snack('No se guardó: $e');
@@ -69,8 +82,6 @@ class _AjustesScreenState extends State<AjustesScreen> {
     }
   }
 
-  /// Abre el Excel OFICIAL de PCP con una acción externa (navegador o app Google Sheets).
-  /// La app no lee, modifica ni cambia permisos del archivo al abrirlo.
   Future<void> _abrirExcelOficial() async {
     try {
       final ok = await launchUrl(Uri.parse(kExcelOficialUrl), mode: LaunchMode.externalApplication);
@@ -80,61 +91,199 @@ class _AjustesScreenState extends State<AjustesScreen> {
     }
   }
 
+  Future<void> _guardar(VoidCallback cambio) async {
+    cambio();
+    await appState.guardarPrefs();
+    if (mounted) setState(() {});
+  }
+
+  Future<void> _editarKpi() async {
+    final sel = List<String>.of(appState.prefs.kpiFavoritos);
+    final resto = indicadoresDashboard.keys.where((k) => !sel.contains(k)).toList();
+    final orden = [...sel, ...resto];
+    final activos = sel.toSet();
+    final r = await showModalBottomSheet<List<String>>(
+      context: context,
+      isScrollControlled: true,
+      builder: (_) => StatefulBuilder(
+        builder: (context, setS) => SafeArea(
+          child: SizedBox(
+            height: MediaQuery.of(context).size.height * .8,
+            child: Column(children: [
+              const ListTile(
+                title: Text('Indicadores favoritos', style: TextStyle(fontWeight: FontWeight.w800)),
+                subtitle: Text('Marque y arrastre para ordenar. Solo cambia qué tarjetas ve; los cálculos oficiales no cambian.'),
+              ),
+              Expanded(
+                child: ReorderableListView(
+                  onReorder: (a, b) => setS(() {
+                    if (b > a) b--;
+                    orden.insert(b, orden.removeAt(a));
+                  }),
+                  children: [
+                    for (final k in orden)
+                      CheckboxListTile(
+                        key: ValueKey(k),
+                        value: activos.contains(k),
+                        onChanged: (v) => setS(() => v == true ? activos.add(k) : activos.remove(k)),
+                        title: Text(indicadoresDashboard[k]!),
+                        secondary: const Icon(Icons.drag_handle),
+                      ),
+                  ],
+                ),
+              ),
+              Padding(
+                padding: const EdgeInsets.all(12),
+                child: FilledButton(
+                  onPressed: () => Navigator.pop(context, orden.where(activos.contains).toList()),
+                  child: const Text('GUARDAR'),
+                ),
+              ),
+            ]),
+          ),
+        ),
+      ),
+    );
+    if (r != null) await _guardar(() => appState.prefs.kpiFavoritos = r.isEmpty ? ['total', 'liberadas', 'pendientes', 'observadas'] : r);
+  }
+
   @override
   Widget build(BuildContext context) {
     return ListenableBuilder(
       listenable: appState,
       builder: (context, _) {
         final d = appState.data;
+        final p = appState.prefs;
+        final s = appState.sync;
         final (icono, color, texto) = descripcionEstado(appState);
+        final inspectores = d?.config.inspectores ?? const <String>[];
         return Scaffold(
           appBar: AppBar(title: const Text('Ajustes')),
           body: ListView(padding: const EdgeInsets.fromLTRB(4, 8, 4, 24), children: [
-            // ---------------- Estado de la conexión ----------------
-            _Seccion(icono: Icons.wifi_tethering, titulo: 'Estado de la conexión', children: [
+            // ======================= PREFERENCIAS PERSONALES =======================
+            const _Grupo('PREFERENCIAS PERSONALES', 'Se guardan solo en este teléfono. No crean cuentas ni contraseñas.'),
+            _Seccion(icono: Icons.person, titulo: 'Mi perfil', ayuda: 'El inspector activo se preselecciona en «Liberado por».', children: [
               ListTile(
-                leading: Icon(icono, color: color),
-                title: Text(texto),
-                subtitle: Text(appState.sync.ultimaOk == null
-                    ? 'Aún sin sincronización exitosa'
-                    : 'Última sincronización exitosa: ${horaCorta(appState.sync.ultimaOk!)}'
-                        '${appState.sync.fallos > 0 ? ' · ${appState.sync.fallos} intento(s) fallido(s)' : ''}'),
-                trailing: const BotonSync(),
-              ),
-              if (d != null)
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
-                  child: Text(
-                      'Modo ${d.modo} · Hoja ${d.hojaNombre} · ${d.filas.length} solicitudes · backend v${d.version}\n'
-                      'Actualización automática cada 60 s solo con la app abierta (ahorro de batería). '
-                      'Con la app cerrada, las nuevas solicitudes llegan por notificación.',
-                      style: const TextStyle(fontSize: 12)),
+                leading: const Icon(Icons.badge),
+                title: const Text('Inspector activo en este teléfono'),
+                subtitle: DropdownButton<String?>(
+                  isExpanded: true,
+                  value: inspectores.contains(p.inspectorActivo) ? p.inspectorActivo : null,
+                  hint: const Text('Sin definir (se elige al liberar)'),
+                  items: [
+                    const DropdownMenuItem<String?>(value: null, child: Text('Sin definir')),
+                    for (final n in inspectores) DropdownMenuItem<String?>(value: n, child: Text(n)),
+                  ],
+                  onChanged: (v) => _guardar(() => p.inspectorActivo = v),
                 ),
-              ExpansionTile(
-                leading: const Icon(Icons.settings_ethernet),
-                title: const Text('Configuración técnica del backend'),
-                childrenPadding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
-                children: [
-                  TextField(controller: _url, decoration: const InputDecoration(labelText: 'URL del backend (Apps Script /exec)')),
-                  const SizedBox(height: 10),
-                  TextField(
-                    controller: _key,
-                    obscureText: _ocultarKey,
-                    decoration: InputDecoration(
-                      labelText: 'Clave de la aplicación (APP_KEY)',
-                      suffixIcon: IconButton(
-                        icon: Icon(_ocultarKey ? Icons.visibility : Icons.visibility_off),
-                        onPressed: () => setState(() => _ocultarKey = !_ocultarKey),
-                      ),
-                    ),
-                  ),
-                  const SizedBox(height: 10),
-                  FilledButton.icon(icon: const Icon(Icons.link), label: const Text('GUARDAR Y PROBAR'), onPressed: _guardarConexion),
-                ],
               ),
             ]),
+            _Seccion(icono: Icons.home, titulo: 'Inicio', ayuda: 'Qué ver al abrir la aplicación.', children: [
+              ListTile(
+                leading: const Icon(Icons.start),
+                title: const Text('Pantalla predeterminada'),
+                trailing: DropdownButton<int>(
+                  value: p.pantallaInicio,
+                  items: [for (final e in pantallasInicio.entries) DropdownMenuItem(value: e.key, child: Text(e.value))],
+                  onChanged: (v) => _guardar(() => p.pantallaInicio = v ?? 0),
+                ),
+              ),
+              SwitchListTile(
+                secondary: const Icon(Icons.pending_actions),
+                value: p.modalPendientes,
+                onChanged: (v) => _guardar(() => p.modalPendientes = v),
+                title: const Text('Resumen de pendientes al iniciar'),
+                subtitle: const Text('Ventana con las solicitudes pendientes de liberación al abrir la app.'),
+              ),
+            ]),
+            _Seccion(icono: Icons.palette, titulo: 'Apariencia y accesibilidad', ayuda: 'Identidad COMESA en tema claro u oscuro.', children: [
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
+                child: SegmentedButton<ThemeMode>(
+                  segments: const [
+                    ButtonSegment(value: ThemeMode.system, label: Text('Automático'), icon: Icon(Icons.phone_android)),
+                    ButtonSegment(value: ThemeMode.light, label: Text('Claro'), icon: Icon(Icons.light_mode)),
+                    ButtonSegment(value: ThemeMode.dark, label: Text('Oscuro'), icon: Icon(Icons.dark_mode)),
+                  ],
+                  selected: {appState.themeMode},
+                  onSelectionChanged: (sel) => appState.setTheme(sel.first),
+                ),
+              ),
+              ListTile(
+                leading: const Icon(Icons.format_size),
+                title: const Text('Tamaño de texto'),
+                trailing: DropdownButton<double>(
+                  value: const [1.0, 1.15, 1.3].contains(p.escalaTexto) ? p.escalaTexto : 1.0,
+                  items: const [
+                    DropdownMenuItem(value: 1.0, child: Text('Normal')),
+                    DropdownMenuItem(value: 1.15, child: Text('Grande')),
+                    DropdownMenuItem(value: 1.3, child: Text('Muy grande')),
+                  ],
+                  onChanged: (v) => _guardar(() => p.escalaTexto = v ?? 1.0),
+                ),
+              ),
+              SwitchListTile(
+                secondary: const Icon(Icons.density_medium),
+                value: p.compacto,
+                onChanged: (v) => _guardar(() => p.compacto = v),
+                title: const Text('Tarjetas compactas'),
+                subtitle: const Text('Muestra más información por pantalla.'),
+              ),
+              SwitchListTile(
+                secondary: const Icon(Icons.animation),
+                value: p.animaciones,
+                onChanged: (v) => _guardar(() => p.animaciones = v),
+                title: const Text('Animaciones discretas'),
+              ),
+            ]),
+            _Seccion(icono: Icons.insights, titulo: 'Dashboard', ayuda: 'Personaliza la vista; no cambia los cálculos oficiales.', children: [
+              ListTile(
+                leading: const Icon(Icons.star),
+                title: const Text('Indicadores favoritos y orden'),
+                subtitle: Text('${p.kpiFavoritos.length} de ${indicadoresDashboard.length} seleccionados'),
+                trailing: const Icon(Icons.chevron_right),
+                onTap: _editarKpi,
+              ),
+              ListTile(
+                leading: const Icon(Icons.date_range),
+                title: const Text('Período predeterminado'),
+                trailing: DropdownButton<String>(
+                  value: p.periodoPredeterminado,
+                  items: [for (final e in periodos.entries.where((e) => e.key != 'rango')) DropdownMenuItem(value: e.key, child: Text(e.value))],
+                  onChanged: (v) => _guardar(() => p.periodoPredeterminado = v ?? 'mes'),
+                ),
+              ),
+            ]),
+            _Seccion(icono: Icons.notifications_active, titulo: 'Notificaciones', ayuda: 'Firebase Cloud Messaging y avisos nativos de Android.',
+                children: const [PreferenciasNotificacion()]),
 
-            // ---------------- Documentación oficial ----------------
+            // ======================= GENERAL DE LA APLICACIÓN =======================
+            const _Grupo('APLICACIÓN', 'Estado de la conexión, documentos y herramientas.'),
+            _Seccion(icono: Icons.sync, titulo: 'Sincronización', ayuda: 'Reglas fijas de ahorro de batería: no se modifican desde la app.', children: [
+              ListTile(leading: Icon(icono, color: color), title: Text(texto), trailing: const BotonSync()),
+              ListTile(
+                dense: true,
+                leading: const Icon(Icons.timer),
+                title: const Text('Frecuencia actual'),
+                subtitle: const Text('Cada 60 s solo con la app abierta y visible; en segundo plano no consulta (avisos por FCM). '
+                    'Sin Internet reintenta con espera progresiva (5 s → 5 min). Nunca dos consultas a la vez.'),
+              ),
+              ListTile(
+                dense: true,
+                leading: const Icon(Icons.check_circle_outline),
+                title: const Text('Última sincronización exitosa'),
+                subtitle: Text(s.ultimaOk == null ? 'Aún no' : '${dmyHora(s.ultimaOk!)} · ${s.consultas} consultas en esta sesión'),
+              ),
+              ListTile(
+                dense: true,
+                leading: const Icon(Icons.speed),
+                title: const Text('Tiempo de respuesta del backend'),
+                subtitle: Text(_latencia == null ? 'Pulse «Verificar conexión»' : '$_latencia ms'),
+                trailing: TextButton(onPressed: _probando ? null : _verificarConexion, child: Text(_probando ? '…' : 'VERIFICAR')),
+              ),
+              if (s.ultimoFallo != null)
+                ListTile(dense: true, leading: const Icon(Icons.cloud_off, color: ambar), title: const Text('Error reciente'), subtitle: Text(s.ultimoFallo!)),
+            ]),
             _Seccion(icono: Icons.menu_book, titulo: 'Documentación oficial', children: [
               ListTile(
                 leading: Container(
@@ -149,56 +298,34 @@ class _AjustesScreenState extends State<AjustesScreen> {
                 onTap: _abrirExcelOficial,
               ),
             ]),
-
-            // ---------------- Notificaciones ----------------
-            _Seccion(icono: Icons.notifications_active, titulo: 'Notificaciones', children: [
-              SwitchListTile(
-                value: appState.pushActivo && appState.pushDisponible,
-                onChanged: appState.pushDisponible
-                    ? (v) async {
-                        await appState.setPushActivo(v);
-                        await Push.setActivo(v);
-                        setState(() {});
-                      }
-                    : null,
-                title: const Text('Avisar nuevas solicitudes de PCP'),
-                subtitle: Text(appState.pushDisponible
-                    ? 'Notificación nativa de Android con OT, ítem, código, descripción, solicitante, '
-                        'hora registrada en el Excel y hora de detección del sistema.'
-                    : 'No disponible: ${Push.ultimoError ?? 'el APK se compiló sin google-services.json.'}'),
+            _Seccion(icono: Icons.shield, titulo: 'Seguridad y copias de respaldo', ayuda: 'Consulta de solo lectura. Sin restauraciones desde la app.', children: [
+              ListTile(
+                leading: const Icon(Icons.backup),
+                title: const Text('Centro de respaldos'),
+                subtitle: const Text('Ubicación real, último respaldo, integridad, retención y verificación.'),
+                trailing: const Icon(Icons.chevron_right),
+                onTap: () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => const RespaldosScreen())),
               ),
-              if (appState.pushDisponible)
-                ListTile(
-                  leading: Icon(_permiso == 'Permitidas' ? Icons.check_circle : Icons.warning_amber,
-                      color: _permiso == 'Permitidas' ? verdeComesa : ambar),
-                  title: Text('Permiso de notificaciones: ${_permiso ?? '…'}'),
-                  subtitle: _permiso == 'Bloqueadas'
-                      ? const Text('Actívelo en Ajustes de Android → Aplicaciones → COMESA QC → Notificaciones. '
-                          'En Xiaomi/Huawei/Oppo permita también "Inicio automático" y quite el ahorro de batería.')
-                      : null,
-                  trailing: _permiso == 'Permitidas'
-                      ? null
-                      : TextButton(
-                          onPressed: () async {
-                            final r = await Push.pedirPermiso();
-                            if (mounted) setState(() => _permiso = r);
-                          },
-                          child: const Text('PERMITIR'),
-                        ),
-                ),
+            ]),
+            _Seccion(icono: Icons.monitor_heart, titulo: 'Diagnóstico del sistema', ayuda: 'Para soporte técnico; el informe excluye credenciales.', children: [
+              ListTile(
+                leading: const Icon(Icons.medical_information),
+                title: const Text('Abrir diagnóstico'),
+                subtitle: const Text('Versiones, producción, Google Sheets, Firebase, notificaciones, errores y respaldo.'),
+                trailing: const Icon(Icons.chevron_right),
+                onTap: () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => const DiagnosticoScreen())),
+              ),
             ]),
 
-            // ---------------- Inspectores ----------------
-            _Seccion(icono: Icons.badge, titulo: 'Inspectores (lista de «Liberado por»)', children: [
+            // ======================= ADMINISTRACIÓN =======================
+            const _Grupo('ADMINISTRACIÓN', 'Cambios que afectan a TODO el equipo.'),
+            _Seccion(icono: Icons.groups, titulo: 'Inspectores (lista de «Liberado por»)', ayuda: 'Se guarda en la base auxiliar del backend y se aplica a todos los teléfonos.', children: [
               for (var i = 0; i < _inspectores.length; i++)
                 ListTile(
                   dense: true,
                   leading: CircleAvatar(radius: 14, child: Text('${i + 1}')),
                   title: Text(_inspectores[i]),
-                  trailing: IconButton(
-                    icon: const Icon(Icons.delete_outline),
-                    onPressed: () => setState(() => _inspectores.removeAt(i)),
-                  ),
+                  trailing: IconButton(icon: const Icon(Icons.delete_outline), onPressed: () => setState(() => _inspectores.removeAt(i))),
                 ),
               Padding(
                 padding: const EdgeInsets.fromLTRB(16, 4, 8, 4),
@@ -227,34 +354,65 @@ class _AjustesScreenState extends State<AjustesScreen> {
                 ),
               ),
             ]),
-
-            // ---------------- Apariencia ----------------
-            _Seccion(icono: Icons.dark_mode, titulo: 'Apariencia', children: [
-              Padding(
-                padding: const EdgeInsets.fromLTRB(16, 4, 16, 12),
-                child: SegmentedButton<ThemeMode>(
-                  segments: const [
-                    ButtonSegment(value: ThemeMode.system, label: Text('Sistema'), icon: Icon(Icons.phone_android)),
-                    ButtonSegment(value: ThemeMode.light, label: Text('Claro'), icon: Icon(Icons.light_mode)),
-                    ButtonSegment(value: ThemeMode.dark, label: Text('Oscuro'), icon: Icon(Icons.dark_mode)),
-                  ],
-                  selected: {appState.themeMode},
-                  onSelectionChanged: (s) {
-                    appState.setTheme(s.first);
-                    setState(() {});
-                  },
-                ),
+            _Seccion(icono: Icons.lock, titulo: 'Configuración crítica del backend (solo lectura)',
+                ayuda: 'Modo, hoja, columnas autorizadas y reglas de liberación: no se pueden cambiar desde la aplicación.', children: [
+              ListTile(dense: true, leading: const Icon(Icons.verified_user), title: const Text('Modo'), subtitle: Text(d?.modo ?? '—')),
+              ListTile(dense: true, leading: const Icon(Icons.table_rows), title: const Text('Hoja del Excel original'), subtitle: Text(d == null ? '—' : '${d.hojaNombre} · ${d.filas.length} solicitudes')),
+              ListTile(
+                dense: true,
+                leading: const Icon(Icons.edit_note),
+                title: const Text('Columnas de Calidad autorizadas (8)'),
+                subtitle: const Text('Cant. liberada, cant. observada, peso liberado (fórmula), estado, fecha, hora, liberado por, observación'),
+              ),
+              ListTile(
+                dense: true,
+                leading: Icon(d?.escrituraHabilitada == true ? Icons.lock_open : Icons.lock, color: d?.escrituraHabilitada == true ? verdeComesa : rojo),
+                title: const Text('Escritura de liberaciones'),
+                subtitle: Text(d == null ? '—' : (d.escrituraHabilitada ? 'Habilitada' : 'Bloqueada: ${d.faltantesEscritura.join(', ')}')),
+              ),
+              ExpansionTile(
+                leading: const Icon(Icons.settings_ethernet),
+                title: const Text('Conexión técnica de este teléfono'),
+                subtitle: const Text('Solo para instalación o soporte'),
+                childrenPadding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
+                children: [
+                  TextField(controller: _url, decoration: const InputDecoration(labelText: 'URL del backend (Apps Script /exec)')),
+                  const SizedBox(height: 10),
+                  TextField(
+                    controller: _key,
+                    obscureText: _ocultarKey,
+                    decoration: InputDecoration(
+                      labelText: 'Clave de la aplicación (APP_KEY)',
+                      suffixIcon: IconButton(
+                        icon: Icon(_ocultarKey ? Icons.visibility : Icons.visibility_off),
+                        onPressed: () => setState(() => _ocultarKey = !_ocultarKey),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                  FilledButton.icon(icon: const Icon(Icons.link), label: const Text('GUARDAR Y PROBAR'), onPressed: _guardarConexion),
+                ],
               ),
             ]),
 
-            const SizedBox(height: 18),
-            Center(
-              child: Text(
-                  'COMESA QUALITY CONTROL v$kAppVersion${d != null ? ' · backend v${d.version}' : ''}\n'
-                  'Desarrollo: Dick Miranda · dickmiranda17@gmail.com',
-                  textAlign: TextAlign.center,
-                  style: const TextStyle(fontSize: 12)),
-            ),
+            // ======================= ACERCA DE =======================
+            _Seccion(icono: Icons.info, titulo: 'Acerca de', children: [
+              ListTile(
+                leading: const Icon(Icons.new_releases),
+                title: Text('COMESA QUALITY CONTROL v$kAppVersion'),
+                subtitle: Text('Backend ${d == null ? '—' : 'v${d.version}'} · Desarrollo: Dick Miranda · dickmiranda17@gmail.com'),
+                onTap: () => showDialog<void>(
+                  context: context,
+                  builder: (_) => AlertDialog(
+                    title: Text('Novedades $kAppVersion'),
+                    content: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
+                      for (final n in kNovedades) Padding(padding: const EdgeInsets.symmetric(vertical: 3), child: Text('• $n')),
+                    ]),
+                    actions: [TextButton(onPressed: () => Navigator.pop(context), child: const Text('CERRAR'))],
+                  ),
+                ),
+              ),
+            ]),
           ]),
         );
       },
@@ -262,11 +420,28 @@ class _AjustesScreenState extends State<AjustesScreen> {
   }
 }
 
+String dmyHora(DateTime t) =>
+    '${t.day.toString().padLeft(2, '0')}/${t.month.toString().padLeft(2, '0')} ${t.hour.toString().padLeft(2, '0')}:${t.minute.toString().padLeft(2, '0')}:${t.second.toString().padLeft(2, '0')}';
+
+class _Grupo extends StatelessWidget {
+  final String titulo, ayuda;
+  const _Grupo(this.titulo, this.ayuda);
+  @override
+  Widget build(BuildContext context) => Padding(
+        padding: const EdgeInsets.fromLTRB(16, 18, 16, 4),
+        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          Text(titulo, style: TextStyle(fontWeight: FontWeight.w900, fontSize: 13, letterSpacing: 1.2, color: Theme.of(context).colorScheme.primary)),
+          Text(ayuda, style: const TextStyle(fontSize: 12)),
+        ]),
+      );
+}
+
 class _Seccion extends StatelessWidget {
   final IconData icono;
   final String titulo;
+  final String? ayuda;
   final List<Widget> children;
-  const _Seccion({required this.icono, required this.titulo, required this.children});
+  const _Seccion({required this.icono, required this.titulo, required this.children, this.ayuda});
 
   @override
   Widget build(BuildContext context) {
@@ -275,7 +450,7 @@ class _Seccion extends StatelessWidget {
       clipBehavior: Clip.antiAlias,
       child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
         Padding(
-          padding: const EdgeInsets.fromLTRB(16, 14, 16, 4),
+          padding: const EdgeInsets.fromLTRB(16, 14, 16, 2),
           child: Row(children: [
             Icon(icono, color: verdeComesa, size: 20),
             const SizedBox(width: 8),
@@ -285,6 +460,7 @@ class _Seccion extends StatelessWidget {
             ),
           ]),
         ),
+        if (ayuda != null) Padding(padding: const EdgeInsets.fromLTRB(44, 0, 16, 4), child: Text(ayuda!, style: const TextStyle(fontSize: 11.5))),
         ...children,
       ]),
     );

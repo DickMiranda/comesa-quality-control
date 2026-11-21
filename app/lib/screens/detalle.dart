@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 
+import '../constantes.dart';
 import '../main.dart';
 import '../models.dart';
 import '../theme.dart';
@@ -39,7 +40,7 @@ class DetalleScreen extends StatelessWidget {
                 ? 'Solicitud incompleta (falta OT, código o cantidad). Espere a que PCP la complete.'
                 : null;
         return Scaffold(
-          appBar: AppBar(title: Text('OT ${d.val(s, 'OT')}')),
+          appBar: AppBar(title: Text('OT ${d.val(s, 'OT')}'), actions: [_Seguimiento(ot: d.val(s, 'OT'))]),
           body: ListView(padding: const EdgeInsets.only(bottom: 110), children: [
             Container(
               margin: const EdgeInsets.all(12),
@@ -166,15 +167,55 @@ class _Tiempos extends StatelessWidget {
         child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
           Text('TRAZABILIDAD DE TIEMPOS',
               style: TextStyle(fontWeight: FontWeight.w800, fontSize: 12, letterSpacing: 1, color: Theme.of(context).colorScheme.primary)),
-          fila(Icons.edit_calendar, 'Registrado en el Excel por PCP (columnas A y B)', excel.isEmpty ? 'Sin fecha/hora' : excel),
-          fila(Icons.radar, 'Detectado por el sistema (hora de Lima)', s.detectado.isEmpty ? '—' : _fmtDetectado(s.detectado),
+          fila(Icons.edit_calendar, 'A · Hora DECLARADA por Operaciones (columnas A y B)', excel.isEmpty ? 'Sin fecha/hora' : excel,
+              nota: 'Dato escrito manualmente por PCP.'),
+          fila(Icons.gpp_maybe, 'B · Hora REAL de registro en el Excel', kHoraRealNoVerificable,
+              c: Colors.blueGrey, nota: kHoraRealMotivo),
+          fila(Icons.radar, 'C · Hora de DETECCIÓN por COMESA QC (Lima)', s.detectado.isEmpty ? '—' : _fmtDetectado(s.detectado),
               c: verdeComesa,
-              nota: s.lineaBase ? 'Ya existía al iniciar producción (línea base): no es la hora de creación.' : null),
+              nota: s.lineaBase ? 'Ya existía al iniciar producción (línea base): no es la hora de creación.' : 'Guardada en la base auxiliar; no cambia al volver a consultar.'),
+          fila(Icons.edit_note, 'D · Modificación posterior detectada', s.modificado.isEmpty ? 'Sin modificaciones detectadas' : _fmtDetectado(s.modificado),
+              c: s.modificado.isEmpty ? verdeComesa : ambar,
+              nota: s.modificado.isEmpty ? null : 'Evidencia: el backend vio cambiar el contenido de la fila. La marca de detección original se conserva.'),
           if (!s.lineaBase)
-            fila(Icons.timer_outlined, 'Diferencia entre ambas horas', textoRetraso(retraso),
-                c: (retraso ?? 0) > 30 ? ambar : verdeComesa),
+            fila(Icons.timer_outlined, 'Diferencia declarada → detección', textoRetraso(retraso),
+                c: (retraso ?? 0) > 30 ? ambar : verdeComesa,
+                nota: (retraso ?? 0) > 30 ? 'Estado: DIFERENCIA DETECTADA (declarada vs. detección; la hora real no es verificable).' : null),
+          const SizedBox(height: 4),
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+            decoration: BoxDecoration(color: Colors.blueGrey.withOpacity(.12), borderRadius: BorderRadius.circular(8)),
+            child: const Text('Estado de verificación: HORA REAL NO VERIFICABLE · las marcas no se pueden modificar desde la aplicación.',
+                style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600)),
+          ),
         ]),
       ),
+    );
+  }
+}
+
+/// OT en seguimiento (preferencia local de este teléfono).
+class _Seguimiento extends StatefulWidget {
+  final String ot;
+  const _Seguimiento({required this.ot});
+  @override
+  State<_Seguimiento> createState() => _SeguimientoState();
+}
+
+class _SeguimientoState extends State<_Seguimiento> {
+  @override
+  Widget build(BuildContext context) {
+    final on = appState.prefs.otSeguimiento.contains(widget.ot);
+    return IconButton(
+      tooltip: on ? 'Quitar OT del seguimiento' : 'Seguir esta OT',
+      icon: Icon(on ? Icons.star : Icons.star_border, color: on ? ambar : Colors.white),
+      onPressed: widget.ot.isEmpty
+          ? null
+          : () async {
+              on ? appState.prefs.otSeguimiento.remove(widget.ot) : appState.prefs.otSeguimiento.add(widget.ot);
+              await appState.prefs.guardar();
+              if (mounted) setState(() {});
+            },
     );
   }
 }

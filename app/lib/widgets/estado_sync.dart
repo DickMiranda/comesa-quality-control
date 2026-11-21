@@ -124,7 +124,7 @@ class AvisoConexion extends StatelessWidget {
         if (s.estado == EstadoConexion.error && s.errorCritico != null) {
           return _barra(Icons.error_outline, rojo, 'Problema con el servidor: ${s.errorCritico}');
         }
-        if (s.estado == EstadoConexion.sinConexion) {
+        if (s.estado == EstadoConexion.sinConexion && appState.prefs.avisoErroresSync) {
           final (_, color, texto) = descripcionEstado(appState);
           return _barra(Icons.wifi_off, color, '$texto. Se muestran los últimos datos válidos.');
         }

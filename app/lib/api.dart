@@ -176,6 +176,42 @@ class ApiClient {
         '${j['message'] ?? ''}', l(j['escritos']), l(j['omitidos']), '${j['estado'] ?? ''}');
   }
 
+  /// v1.4.0 · Dashboard gerencial: agregaciones de SOLO LECTURA calculadas en el backend.
+  Future<Map<String, dynamic>> getDashboard(Map<String, String> filtros) async {
+    final f = Map<String, String>.from(filtros)..removeWhere((k, v) => v.trim().isEmpty);
+    final j = await _get({'action': 'dashboard', ...f});
+    _check(j);
+    return j;
+  }
+
+  /// v1.4.0 · Centro de respaldos (solo lectura).
+  Future<Map<String, dynamic>> getRespaldos() async {
+    final j = await _get({'action': 'respaldos'});
+    _check(j);
+    return j;
+  }
+
+  /// v1.4.0 · Verifica las huellas del último respaldo (no lo modifica).
+  Future<Map<String, dynamic>> verificarRespaldo() async {
+    final j = await _get({'action': 'verificarRespaldo'});
+    _check(j);
+    return Map<String, dynamic>.from(j['verificacion'] as Map);
+  }
+
+  Future<Map<String, dynamic>> getDiagnostico() async {
+    final j = await _get({'action': 'diagnostico'});
+    _check(j);
+    return j;
+  }
+
+  /// Ping con tiempo de respuesta (ms).
+  Future<(Map<String, dynamic>, int)> ping() async {
+    final t = Stopwatch()..start();
+    final j = await _get({'action': 'ping'});
+    _check(j);
+    return (j, t.elapsedMilliseconds);
+  }
+
   Future<List<String>> setInspectores(List<String> nombres) async {
     final j = await _post({'action': 'setInspectores', 'inspectores': nombres});
     _check(j);

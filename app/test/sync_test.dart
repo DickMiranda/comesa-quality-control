@@ -43,7 +43,7 @@ void main() {
     test('enlace exacto del Spreadsheet original (no respaldos)', () {
       expect(kExcelOficialUrl,
           'https://docs.google.com/spreadsheets/d/1vMPySaCKDNzZVLfpTunzAKmS3QiBFLE9EK0Ux7mWea0/edit');
-      expect(kAppVersion, '1.3.0');
+      expect(kAppVersion, '1.4.0');
     });
   });
 

@@ -1,7 +1,7 @@
 name: comesa_qc
 description: "COMESA QUALITY CONTROL - Visor y registro de liberaciones de Control de Calidad."
 publish_to: 'none'
-version: 1.3.0+4
+version: 1.4.0+1
 
 environment:
   sdk: '>=3.4.0 <4.0.0'
@@ -15,6 +15,13 @@ dependencies:
   firebase_messaging: 15.1.3
   flutter_local_notifications: 17.2.4
   url_launcher: 6.3.1
+  fl_chart: 0.69.0
+  pdf: 3.11.1
+  excel: 4.0.6
+  share_plus: 10.1.2
+  path_provider: 2.1.4
+  device_info_plus: 10.1.2
+  android_intent_plus: 5.1.0
 
 dev_dependencies:
   flutter_test:
