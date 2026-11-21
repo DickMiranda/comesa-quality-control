@@ -1,5 +1,5 @@
 /// Versión de la app (se muestra en Ajustes).
-const kAppVersion = '1.4.0';
+const kAppVersion = '1.5.0';
 
 /// Enlace OFICIAL del Excel de PCP (único archivo oficial). No usar enlaces de respaldos.
 const kExcelOficialId = '1vMPySaCKDNzZVLfpTunzAKmS3QiBFLE9EK0Ux7mWea0';
@@ -12,9 +12,8 @@ const kHoraRealMotivo = 'No hay activadores de auditoría autorizados sobre el E
 
 /// Novedades que se muestran una vez tras actualizar.
 const kNovedades = [
-  'Resumen de solicitudes pendientes al abrir la aplicación.',
-  'Dashboard gerencial con KPI, 8 gráficos, filtros y reporte PDF / Excel.',
-  'Centro de seguridad y copias de respaldo (ubicación real, verificación de integridad).',
-  'Ajustes reorganizados: perfil, inicio, apariencia, notificaciones, sincronización y diagnóstico.',
-  'Trazabilidad de tiempos: hora declarada, detección, modificaciones y estado de verificación.',
+  'Liberaciones pendientes agrupadas por día (fecha declarada), con conteos, filtros y resaltado de 24, 48 y 72 h.',
+  'Horario de notificaciones 07:00–18:00: fuera de horario se registra y se avisa al iniciar el horario, sin duplicados.',
+  'Backend optimizado: el consumo de cuota de Google baja de forma drástica (revisión por cola y verificación periódica).',
+  'Diagnóstico con consumo de cuota, frecuencia, riesgo, ejecuciones y errores de Firebase.',
 ];

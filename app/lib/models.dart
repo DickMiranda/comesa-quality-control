@@ -48,6 +48,8 @@ class SheetConfig {
   final List<String> estadosPendientes;
   final List<String> palabrasFundicion;
   final List<String> palabrasMetalmecanica;
+  /// v1.5.0 · Horario de avisos ordinarios (lo define el administrador en CONFIG; solo lectura en la app).
+  final HorarioNotif horario;
 
   SheetConfig({
     required this.inspectores,
@@ -56,6 +58,7 @@ class SheetConfig {
     required this.estadosPendientes,
     required this.palabrasFundicion,
     required this.palabrasMetalmecanica,
+    this.horario = const HorarioNotif(),
   });
 
   static List<String> _list(dynamic v) =>
@@ -68,7 +71,41 @@ class SheetConfig {
         estadosPendientes: _list(j['estadosPendientes']),
         palabrasFundicion: _list(j['palabrasFundicion']),
         palabrasMetalmecanica: _list(j['palabrasMetalmecanica']),
+        horario: HorarioNotif.fromJson(j['horarioNotificaciones']),
       );
+}
+
+class HorarioNotif {
+  final String inicio, fin, zona, advertencia;
+  final bool informado;   // false si el backend es anterior a v1.5.0
+  const HorarioNotif({this.inicio = '07:00', this.fin = '18:00', this.zona = 'America/Lima', this.advertencia = '', this.informado = false});
+  factory HorarioNotif.fromJson(dynamic j) {
+    if (j is! Map) return const HorarioNotif();
+    return HorarioNotif(
+      inicio: '${j['inicio'] ?? '07:00'}',
+      fin: '${j['fin'] ?? '18:00'}',
+      zona: '${j['zona'] ?? 'America/Lima'}',
+      advertencia: '${j['advertencia'] ?? ''}',
+      informado: true,
+    );
+  }
+  static int _min(String s) {
+    final m = RegExp(r'^(\d{1,2}):(\d{2})$').firstMatch(s);
+    return m == null ? -1 : int.parse(m.group(1)!) * 60 + int.parse(m.group(2)!);
+  }
+
+  /// ¿Se envían avisos ordinarios en este momento? [lima] = hora local de Lima.
+  bool enHorario(DateTime lima) {
+    final m = lima.hour * 60 + lima.minute;
+    return m >= _min(inicio) && m < _min(fin);
+  }
+
+  /// Próximo inicio del horario (hora de Lima).
+  DateTime proximoInicio(DateTime lima) {
+    final i = _min(inicio);
+    final hoy = DateTime(lima.year, lima.month, lima.day, i ~/ 60, i % 60);
+    return lima.hour * 60 + lima.minute < i ? hoy : hoy.add(const Duration(days: 1));
+  }
 }
 
 class Solicitud {
@@ -258,12 +295,9 @@ class LiberacionResult {
 /// Instante (UTC) de una fecha dd/mm[/aaaa] y hora H:MM de Lima. Sin año → [anioRef].
 /// Devuelve (instante, horaValida). null si la fecha no se puede interpretar.
 (DateTime, bool)? instanteDeclarado(String fecha, String hora, int anioRef) {
-  final f = RegExp(r'^(\d{1,2})[/\-.](\d{1,2})(?:[/\-.](\d{2,4}))?').firstMatch(fecha.trim());
+  // v1.5.0: fecha estricta (mismo criterio que el backend): vacía o inválida → null, nunca se estima.
+  final f = fechaTexto(fecha, anioRef);
   if (f == null) return null;
-  var anio = f.group(3) != null ? int.parse(f.group(3)!) : anioRef;
-  if (anio < 100) anio += 2000;
-  final mes = int.parse(f.group(2)!), dia = int.parse(f.group(1)!);
-  if (mes < 1 || mes > 12 || dia < 1 || dia > 31) return null;
   final h = RegExp(r'^(\d{1,2})[:.](\d{2})').firstMatch(hora.trim());
   var hh = 0, mm = 0;
   var ok = false;
@@ -272,7 +306,7 @@ class LiberacionResult {
     mm = int.parse(h.group(2)!);
     ok = true;
   }
-  return (DateTime.utc(anio, mes, dia, hh + 5, mm), ok);
+  return (DateTime.utc(f.year, f.month, f.day, hh + 5, mm), ok);
 }
 
 /// Instante (UTC) de un texto Lima 'yyyy-MM-dd HH:mm[:ss]'.
@@ -301,4 +335,21 @@ String textoDuracion(Duration d) {
   final det = instanteLima(s.detectado);
   if (det != null) return (ahoraUtc.difference(det), 'desde la detección');
   return null;
+}
+
+
+/// v1.5.0 · Fecha DECLARADA (col. A) como fecha de calendario; null si está vacía o no se entiende
+/// («Fecha no disponible»: nunca se inventa).
+DateTime? fechaDeclarada(SheetData d, Solicitud s) => fechaTexto(d.val(s, 'FECHA'), int.tryParse(d.hojaNombre) ?? DateTime.now().year);
+
+/// dd/mm[/aa|aaaa] estricto (mismo criterio que el backend). null si no es una fecha válida.
+DateTime? fechaTexto(String txt, int anioRef) {
+  final m = RegExp(r'^(\d{1,2})[/\-.](\d{1,2})(?:[/\-.](\d{2,4}))?$').firstMatch(txt.trim());
+  if (m == null) return null;
+  var a = m.group(3) != null ? int.parse(m.group(3)!) : anioRef;
+  if (a < 100) a += 2000;
+  final mes = int.parse(m.group(2)!), dia = int.parse(m.group(1)!);
+  final f = DateTime(a, mes, dia);
+  if (f.month != mes || f.day != dia) return null;
+  return f;
 }

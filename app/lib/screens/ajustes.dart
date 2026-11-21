@@ -7,6 +7,8 @@ import 'package:url_launcher/url_launcher.dart';
 
 import '../constantes.dart';
 import '../main.dart';
+import '../models.dart';
+import '../state.dart';
 import '../prefs.dart';
 import '../sync.dart';
 import '../theme.dart';
@@ -256,6 +258,7 @@ class _AjustesScreenState extends State<AjustesScreen> {
             ]),
             _Seccion(icono: Icons.notifications_active, titulo: 'Notificaciones', ayuda: 'Firebase Cloud Messaging y avisos nativos de Android.',
                 children: const [PreferenciasNotificacion()]),
+            _HorarioNotif(h: d?.config.horario),
 
             // ======================= GENERAL DE LA APLICACIÓN =======================
             const _Grupo('APLICACIÓN', 'Estado de la conexión, documentos y herramientas.'),
@@ -463,6 +466,53 @@ class _Seccion extends StatelessWidget {
         if (ayuda != null) Padding(padding: const EdgeInsets.fromLTRB(44, 0, 16, 4), child: Text(ayuda!, style: const TextStyle(fontSize: 11.5))),
         ...children,
       ]),
+    );
+  }
+}
+
+/// v1.5.0 · HORARIO DE NOTIFICACIONES (configuración global: solo el administrador la cambia en CONFIG).
+class _HorarioNotif extends StatelessWidget {
+  final HorarioNotif? h;
+  const _HorarioNotif({required this.h});
+  @override
+  Widget build(BuildContext context) {
+    final x = h ?? const HorarioNotif();
+    final lima = ahoraPeru();
+    final en = x.enHorario(lima);
+    final prox = x.proximoInicio(lima);
+    final hoy = DateTime(lima.year, lima.month, lima.day);
+    final cuando = DateTime(prox.year, prox.month, prox.day) == hoy ? 'hoy' : 'mañana';
+    return _Seccion(
+      icono: Icons.schedule_send,
+      titulo: 'Horario de notificaciones',
+      ayuda: 'Configuración global del sistema: solo el administrador la cambia (CONFIG de la base auxiliar).',
+      children: [
+        ListTile(dense: true, leading: const Icon(Icons.wb_sunny_outlined), title: const Text('Hora de inicio'), trailing: Text(x.inicio, style: const TextStyle(fontWeight: FontWeight.w800))),
+        ListTile(dense: true, leading: const Icon(Icons.nights_stay_outlined), title: const Text('Hora de finalización'), trailing: Text(x.fin, style: const TextStyle(fontWeight: FontWeight.w800))),
+        ListTile(dense: true, leading: const Icon(Icons.public), title: const Text('Zona horaria'), trailing: Text(x.zona)),
+        ListTile(
+          dense: true,
+          leading: Icon(en ? Icons.notifications_active : Icons.notifications_paused, color: en ? verdeComesa : ambar),
+          title: const Text('Estado de las notificaciones'),
+          subtitle: Text(en
+              ? 'Activas: las solicitudes nuevas se avisan al detectarse.'
+              : 'Fuera de horario: las solicitudes se detectan y registran; el aviso se envía al iniciar el horario (si siguen pendientes).'),
+        ),
+        ListTile(
+          dense: true,
+          leading: const Icon(Icons.event_available),
+          title: const Text('Próximo horario de envío'),
+          subtitle: Text(en ? 'En curso hasta las ${x.fin}' : '$cuando a las ${x.inicio} (${dmy(prox)})'),
+        ),
+        if (x.advertencia.isNotEmpty) ListTile(dense: true, leading: const Icon(Icons.warning_amber, color: ambar), title: Text(x.advertencia)),
+        if (!x.informado)
+          const ListTile(dense: true, leading: Icon(Icons.info_outline), title: Text('Horario predeterminado (el backend aún no lo informa).')),
+        const Padding(
+          padding: EdgeInsets.fromLTRB(16, 0, 16, 10),
+          child: Text('No se apagan las notificaciones de Android ni se cambian los permisos de FCM: el horario solo decide cuándo envía avisos el servidor. '
+              'Las alertas de seguridad de respaldos no dependen de este horario.', style: TextStyle(fontSize: 11.5)),
+        ),
+      ],
     );
   }
 }

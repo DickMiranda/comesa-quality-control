@@ -532,6 +532,7 @@ class _AnalisisPendientes extends StatelessWidget {
   Widget build(BuildContext context) {
     final p = _m(d['pendientes']);
     final lista = _l(p['lista']);
+    final c = _m(p['conteos']);
     const tramos = [('MENOS_24', 'Menos de 24 horas', verdeComesa), ('H24_48', 'De 24 a 48 horas', ambar),
       ('H48_72', 'De 48 a 72 horas', Colors.deepOrange), ('MAS_72', 'Más de 72 horas', rojo), ('SIN_DATO', 'Sin fecha interpretable', Colors.blueGrey)];
     return TarjetaGrafico(
@@ -539,6 +540,18 @@ class _AnalisisPendientes extends StatelessWidget {
       subtitulo: 'Tiempo transcurrido desde la solicitud DECLARADA; la detección del sistema se muestra aparte.',
       icono: Icons.pending_actions,
       child: Column(children: [
+        if (c.isNotEmpty)
+          Padding(
+            padding: const EdgeInsets.only(bottom: 8),
+            child: Wrap(spacing: 8, runSpacing: 6, children: [
+              for (final e in [('Hoy', c['hoy'], verdeComesa), ('Ayer', c['ayer'], ambar), ('Anteriores', c['anteriores'], Colors.deepOrange),
+                ('> 48 h', c['mas48'], Colors.deepOrange), ('> 72 h', c['mas72'], rojo), ('Fecha no disponible', c['sinFecha'], Colors.blueGrey)])
+                Chip(
+                  avatar: CircleAvatar(backgroundColor: e.$3, child: Text('${e.$2 ?? 0}', style: const TextStyle(color: Colors.white, fontSize: 11, fontWeight: FontWeight.w800))),
+                  label: Text(e.$1),
+                ),
+            ]),
+          ),
         for (final t in tramos)
           if (lista.any((x) => x['tramo'] == t.$1))
             ExpansionTile(

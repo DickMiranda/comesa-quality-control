@@ -87,6 +87,7 @@ class _DiagnosticoScreenState extends State<DiagnosticoScreen> {
       ..writeln('[Sincronización] cada 60 s con la app visible · estado ${s.estado.name} · última OK ${s.ultimaOk ?? '—'} · '
           'fallos seguidos ${s.fallos} · consultas ${s.consultas}${s.ultimoFallo == null ? '' : ' · último fallo: ${s.ultimoFallo}'}')
       ..writeln('[Cuota backend] ${jsonEncode(d['cuota'] ?? {})}')
+      ..writeln('[Escaneo y cuota v1.5.0] ${jsonEncode(d['escaneo'] ?? {})}')
       ..writeln('[Respaldo] último íntegro: ${jsonEncode(d['respaldo'])}')
       ..writeln('[Errores recientes del backend]');
     for (final e in (d['erroresRecientes'] as List? ?? const [])) {
@@ -146,6 +147,7 @@ class _DiagnosticoScreenState extends State<DiagnosticoScreen> {
                 d == null ? '—' : '${((((d['cuota'] as Map?)?['usoHoyMs'] as num?) ?? 0) / 60000).toStringAsFixed(1)} min de 70 min · disparadores: ${(d['cuota'] as Map?)?['disparadores']}'),
           ]),
         ),
+        if (d?['escaneo'] is Map) _Cuota(e: Map<String, dynamic>.from(d!['escaneo'] as Map)),
         Card(
           child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
             const ListTile(title: Text('ERRORES RECIENTES', style: TextStyle(fontWeight: FontWeight.w800, fontSize: 12.5))),
@@ -159,6 +161,55 @@ class _DiagnosticoScreenState extends State<DiagnosticoScreen> {
         onPressed: _cargando ? null : _compartir,
         icon: const Icon(Icons.description),
         label: const Text('Generar informe de diagnóstico'),
+      ),
+    );
+  }
+}
+
+/// v1.5.0 · Consumo de cuota y escaneo (datos de propiedades del backend: no consulta el Excel).
+class _Cuota extends StatelessWidget {
+  final Map<String, dynamic> e;
+  const _Cuota({required this.e});
+  @override
+  Widget build(BuildContext context) {
+    num n(String k) => (e[k] as num?) ?? 0;
+    final pct = n('pctUsado').toDouble();
+    final riesgo = '${e['riesgo'] ?? '—'}';
+    final colR = riesgo == 'ALTO' ? rojo : (riesgo == 'MEDIO' ? ambar : verdeComesa);
+    String min(num ms) => '${(ms / 60000).toStringAsFixed(1)} min';
+    String seg(dynamic ms) => ms == null ? '—' : '${((ms as num) / 1000).toStringAsFixed(2)} s';
+    final h = Map<String, dynamic>.from((e['horario'] as Map?) ?? const {});
+    Widget fila(String t, String v, [Color? c]) => Padding(
+          padding: const EdgeInsets.symmetric(vertical: 2),
+          child: Row(children: [Expanded(child: Text(t, style: const TextStyle(fontSize: 13))), Text(v, style: TextStyle(fontWeight: FontWeight.w800, color: c))]),
+        );
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(16, 12, 16, 14),
+        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          const Text('CUOTA DE GOOGLE APPS SCRIPT (HOY)', style: TextStyle(fontWeight: FontWeight.w800, fontSize: 12.5)),
+          const SizedBox(height: 8),
+          LinearProgressIndicator(value: (pct / 100).clamp(0, 1).toDouble(), minHeight: 10, color: colR, borderRadius: BorderRadius.circular(5)),
+          const SizedBox(height: 6),
+          fila('Consumo diario', '${min(n('usoHoyMs'))} de ${min(n('presupuestoMs'))} (${pct.toStringAsFixed(1)} %)'),
+          fila('Proyección al final del día', min(n('proyeccionMs'))),
+          fila('Riesgo de alcanzar el límite', riesgo, colR),
+          fila('Frecuencia actual de revisión', 'cada ${e['intervaloMin']} min · ${e['nivel']}'),
+          fila('Tiempo promedio / máximo por revisión', '${seg(e['promedioMs'])} / ${seg(e['maximoMs'])}'),
+          fila('Revisiones ejecutadas / omitidas / fallidas', '${e['ejecutadas']} / ${e['omitidas']} / ${e['fallidas']}', n('fallidas') > 0 ? rojo : null),
+          fila('Rápidas · verificaciones · completas', '${e['rapidas']} · ${e['verificaciones']} · ${e['completas']}'),
+          fila('Última revisión exitosa', '${e['ultimaExitosa'] ?? '—'}'),
+          fila('Solicitudes nuevas detectadas hoy', '${e['nuevasDetectadas']}'),
+          fila('Pendientes de notificación', '${e['pendientesAviso']}${e['diferidos'] == true ? ' (diferidas hasta las ${h['inicio']})' : ''}'),
+          fila('Avisos enviados · no requeridos · fallidos', '${e['avisosEnviados']} · ${e['avisosNoRequeridos']} · ${e['avisosFallidos']}'),
+          fila('Errores de Firebase hoy', '${e['fcmError']}', n('fcmError') > 0 ? rojo : null),
+          fila('Horario de avisos', '${h['inicio']}–${h['fin']} · ${h['enHorario'] == true ? 'en horario' : 'próximo: ${h['proximoInicio']}'}'),
+          if ('${e['alerta'] ?? ''}'.isNotEmpty)
+            Padding(
+              padding: const EdgeInsets.only(top: 8),
+              child: Row(children: [const Icon(Icons.warning_amber, color: ambar), const SizedBox(width: 8), Expanded(child: Text('${e['alerta']}'))]),
+            ),
+        ]),
       ),
     );
   }
