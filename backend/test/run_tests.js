@@ -792,7 +792,7 @@ console.log('\n[15] v1.4.0: Centro de seguridad y respaldos');
   ok(!DRIVE_OPS.some(o => o.id === ORIG_ID) && !(ORIG_ID in DRIVE), 'Drive nunca opera sobre el Excel original');
   // Respaldos «antiguos» en la raíz (como hoy en producción) → se ORGANIZAN (mover, no borrar)
   DRIVE[r1.archivoId].parents = ['root']; DRIVE[N.idPrueba_(r1.restauracion)].parents = ['root'];
-  delete PROPS.RESPALDOS_ORGANIZADOS; N.organizarRespaldosSiCorresponde_();
+  delete PROPS.RESPALDOS_ORGANIZADOS; delete PROPS.RESPALDOS_ORG_INTENTO; N.organizarRespaldosSiCorresponde_();
   ok(DRIVE[r1.archivoId].parents.join() === carpeta && !DRIVE_OPS.some(o => o.op === 'papelera'), 'Organización: respaldos existentes movidos a la carpeta, ninguno eliminado');
   const mov = DRIVE_OPS.length; N.organizarRespaldosSiCorresponde_();
   ok(DRIVE_OPS.length === mov, 'La organización se ejecuta una sola vez');

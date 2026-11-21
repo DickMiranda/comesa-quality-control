@@ -95,6 +95,71 @@ if c1 and c1.get("ok"):
 else:
     print("\ncambios: no disponible en este backend (%s)" % (err1 or (c1 or {}).get("code")))
 
+# ===== v1.4.0: verificación INDEPENDIENTE del Dashboard (Python sobre action=data, valores mostrados) =====
+import re, unicodedata, datetime as dt
+def norm(x):
+    x = unicodedata.normalize("NFD", str(x or ""))
+    x = "".join(ch for ch in x if unicodedata.category(ch) != "Mn").upper()
+    return re.sub(r"[^A-Z0-9]+", " ", x).strip()
+def fecha_txt(x, anio):
+    m = re.match(r"^(\d{1,2})[/\-.](\d{1,2})(?:[/\-.](\d{2,4}))?$", (x or "").strip())
+    if not m: return None
+    a = int(m.group(3)) if m.group(3) else anio
+    try: return dt.date(a + 2000 if a < 100 else a, int(m.group(2)), int(m.group(1)))
+    except ValueError: return None
+dash, errd = get("dashboard")
+if errd or not (dash or {}).get("ok"):
+    print("\n::error::dashboard → %s" % (errd or "%s: %s" % ((dash or {}).get("code"), (dash or {}).get("message"))))
+else:
+    anio = int(d["hoja"]["nombre"]) if str(d["hoja"]["nombre"]).isdigit() else dt.date.today().year
+    cfg = d["config"]; pv = [norm(x) for x in cfg["estadosPendientes"]]
+    lib, obs = norm(cfg["estadoLiberado"]), norm(cfg["estadoObservado"])
+    listas = [r for r in filas if r.get("lista")]
+    est = lambda r: "LIBERADO" if norm(val(r, "ESTADO")) == lib else "OBSERVADO" if norm(val(r, "ESTADO")) == obs else "PENDIENTE" if norm(val(r, "ESTADO")) in pv else "OTRO"
+    exp = {e: sum(1 for r in listas if est(r) == e) for e in ("LIBERADO", "OBSERVADO", "PENDIENTE", "OTRO")}
+    k = dash["kpi"]
+    insp = {}
+    for r in listas:
+        if est(r) == "LIBERADO" and fecha_txt(val(r, "FECHA_LIB"), anio):
+            kk = norm(val(r, "LIB_POR")).replace(" ", ""); insp[kk] = insp.get(kk, 0) + 1
+    top = sorted(insp.items(), key=lambda t: -t[1])[:5]
+    back = {x["k"]: x["v"] for x in dash["graficos"]["porInspector"]}
+    ok_insp = all(back.get(kk) == v for kk, v in top)
+    ok_kpi = (k["total"], k["liberadas"], k["observadas"], k["pendientes"], k["otros"]) == (len(listas), exp["LIBERADO"], exp["OBSERVADO"], exp["PENDIENTE"], exp["OTRO"])
+    print("\n=== DASHBOARD GERENCIAL vs CÁLCULO INDEPENDIENTE (producción, todo el registro) ===")
+    print("backend   : total %s · liberadas %s · observadas %s · pendientes %s · otros %s · %%lib %s" % (k["total"], k["liberadas"], k["observadas"], k["pendientes"], k["otros"], k["pctLiberacion"]))
+    print("python    : total %s · liberadas %s · observadas %s · pendientes %s · otros %s" % (len(listas), exp["LIBERADO"], exp["OBSERVADO"], exp["PENDIENTE"], exp["OTRO"]))
+    print("KPI coinciden:", ok_kpi, "| ranking top-5 inspectores coincide:", ok_insp, top[:3])
+    print("tamaño respuesta: %d KB | corte %s | hora real verificable: %s / no verificable: %s" % (
+        len(json.dumps(dash)) // 1024, dash.get("corte"), dash["auditoria"]["horaRealVerificadas"], dash["auditoria"]["horaRealNoVerificables"]))
+    for nombre, filtro in (("noviembre", {"desde": "%d-11-01" % anio, "hasta": "%d-11-30" % anio}), ("montaje", {"proceso": "MONTAJE"})):
+        dd, e2 = get("dashboard", **filtro)
+        if e2 or not dd.get("ok"): print("  filtro", nombre, "ERROR", e2); continue
+        def en(r):
+            if "desde" in filtro:
+                f = fecha_txt(val(r, "FECHA"), anio); return bool(f) and filtro["desde"] <= f.isoformat() <= filtro["hasta"]
+            return norm(val(r, "PROCESO")) == filtro["proceso"]
+        u = [r for r in listas if en(r)]
+        e = (len(u), sum(1 for r in u if est(r) == "LIBERADO"), sum(1 for r in u if est(r) == "OBSERVADO"), sum(1 for r in u if est(r) == "PENDIENTE"))
+        b = (dd["kpi"]["total"], dd["kpi"]["liberadas"], dd["kpi"]["observadas"], dd["kpi"]["pendientes"])
+        print("  filtro %-9s backend %s · python %s → %s" % (nombre, b, e, "COINCIDE" if b == e else "DIFERENTE"))
+    if not ok_kpi: print("::warning::KPI del dashboard difieren del cálculo independiente")
+
+rs, errr = get("respaldos")
+print("\n=== CENTRO DE RESPALDOS ===")
+if errr or not (rs or {}).get("ok"):
+    print("::warning::respaldos → %s" % (errr or "%s: %s" % ((rs or {}).get("code"), (rs or {}).get("message"))))
+else:
+    c = rs.get("carpeta") or {}
+    print("ubicación:", c.get("ubicacion"), "| organizada:", c.get("organizada"), "| propietario:", rs.get("propietario"))
+    print("disponibles en carpeta:", rs.get("disponibles"), "| registrados:", rs.get("registrados"), "(%s íntegros)" % rs.get("registradosOk"))
+    u = rs.get("ultimoOk") or {}
+    print("último íntegro:", u.get("fecha"), u.get("motivo"), "| tamaño:", u.get("tamanoBytes"), "| prueba restauración:", (rs.get("ultimaPruebaRestauracion") or {}).get("resultado"))
+    print("correo semanal:", (rs.get("correoSemanal") or {}).get("estado"), "| errores:", rs.get("errores"))
+if os.environ.get("VERIFICAR_RESPALDO") == "SI":
+    v, ev = get("verificarRespaldo")
+    print("verificación del último respaldo:", ev or json.dumps((v or {}).get("verificacion"), ensure_ascii=False)[:400])
+
 h, err = get("historial", limit="5")
 print("\nHistorial (últimas liberaciones desde la app):", "error " + err if err else len(h.get("items", [])))
 

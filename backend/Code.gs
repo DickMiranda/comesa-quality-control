@@ -1830,6 +1830,8 @@ function idPrueba_(rest) { var m = String(rest || '').match(/^(?:OK|FALLÓ) (\S+
 /** Una vez: ordena los respaldos existentes (raíz de Mi unidad) dentro de la carpeta dedicada. */
 function organizarRespaldosSiCorresponde_() {
   if (prop_('RESPALDOS_ORGANIZADOS') === QC.VERSION) return;
+  if (Date.now() - Number(prop_('RESPALDOS_ORG_INTENTO') || 0) < 6 * 3600000) return;   // si falla, reintenta cada 6 h (sin LOG cada minuto)
+  setProp_('RESPALDOS_ORG_INTENTO', String(Date.now()));
   var raiz = carpetaRespaldos_(), sub = subcarpetaPruebas_(), movidos = 0, errores = [];
   filasRespaldos_().forEach(function (r) {
     [[r.ARCHIVO_ID, raiz], [idPrueba_(r.RESTAURACION), sub]].forEach(function (x) {
