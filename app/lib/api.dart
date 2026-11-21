@@ -6,6 +6,7 @@ import 'package:http/http.dart' as http;
 import 'package:http/io_client.dart' show IOClient;
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'cambios_pcp.dart';
 import 'models.dart';
 
 /// Configuración de conexión. Se puede compilar con:
@@ -168,6 +169,7 @@ class ApiClient {
     required String inspector,
     required String observacion,
   }) async {
+    final pcp = mapaPcp(d, s);
     final j = await _post({
       'action': 'liberar',
       'id': s.id,
@@ -180,10 +182,14 @@ class ApiClient {
       'inspector': inspector,
       'observacion': observacion,
       'previo': {'lib': d.val(s, 'CANT_LIB'), 'obs': d.val(s, 'CANT_OBS')},
+      // v1.6 · Etapa 2: lo que el inspector verificó (el backend v1.5.0 ignora estos campos).
+      'pcp': pcp.$1,
+      'pcpOrden': pcp.$2,
     });
     List<String> l(dynamic v) => (v as List? ?? []).map((e) => '$e').toList();
     return LiberacionResult(j['ok'] == true, '${j['code'] ?? ''}',
-        '${j['message'] ?? ''}', l(j['escritos']), l(j['omitidos']), '${j['estado'] ?? ''}');
+        '${j['message'] ?? ''}', l(j['escritos']), l(j['omitidos']), '${j['estado'] ?? ''}',
+        escrita: j['ok'] == true || j['escrita'] == true || j['code'] == 'ALERTA_INTEGRIDAD');
   }
 
   /// v1.4.0 · Dashboard gerencial: agregaciones de SOLO LECTURA calculadas en el backend.

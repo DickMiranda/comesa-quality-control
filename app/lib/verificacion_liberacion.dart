@@ -77,6 +77,8 @@ enum DesenlaceLiberacion {
   bloqueadaConflicto,
   cancelada,
   registrada,
+  /// La liberación SE ESCRIBIÓ, pero el backend detectó cambios de PCP durante la escritura.
+  registradaConAlerta,
   rechazadaCerrarFormulario,
   rechazadaOtra,
   errorEnvio,
@@ -93,7 +95,8 @@ class ResultadoFlujo {
         DesenlaceLiberacion.bloqueadaModificada ||
         DesenlaceLiberacion.bloqueadaNoEncontrada ||
         DesenlaceLiberacion.bloqueadaConflicto ||
-        DesenlaceLiberacion.rechazadaCerrarFormulario =>
+        DesenlaceLiberacion.rechazadaCerrarFormulario ||
+        DesenlaceLiberacion.registradaConAlerta =>
           true,
         _ => false,
       };
@@ -129,6 +132,7 @@ Future<ResultadoFlujo> flujoLiberacion({
   try {
     final r = await enviar();
     if (r.ok) return ResultadoFlujo(DesenlaceLiberacion.registrada, verificacion: v, respuesta: r, envios: 1);
+    if (r.escrita) return ResultadoFlujo(DesenlaceLiberacion.registradaConAlerta, verificacion: v, respuesta: r, envios: 1);
     return ResultadoFlujo(
         codigosCerrarFormulario.contains(r.code) ? DesenlaceLiberacion.rechazadaCerrarFormulario : DesenlaceLiberacion.rechazadaOtra,
         verificacion: v, respuesta: r, envios: 1);

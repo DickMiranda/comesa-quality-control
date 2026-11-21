@@ -154,3 +154,22 @@ List<CambioCampo> cambiosEnFila(SheetData dAntes, Solicitud antes, SheetData dAh
   }
   return out;
 }
+
+
+/// v1.6 · Etapa 2: valores de PCP que el inspector verificó (encabezado → texto mostrado) y su orden.
+/// El backend los compara, texto exacto, dentro del bloqueo y justo antes de escribir.
+/// Mismo criterio de nombres que el backend: espacios unificados; duplicados con « #2», « #3»…
+(Map<String, String>, List<String>) mapaPcp(SheetData d, Solicitud s) {
+  final m = <String, String>{}, orden = <String>[];
+  for (final c in d.columnas) {
+    if (camposCalidad.contains(c.campo)) continue;
+    final n = c.nombre.replaceAll(RegExp(r'\s+'), ' ').trim();
+    var clave = n, k = 2;
+    while (m.containsKey(clave)) {
+      clave = '$n #${k++}';
+    }
+    m[clave] = c.indice < s.v.length ? s.v[c.indice].trim() : '';
+    orden.add(clave);
+  }
+  return (m, orden);
+}

@@ -288,7 +288,10 @@ class LiberacionResult {
   final List<String> escritos;
   final List<String> omitidos;
   final String estado;
-  LiberacionResult(this.ok, this.code, this.message, this.escritos, this.omitidos, this.estado);
+  /// v1.6: true si el backend escribió la liberación aunque devuelva una alerta
+  /// (MODIFICADA_DURANTE_ESCRITURA o ALERTA_INTEGRIDAD).
+  final bool escrita;
+  LiberacionResult(this.ok, this.code, this.message, this.escritos, this.omitidos, this.estado, {this.escrita = false});
 }
 
 

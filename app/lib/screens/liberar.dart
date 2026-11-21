@@ -147,6 +147,13 @@ class _LiberarScreenState extends State<LiberarScreen> {
         await _alerta('Liberación registrada',
             '${x.message}\n\nEstado escrito: ${x.estado}${x.omitidos.isEmpty ? '' : '\nNotas: ${x.omitidos.join('; ')}'}', true);
         if (mounted) Navigator.of(context).pop();
+      case DesenlaceLiberacion.registradaConAlerta:
+        final x = r.respuesta!;
+        await _alerta('Registrada con alerta: revise con PCP',
+            '${x.message}\n\n(Código: ${x.code})\n\nLa liberación quedó escrita en el Excel. PCP modificó datos de esta solicitud '
+                'en el mismo momento; el sistema lo registró y envió una alerta, sin revertir nada.',
+            false);
+        if (mounted) Navigator.of(context).pop();
       case DesenlaceLiberacion.bloqueadaSinConexion:
         await _alerta('Sin conexión: no se registró',
             'Para registrar una liberación, la app debe confirmar con el servidor que la solicitud no cambió desde que abrió '

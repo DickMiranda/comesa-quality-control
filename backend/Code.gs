@@ -15,7 +15,7 @@
  */
 
 var QC = {
-  VERSION: '1.5.0',
+  VERSION: '1.6.0',
   TZ: 'America/Lima',
   TOPIC: 'nuevas_solicitudes',
   CANAL_ANDROID: 'nuevas_solicitudes',
@@ -337,8 +337,12 @@ function apiLiberar_(b) {
     var rec = reg.byId[b.id];
     if (!rec || rec.ESTADO_REG !== 'ACTIVO')
       throw qcErr_('SOLICITUD_NO_ENCONTRADA', 'La solicitud ya no se encuentra en el Excel. Actualice y revise con PCP.');
-    if (rec.HUELLA !== b.huella)
-      throw qcErr_('SOLICITUD_MODIFICADA', 'PCP modificó esta solicitud. Actualice la lista antes de registrar.');
+    if (rec.HUELLA !== b.huella) {
+      // v1.6: si la app envió lo que verificó, se informa exactamente qué cambió (solo lectura).
+      var difsHuella = b.pcp ? verificarPcpCompleto_(ctx, rec.FILA, b) : null;
+      throw qcErr_('SOLICITUD_MODIFICADA', 'PCP modificó esta solicitud' +
+        (difsHuella && difsHuella.length ? ': ' + difsHuella.join('; ') + '. No se escribió nada' : '') + '. Actualice la lista antes de registrar.');
+    }
     var candidatos = ctx.rows.filter(function (r) { return r.huella === rec.HUELLA; });
     var row = null;
     if (candidatos.length === 1) row = candidatos[0];
@@ -373,6 +377,20 @@ function apiLiberar_(b) {
     var estadoRange = sh.getRange(fila, F.ESTADO + 1);
     estado = matchValidation_(estadoRange, estado);
 
+    // ---------- 5b. v1.6 · Verificación COMPLETA de las columnas de PCP (dentro del bloqueo) ----------
+    // Se relee el encabezado y la fila INMEDIATAMENTE antes de escribir y se compara, texto exacto, con
+    // lo que el inspector verificó en la app (mapa b.pcp). Cualquier diferencia → no se escribe nada.
+    // Nota: Google Sheets no ofrece transacciones atómicas frente a ediciones manuales de PCP; el
+    // bloqueo del script no detiene a una persona editando. La relectura del paso 7 detecta los
+    // cambios ocurridos durante la escritura (sin revertir nada).
+    var difsPcp = verificarPcpCompleto_(ctx, fila, b);
+    if (difsPcp === null && String(cfg.EXIGIR_VERIFICACION_COMPLETA || '').toUpperCase() === 'SI')
+      throw qcErr_('APP_DESACTUALIZADA', 'Esta versión de COMESA QC no envía la verificación completa de los datos de PCP. ' +
+        'Actualice la aplicación. No se escribió nada.');
+    if (difsPcp && difsPcp.length)
+      throw qcErr_('SOLICITUD_MODIFICADA', 'PCP modificó esta solicitud: ' + difsPcp.join('; ') +
+        '. No se escribió nada. Actualice y revise los datos.');
+
     // ---------- 6. Escritura celda por celda (lista blanca) ----------
     var antes = snapshotRow_(sh, fila, ctx.lastCol);
     // Números de serie de Sheets: independientes de la zona horaria (evita desfases en horas).
@@ -402,8 +420,15 @@ function apiLiberar_(b) {
       var fa = antes.formulas[c], fd = despues.formulas[c];
       if (fa !== fd || (!fa && String(antes.values[c]) !== String(despues.values[c]))) alteradas.push(ctx.headers[c].nombre);
     }
-    var resultado = alteradas.length ? 'ALERTA_INTEGRIDAD' : 'OK';
-    if (alteradas.length) logAux_('ALERTA_INTEGRIDAD', 'Fila ' + fila + ' columnas: ' + alteradas.join(', '));
+    // v1.6 · Opción A aprobada: se DETECTA, se registra y se alerta. No se revierte nada.
+    var resultado = alteradas.length ? 'MODIFICADA_DURANTE_ESCRITURA' : 'OK';
+    if (alteradas.length) {
+      logAux_('MODIFICADA_DURANTE_ESCRITURA', 'Fila ' + fila + ' · OT ' + txt_(row.display[F.OT]) + ' · columnas: ' + alteradas.join(', ') +
+        ' · inspector ' + txt_(b.inspector) + ' · la liberación quedó escrita; revisar con PCP.');
+      alertaSistema_('Liberación con cambios simultáneos de PCP',
+        'Fila ' + fila + ' · OT ' + txt_(row.display[F.OT]) + ': PCP modificó ' + alteradas.join(', ') + ' mientras se registraba. Revise.',
+        'MOD_ESCRITURA_' + fila);
+    }
 
     // ---------- 8. Historial en base auxiliar ----------
     var previos = {};
@@ -412,16 +437,57 @@ function apiLiberar_(b) {
       txt_(nowIso_()), rec.ID, fila, txt_(row.display[F.OT]), txt_(row.display[F.CODIGO]),
       txt_(F.DESCRIPCION != null ? row.display[F.DESCRIPCION] : ''), cant, lib, obs, txt_(b.fecha), txt_(b.hora),
       txt_(b.inspector), txt_(observacion), txt_(estado), txt_(JSON.stringify(previos)), resultado,
-      'Escritos: ' + res.escritos.join(', ') + (res.omitidos.length ? ' | Omitidos: ' + res.omitidos.join('; ') : '')
+      'Escritos: ' + res.escritos.join(', ') + (res.omitidos.length ? ' | Omitidos: ' + res.omitidos.join('; ') : '') +
+        (alteradas.length ? ' | MODIFICADA DURANTE LA ESCRITURA: ' + alteradas.join(', ') : '') +
+        (difsPcp === null ? ' | Verificación completa: no enviada (app anterior a v1.6)' : ' | Verificación completa: OK')
     ]);
 
     return {
-      ok: resultado === 'OK', code: resultado === 'OK' ? undefined : 'ALERTA_INTEGRIDAD',
+      ok: resultado === 'OK', code: resultado === 'OK' ? undefined : 'MODIFICADA_DURANTE_ESCRITURA', escrita: true,
       message: resultado === 'OK' ? 'Liberación registrada en el Excel (fila ' + fila + ').' :
-        'Se detectó un cambio inesperado en: ' + alteradas.join(', ') + '. Revise el Excel.',
+        'La liberación SE REGISTRÓ en la fila ' + fila + ', pero durante la escritura cambiaron: ' + alteradas.join(', ') +
+        '. Revise los datos con PCP. No se revirtió nada.',
+      columnasModificadas: alteradas,
       fila: fila, estado: estado, escritos: res.escritos, omitidos: res.omitidos
     };
   });
+}
+
+/**
+ * v1.6 · Compara, texto exacto, las columnas de PCP de la fila con lo que verificó la app.
+ * Devuelve null si la app no envió la verificación (APK anterior), [] si todo coincide, o la lista
+ * de diferencias (valores, columnas nuevas, eliminadas o movidas). Solo lectura.
+ */
+function verificarPcpCompleto_(ctx, fila, b) {
+  if (!b || !b.pcp || typeof b.pcp !== 'object') return null;
+  var sh = ctx.sheet;
+  var hdr = sh.getRange(ctx.headerRow, 1, 1, ctx.lastCol).getDisplayValues()[0];
+  var vals = sh.getRange(fila, 1, 1, ctx.lastCol).getDisplayValues()[0];
+  var qc = {};
+  QC_WRITABLE.forEach(function (f) { qc[f] = true; });
+  var actuales = [], porNombre = {}, difs = [];
+  for (var c = 0; c < hdr.length; c++) {
+    var nombre = String(hdr[c] == null ? '' : hdr[c]).replace(/\s+/g, ' ').trim() || ('Columna ' + colLetter_(c + 1));
+    var campo = null;
+    for (var f in FIELD_ALIASES) if (FIELD_ALIASES[f].indexOf(norm_(nombre)) >= 0) { campo = f; break; }
+    if (campo && qc[campo]) continue;
+    var clave = nombre, k = 2;
+    while (porNombre.hasOwnProperty(clave)) clave = nombre + ' #' + (k++);
+    porNombre[clave] = String(vals[c] == null ? '' : vals[c]).trim();
+    actuales.push(clave);
+  }
+  var enviados = Object.keys(b.pcp);
+  actuales.forEach(function (n) {
+    if (!Object.prototype.hasOwnProperty.call(b.pcp, n)) { difs.push(n + ' (columna nueva)'); return; }
+    var antes = String(b.pcp[n] == null ? '' : b.pcp[n]).trim();
+    if (antes !== porNombre[n]) difs.push(n + ': «' + antes + '» → «' + porNombre[n] + '»');
+  });
+  enviados.forEach(function (n) { if (!porNombre.hasOwnProperty(n)) difs.push(n + ' (columna eliminada)'); });
+  if (Array.isArray(b.pcpOrden) && !difs.length) {
+    var ordenApp = b.pcpOrden.map(String).join('|'), ordenAhora = actuales.join('|');
+    if (ordenApp !== ordenAhora) difs.push('Columnas de PCP movidas (orden distinto al verificado)');
+  }
+  return difs;
 }
 
 /** ÚNICO punto de escritura sobre el Excel original. */

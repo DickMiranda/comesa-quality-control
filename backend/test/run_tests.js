@@ -1024,6 +1024,101 @@ ok(hits.length === 0, 'Sin operaciones de borrado/limpieza/inserción en el cód
     'Papelera SOLO en aplicarRetencion_, solo archivos con prefijo de respaldo/prueba de COMESA QC y nunca el último íntegro');
   ok(!/SHEET_ID_ORIGINAL/.test(ret) && !/driveApi_\([^)]*SHEET_ID_ORIGINAL/.test(codeNoComments), 'La API de Drive nunca recibe el ID del Excel original');
 }
+
+console.log('\n[18] v1.6 · Etapa 2: verificación COMPLETA de PCP dentro del bloqueo y relectura posterior');
+{
+  const QCN = ['CANT_LIB', 'CANT_OBS', 'PESO_LIB', 'ESTADO', 'FECHA_LIB', 'HORA_LIB', 'LIB_POR', 'OBS'];
+  // Mismo criterio que la app (cambios_pcp.dart → mapaPcp): nombre con espacios unificados, sin columnas de Calidad.
+  const mapaPcp = (d, row) => {
+    const pcp = {}, orden = [];
+    d.columnas.forEach(c => {
+      if (QCN.includes(c.campo)) return;
+      let n = String(c.nombre).replace(/\s+/g, ' ').trim(), k = 2, key = n;
+      while (key in pcp) key = n + ' #' + (k++);
+      pcp[key] = String(row.v[c.indice] == null ? '' : row.v[c.indice]).trim(); orden.push(key);
+    });
+    return { pcp, pcpOrden: orden };
+  };
+  const setCell = (sh, r, c, val) => { const x = sh.cell(r, c); x.v = val; x.s = String(val); x.f = ''; };
+  const escenario = (mutar, opts) => {
+    const G = makeContext(); G.instalar();
+    if (opts && opts.exigir) FILES[PROPS.AUX_ID].getSheetByName('CONFIG').appendRow(['EXIGIR_VERIFICACION_COMPLETA', 'SI']);
+    const d = get(G, { action: 'data' });
+    const row = d.filas.find(f => f.fila === 2724 && f.id);
+    const body = liberarBody(d, row, 1, 0, (opts && opts.sinPcp) ? {} : mapaPcp(d, row));
+    const n0 = origWrites().length, h0 = FILES[PROPS.AUX_ID].getSheetByName('HISTORIAL').getLastRow();
+    if (mutar) mutar(sheet2026(), 2724, d);
+    const r = post(G, body);
+    const hist = FILES[PROPS.AUX_ID].getSheetByName('HISTORIAL');
+    return { r, escrituras: origWrites().length - n0, historial: hist.getLastRow() - h0, hist, G };
+  };
+  const hdr = []; { const G = makeContext(); G.instalar(); const sh = sheet2026(); for (let c = 1; c <= 24; c++) hdr.push(String(sh.cell(1, c).s).replace(/\s+/g, ' ').trim()); }
+  const calidad = ['CANTIDAD LIBERADA', 'CANTIDAD OBSERVADA', 'PESO LIBERADO', 'ESTADO', 'FECHA LIBERADO', 'HORA LIBERADA', 'LIBERADO POR', 'OBSERVACION'];
+  let pcpCols = 0;
+  hdr.forEach((h, i) => {
+    if (calidad.includes(h.toUpperCase())) return;
+    pcpCols++;
+    const x = escenario((sh, r) => { const prev = String(sh.cell(r, i + 1).s || ''); setCell(sh, r, i + 1, /^\d+(\.\d+)?$/.test(prev) ? String(Number(prev) + 1) : prev + ' *'); });
+    ok(!x.r.ok && x.r.code === 'SOLICITUD_MODIFICADA' && x.escrituras === 0 && x.historial === 0 && x.r.message.includes(h),
+      'PCP cambia «' + h + '» entre la consulta y el envío → SOLICITUD_MODIFICADA, 0 escrituras, sin historial');
+  });
+  ok(pcpCols === 16, 'Se verifican las 16 columnas administradas por PCP (' + pcpCols + ')');
+  let x = escenario((sh, r) => setCell(sh, r, 10, '2.0'));
+  ok(!x.r.ok && x.r.code === 'SOLICITUD_MODIFICADA' && x.escrituras === 0, 'Comparación EXACTA: «2» → «2.0» se detecta (la huella antigua lo normalizaba)');
+  x = escenario(null, { mod: true });
+  ok(x.r.ok && x.escrituras > 0 && /Verificación completa: OK/.test(x.hist.cell(x.hist.getLastRow(), 17).s), 'Sin cambios → se registra y HISTORIAL anota «Verificación completa: OK»');
+  // Columna nueva / eliminada / movida (simulando el mapa que tenía la app)
+  const conMapa = (cambiar) => {
+    const G = makeContext(); G.instalar(); const d = get(G, { action: 'data' }); const row = d.filas.find(f => f.fila === 2724 && f.id);
+    const m = mapaPcp(d, row); cambiar(m); const n0 = origWrites().length;
+    const r = post(G, liberarBody(d, row, 1, 0, m)); return { r, escrituras: origWrites().length - n0 };
+  };
+  x = conMapa(m => { delete m.pcp.UBICACION; m.pcpOrden = m.pcpOrden.filter(n => n !== 'UBICACION'); });
+  ok(!x.r.ok && x.r.code === 'SOLICITUD_MODIFICADA' && /UBICACION \(columna nueva\)/.test(x.r.message) && x.escrituras === 0, 'Columna nueva de PCP → rechazo, 0 escrituras');
+  x = conMapa(m => { m.pcp['COLUMNA RETIRADA'] = 'x'; });
+  ok(!x.r.ok && /COLUMNA RETIRADA \(columna eliminada\)/.test(x.r.message) && x.escrituras === 0, 'Columna eliminada → rechazo, 0 escrituras');
+  x = conMapa(m => { const o = m.pcpOrden; [o[0], o[1]] = [o[1], o[0]]; });
+  ok(!x.r.ok && /movidas/.test(x.r.message) && x.escrituras === 0, 'Columnas movidas → rechazo, 0 escrituras');
+  // Conflicto con otro inspector (no cambia)
+  x = escenario((sh, r) => setCell(sh, r, hdr.findIndex(h => h.toUpperCase() === 'CANTIDAD LIBERADA') + 1, '1'));
+  ok(!x.r.ok && x.r.code === 'CONFLICTO' && x.escrituras === 0, 'Otro inspector registró antes → CONFLICTO, 0 escrituras');
+  // Compatibilidad: APK anterior (sin mapa pcp)
+  x = escenario(null, { sinPcp: true });
+  ok(x.r.ok && x.escrituras > 0 && /no enviada \(app anterior a v1\.6\)/.test(x.hist.cell(x.hist.getLastRow(), 17).s), 'APK anterior sin verificación completa → se registra como antes y HISTORIAL lo indica');
+  x = escenario((sh, r) => setCell(sh, r, 7, 'DESCRIPCION NUEVA'), { sinPcp: true });
+  ok(!x.r.ok && x.r.code === 'SOLICITUD_MODIFICADA' && x.escrituras === 0, 'APK anterior: la huella sigue protegiendo los 7 datos clave');
+  x = escenario((sh, r) => setCell(sh, r, 8, 'OTRO CLIENTE'), { sinPcp: true });
+  ok(x.r.ok && x.escrituras > 0, 'APK anterior: un cambio de CLIENTE NO se detecta (riesgo documentado hasta actualizar todos los teléfonos)');
+  x = escenario(null, { sinPcp: true, exigir: true });
+  ok(!x.r.ok && x.r.code === 'APP_DESACTUALIZADA' && x.escrituras === 0, 'Con EXIGIR_VERIFICACION_COMPLETA=SI, un APK anterior es rechazado sin escribir');
+  // Cambio DURANTE la escritura (después de la verificación): se detecta, se registra y se alerta, sin revertir
+  {
+    const G = makeContext(); G.instalar(); const d = get(G, { action: 'data' }); const row = d.filas.find(f => f.fila === 2724 && f.id);
+    const body = liberarBody(d, row, 1, 0, mapaPcp(d, row));
+    const orig = MockRange.prototype.setValues; let hecho = false;
+    MockRange.prototype.setValues = function (vals) {
+      const r = orig.call(this, vals);
+      if (!hecho && this.sh.ss === 'ORIG' && this.sh.name === '2026') { hecho = true; setCell(this.sh, 2724, 8, 'CLIENTE CAMBIADO EN PLENA ESCRITURA'); }
+      return r;
+    };
+    const n0 = origWrites().length; let r;
+    try { r = post(G, body); } finally { MockRange.prototype.setValues = orig; }
+    const hist = FILES[PROPS.AUX_ID].getSheetByName('HISTORIAL'), ult = hist.getLastRow();
+    ok(!r.ok && r.code === 'MODIFICADA_DURANTE_ESCRITURA' && r.escrita === true && (r.columnasModificadas || []).includes('CLIENTE'),
+      'Cambio de PCP durante la escritura → MODIFICADA_DURANTE_ESCRITURA (la liberación quedó escrita y se informa)');
+    ok(hist.cell(ult, 16).s === 'MODIFICADA_DURANTE_ESCRITURA' && /MODIFICADA DURANTE LA ESCRITURA: CLIENTE/.test(hist.cell(ult, 17).s), 'HISTORIAL marca la operación');
+    ok(logs2(null, 'MODIFICADA_DURANTE_ESCRITURA') === 1, 'LOG registra la incidencia');
+    ok(sheet2026().cell(2724, 8).s === 'CLIENTE CAMBIADO EN PLENA ESCRITURA', 'NO se revierte ni se sobrescribe el cambio de PCP');
+    ok(origWrites().length - n0 > 0, 'Las celdas de Calidad escritas no se revierten (opción A)');
+  }
+  // Ninguna escritura parcial en rechazos: todos los rechazos ocurren antes del primer setValue.
+  const ap = CODE.slice(CODE.indexOf('function apiLiberar_('), CODE.indexOf('\nfunction ', CODE.indexOf('function apiLiberar_(') + 10));
+  const primeraEscritura = ap.indexOf("writeQcCell_(ctx, 'CANT_LIB'");
+  const ultimoRechazo = Math.max(...['SOLICITUD_MODIFICADA', 'CONFLICTO', 'APP_DESACTUALIZADA', 'SOLICITUD_NO_ENCONTRADA', 'IDENTIFICACION_AMBIGUA', 'EXCEDE_SOLICITADO']
+    .map(c => ap.lastIndexOf("'" + c + "'")));
+  ok(primeraEscritura > 0 && ultimoRechazo < primeraEscritura, 'Todos los rechazos de apiLiberar_ están ANTES de la primera escritura (sin escrituras parciales)');
+}
+
 const setters = CODE.split('\n').map((l, i) => [i + 1, l]).filter(([, l]) => /\.(setValue|setValues|setFormulaR1C1|setNumberFormat)\(/.test(l));
 // Cada línea con escritura debe pertenecer a una función autorizada (original: solo writeQcCell_/ensurePesoFormula_).
 const lines = CODE.split('\n');

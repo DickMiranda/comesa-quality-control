@@ -4,6 +4,7 @@
 import 'dart:convert';
 
 import 'package:comesa_qc/api.dart';
+import 'package:comesa_qc/cambios_pcp.dart';
 import 'package:comesa_qc/models.dart';
 import 'package:comesa_qc/sync.dart';
 import 'package:comesa_qc/verificacion_liberacion.dart';
@@ -238,6 +239,13 @@ void main() {
       expect(enviado!['huella'], 'h1');
       expect(enviado!['id'], 'sol-1');
       expect(enviado!['previo'], {'lib': '', 'obs': ''});
+      // Etapa 2: la app envía las 16 columnas de PCP verificadas y su orden (el backend compara dentro del bloqueo).
+      final pcp = Map<String, dynamic>.from(enviado!['pcp'] as Map);
+      expect(pcp.length, 16);
+      expect(pcp['CANT'], '2');
+      expect(pcp['CLIENTE'], 'COMPAÑIA MINERA');
+      expect(pcp.keys, isNot(contains('CANTIDAD LIBERADA')));
+      expect((enviado!['pcpOrden'] as List).first, 'FECHA');
       expect(r.ok, isFalse);
       expect(codigosCerrarFormulario.contains(r.code), isTrue);
     });
@@ -259,6 +267,72 @@ void main() {
       expect(s.inicioUltimaOk, inicio);
       expect(s.ultimaOk, inicio.add(const Duration(seconds: 3)));
       s.detener();
+    });
+  });
+
+  group('Etapa 2 (lado app)', () {
+    test('mapa de PCP: 16 columnas, sin las 8 de Calidad, en orden y con nombres normalizados', () {
+      final (m, orden) = mapaPcp(abierta, abierta.filas.first);
+      expect(m.length, 16);
+      expect(orden, [for (final e in encabezados) if (!calidad.contains(e.$2)) e.$1]);
+      expect(m['HORA SOLICITUD'], '8:00');
+    });
+
+    test('encabezados repetidos se distinguen con « #2»', () {
+      final d = SheetData.fromJson({
+        'ok': true, 'hoja': {'nombre': '2026'}, 'config': {},
+        'columnas': [
+          {'indice': 0, 'nombre': 'OT', 'campo': 'OT'},
+          {'indice': 1, 'nombre': 'NOTA', 'campo': null},
+          {'indice': 2, 'nombre': 'NOTA', 'campo': null},
+        ],
+        'campos': {'OT': 0},
+        'filas': [{'id': 'a', 'fila': 2, 'huella': 'h', 'lista': true, 'nuevo': false, 'v': ['1', 'x', 'y']}],
+      });
+      final (m, orden) = mapaPcp(d, d.filas.first);
+      expect(orden, ['OT', 'NOTA', 'NOTA #2']);
+      expect(m['NOTA #2'], 'y');
+    });
+
+    test('el servidor escribió pero detectó cambios de PCP durante la escritura → «registrada con alerta»', () async {
+      final (r, envios) = await correr(abierta, hoja(filaBase()),
+          servidor: () => LiberacionResult(false, 'MODIFICADA_DURANTE_ESCRITURA', 'La liberación SE REGISTRÓ…', const [], const [], 'Liberado',
+              escrita: true));
+      expect(envios, 1);
+      expect(r.desenlace, DesenlaceLiberacion.registradaConAlerta);
+      expect(r.cerrarFormulario, isTrue);
+    });
+
+    test('la respuesta del servidor con «escrita: true» se interpreta como escrita', () async {
+      final cfg = AppConfig()
+        ..url = 'https://script.google.com/macros/s/prueba/exec'
+        ..key = 'k';
+      final r = await http.runWithClient(
+        () => ApiClient(cfg).liberar(
+            s: abierta.filas.first, d: abierta, cantLiberada: 2, cantObservada: 0, fecha: '2026-11-21', hora: '11:00',
+            inspector: 'Jesús Ccala', observacion: ''),
+        () => MockClient((req) async => http.Response(
+            jsonEncode({'ok': false, 'code': 'MODIFICADA_DURANTE_ESCRITURA', 'escrita': true, 'message': 'x'}), 200,
+            headers: {'content-type': 'application/json; charset=utf-8'})),
+      );
+      expect(r.escrita, isTrue);
+      expect(r.ok, isFalse);
+    });
+
+    test('un rechazo (APP_DESACTUALIZADA, SOLICITUD_MODIFICADA) nunca se interpreta como escrito', () async {
+      for (final code in ['APP_DESACTUALIZADA', 'SOLICITUD_MODIFICADA', 'CONFLICTO']) {
+        final cfg = AppConfig()
+          ..url = 'https://script.google.com/macros/s/prueba/exec'
+          ..key = 'k';
+        final r = await http.runWithClient(
+          () => ApiClient(cfg).liberar(
+              s: abierta.filas.first, d: abierta, cantLiberada: 2, cantObservada: 0, fecha: '2026-11-21', hora: '11:00',
+              inspector: 'Jesús Ccala', observacion: ''),
+          () => MockClient((req) async => http.Response(jsonEncode({'ok': false, 'code': code, 'message': 'x'}), 200,
+              headers: {'content-type': 'application/json; charset=utf-8'})),
+        );
+        expect(r.escrita, isFalse, reason: code);
+      }
     });
   });
 }
