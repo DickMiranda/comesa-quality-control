@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../cambios_pcp.dart';
+import '../verificacion_liberacion.dart';
 import 'detalle.dart' show AvisoModificacionPcp;
 
 import '../main.dart';
@@ -79,51 +80,105 @@ class _LiberarScreenState extends State<LiberarScreen> {
       return;
     }
     final lib = _n(_lib), obs = _n(_obs);
-    final ok = await showDialog<bool>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('Confirmar registro'),
-        content: Text('OT ${d.val(s, 'OT')} · ${d.val(s, 'CODIGO')}\n\n'
-            'Liberada: ${fmtNum(lib)}   Observada: ${fmtNum(obs)}\n'
-            'Fecha: ${dmy(_fecha)}  Hora: ${two(_hora.hour)}:${two(_hora.minute)}\n'
-            'Inspector: $_inspector\n\nSe escribirá en el Excel original.'),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('CANCELAR')),
-          FilledButton(
-            style: FilledButton.styleFrom(minimumSize: const Size(120, 44)),
-            onPressed: () => Navigator.pop(ctx, true),
-            child: const Text('GUARDAR'),
-          ),
-        ],
-      ),
-    );
-    if (ok != true) return;
     setState(() => _guardando = true);
     try {
-      await appState.setUltimoInspector(_inspector!);
-      final r = await appState.api.liberar(
-        s: s,
-        d: d,
-        cantLiberada: lib,
-        cantObservada: obs,
-        fecha: ymd(_fecha),
-        hora: '${two(_hora.hour)}:${two(_hora.minute)}',
-        inspector: _inspector!,
-        observacion: _nota.text.trim(),
+      // v1.6 · Verificación obligatoria con datos frescos ANTES de la confirmación (y de nuevo antes
+      // de enviar si la confirmación tardó). Las reglas y validaciones del backend no cambian.
+      final r = await flujoLiberacion(
+        verificar: () => verificarAntesDeLiberar(
+          dAbierta: d,
+          sAbierta: s,
+          obtenerDatosFrescos: () => appState.obtenerDatosFrescos(),
+          datosActuales: () => appState.data,
+        ),
+        confirmar: () async {
+          if (!mounted) return false;
+          final ok = await showDialog<bool>(
+            context: context,
+            builder: (ctx) => AlertDialog(
+              title: const Text('Confirmar registro'),
+              content: Text('OT ${d.val(s, 'OT')} · ${d.val(s, 'CODIGO')}\n\n'
+                  'Liberada: ${fmtNum(lib)}   Observada: ${fmtNum(obs)}\n'
+                  'Fecha: ${dmy(_fecha)}  Hora: ${two(_hora.hour)}:${two(_hora.minute)}\n'
+                  'Inspector: $_inspector\n\n'
+                  'Datos de la solicitud verificados con el servidor hace un momento: sin cambios.\n'
+                  'Se escribirá en el Excel original.'),
+              actions: [
+                TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('CANCELAR')),
+                FilledButton(
+                  style: FilledButton.styleFrom(minimumSize: const Size(120, 44)),
+                  onPressed: () => Navigator.pop(ctx, true),
+                  child: const Text('GUARDAR'),
+                ),
+              ],
+            ),
+          );
+          return ok == true;
+        },
+        enviar: () async {
+          await appState.setUltimoInspector(_inspector!);
+          return appState.api.liberar(
+            s: s,
+            d: d,
+            cantLiberada: lib,
+            cantObservada: obs,
+            fecha: ymd(_fecha),
+            hora: '${two(_hora.hour)}:${two(_hora.minute)}',
+            inspector: _inspector!,
+            observacion: _nota.text.trim(),
+          );
+        },
       );
-      await appState.refresh(silent: true);
+      if (r.envios > 0) await appState.refresh(silent: true);
       if (!mounted) return;
-      if (r.ok) {
-        await _alerta('Liberación registrada',
-            '${r.message}\n\nEstado escrito: ${r.estado}${r.omitidos.isEmpty ? '' : '\nNotas: ${r.omitidos.join('; ')}'}', true);
-        if (mounted) Navigator.of(context).pop();
-      } else {
-        await _alerta('No se registró', '${r.message}\n\n(Código: ${r.code})', false);
-      }
-    } catch (e) {
-      if (mounted) await _alerta('Error de conexión', '$e\n\nNo se confirmó la escritura. Actualice y verifique antes de reintentar.', false);
+      await _mostrarDesenlace(r);
     } finally {
       if (mounted) setState(() => _guardando = false);
+    }
+  }
+
+  /// Muestra el resultado y, si los datos cambiaron, cierra el formulario y vuelve al detalle actualizado.
+  Future<void> _mostrarDesenlace(ResultadoFlujo r) async {
+    switch (r.desenlace) {
+      case DesenlaceLiberacion.cancelada:
+        return;
+      case DesenlaceLiberacion.registrada:
+        final x = r.respuesta!;
+        await _alerta('Liberación registrada',
+            '${x.message}\n\nEstado escrito: ${x.estado}${x.omitidos.isEmpty ? '' : '\nNotas: ${x.omitidos.join('; ')}'}', true);
+        if (mounted) Navigator.of(context).pop();
+      case DesenlaceLiberacion.bloqueadaSinConexion:
+        await _alerta('Sin conexión: no se registró',
+            'Para registrar una liberación, la app debe confirmar con el servidor que la solicitud no cambió desde que abrió '
+                'este formulario. No se pudo conectar, así que no se envió nada al Excel.\n\n'
+                'Cuando tenga señal, vuelva a pulsar «Guardar liberación». Lo que escribió en el formulario se conserva.',
+            false);
+      case DesenlaceLiberacion.bloqueadaModificada:
+      case DesenlaceLiberacion.bloqueadaConflicto:
+        await showDialog<void>(
+          context: context,
+          barrierDismissible: false,
+          builder: (ctx) => DialogoDatosCambiados(resultado: r.verificacion!, onVolver: () => Navigator.pop(ctx)),
+        );
+        if (mounted) Navigator.of(context).pop();
+      case DesenlaceLiberacion.bloqueadaNoEncontrada:
+        await _alerta('La solicitud ya no está en el Excel',
+            'PCP eliminó o cambió esta solicitud de forma que ya no se puede identificar. No se registró nada.\n\n'
+                'Vuelva a la lista y revise con PCP.',
+            false);
+        if (mounted) Navigator.of(context).pop();
+      case DesenlaceLiberacion.rechazadaCerrarFormulario:
+        final x = r.respuesta!;
+        await _alerta('No se registró: los datos cambiaron',
+            '${x.message}\n\n(Código: ${x.code})\n\nEl servidor detectó el cambio al momento de escribir y no modificó el Excel. '
+                'Se abrirá el detalle con los datos actualizados para que los revise.',
+            false);
+        if (mounted) Navigator.of(context).pop();
+      case DesenlaceLiberacion.rechazadaOtra:
+        final x = r.respuesta!;
+        await _alerta('No se registró', '${x.message}\n\n(Código: ${x.code})', false);
+      case DesenlaceLiberacion.errorEnvio:
+        await _alerta('Error de conexión', '${r.error}\n\nNo se confirmó la escritura. Actualice y verifique antes de reintentar.', false);
     }
   }
 
@@ -246,7 +301,7 @@ class _LiberarScreenState extends State<LiberarScreen> {
               icon: _guardando
                   ? const SizedBox(width: 22, height: 22, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white))
                   : const Icon(Icons.save),
-              label: Text(_guardando ? 'GUARDANDO EN EL EXCEL…' : 'GUARDAR LIBERACIÓN'),
+              label: Text(_guardando ? 'VERIFICANDO Y GUARDANDO…' : 'GUARDAR LIBERACIÓN'),
               onPressed: _guardando ? null : _guardar,
             ),
           ]),
@@ -274,22 +329,7 @@ class _Selector extends StatelessWidget {
 
 
 /// v1.6 · Si PCP cambia la solicitud MIENTRAS el inspector llena el formulario, se muestra qué
-/// cambió (valor con el que abrió → valor actual). Solo aviso: no modifica ni bloquea el registro;
-/// el backend mantiene sus validaciones de siempre.
-List<CambioCampo> cambiosEnFila(SheetData dAntes, Solicitud antes, SheetData dAhora, Solicitud ahora) {
-  final out = <CambioCampo>[];
-  for (final c in dAhora.columnas) {
-    if (camposCalidad.contains(c.campo)) continue;
-    final ia = dAntes.columnas.indexWhere((x) => x.nombre == c.nombre);
-    if (ia < 0) continue;
-    final idxA = dAntes.columnas[ia].indice;
-    final a = idxA < antes.v.length ? antes.v[idxA].trim() : '';
-    final b = c.indice < ahora.v.length ? ahora.v[c.indice].trim() : '';
-    if (a != b) out.add(CambioCampo(c.nombre.replaceAll(RegExp(r'\s+'), ' ').trim(), a, b));
-  }
-  return out;
-}
-
+/// cambió (valor con el que abrió → valor actual). El bloqueo real está en [flujoLiberacion].
 class CambiosDuranteRegistro extends StatelessWidget {
   final SheetData d;
   final Solicitud s;
@@ -331,4 +371,75 @@ class CambiosDuranteRegistro extends StatelessWidget {
           Expanded(child: Text(t, style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600))),
         ]),
       );
+}
+
+
+/// v1.6 · Bloqueo: la solicitud cambió desde que se abrió el formulario. Muestra valores anteriores
+/// y actuales; la única acción es volver al detalle con los datos nuevos.
+class DialogoDatosCambiados extends StatelessWidget {
+  final ResultadoVerificacion resultado;
+  final VoidCallback onVolver;
+  const DialogoDatosCambiados({super.key, required this.resultado, required this.onVolver});
+
+  @override
+  Widget build(BuildContext context) {
+    final conflicto = resultado.tipo == TipoVerificacion.conflicto;
+    Widget tabla(String titulo, List<CambioCampo> l) => Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          const SizedBox(height: 10),
+          Text(titulo, style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 12.5)),
+          const SizedBox(height: 4),
+          Table(
+            columnWidths: const {0: FlexColumnWidth(1.1), 1: FlexColumnWidth(1), 2: FlexColumnWidth(1)},
+            border: TableBorder(horizontalInside: BorderSide(color: Theme.of(context).dividerColor.withOpacity(.4))),
+            children: [
+              const TableRow(children: [
+                Padding(padding: EdgeInsets.symmetric(vertical: 4), child: Text('Campo', style: TextStyle(fontWeight: FontWeight.w700, fontSize: 12))),
+                Padding(padding: EdgeInsets.symmetric(vertical: 4), child: Text('Al abrir el formulario', style: TextStyle(fontWeight: FontWeight.w700, fontSize: 12))),
+                Padding(padding: EdgeInsets.symmetric(vertical: 4), child: Text('Ahora en el Excel', style: TextStyle(fontWeight: FontWeight.w700, fontSize: 12))),
+              ]),
+              for (final c in l)
+                TableRow(children: [
+                  Padding(padding: const EdgeInsets.symmetric(vertical: 4), child: Text(c.nombre, style: const TextStyle(fontSize: 12))),
+                  Padding(
+                      padding: const EdgeInsets.symmetric(vertical: 4),
+                      child: Text(c.antes.isEmpty ? '—' : c.antes, style: const TextStyle(fontSize: 12, decoration: TextDecoration.lineThrough))),
+                  Padding(
+                      padding: const EdgeInsets.symmetric(vertical: 4),
+                      child: Text(c.despues.isEmpty ? '—' : c.despues, style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w800, color: rojo))),
+                ]),
+            ],
+          ),
+        ]);
+    return AlertDialog(
+      key: const ValueKey('dialogo_datos_cambiados'),
+      icon: const Icon(Icons.block, color: rojo, size: 44),
+      title: Text(conflicto ? 'OTRO REGISTRO SE ADELANTÓ: NO SE REGISTRÓ' : 'PCP CAMBIÓ LA SOLICITUD: NO SE REGISTRÓ',
+          textAlign: TextAlign.center, style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w800)),
+      content: SingleChildScrollView(
+        child: Column(crossAxisAlignment: CrossAxisAlignment.start, mainAxisSize: MainAxisSize.min, children: [
+          Text(
+            conflicto
+                ? 'Desde que abrió el formulario, se registró otra liberación u observación en esta solicitud. '
+                    'Para no sobrescribirla, no se envió nada al Excel.'
+                : 'Desde que abrió el formulario, PCP modificó datos de esta solicitud. Para no liberar con información '
+                    'desactualizada, no se envió nada al Excel.',
+            style: const TextStyle(fontSize: 13),
+          ),
+          if (resultado.cambiosPcp.isNotEmpty) tabla('REVISE ESTOS DATOS DE PCP', resultado.cambiosPcp),
+          if (resultado.cambiosCalidad.isNotEmpty) tabla('REGISTROS DE CALIDAD QUE CAMBIARON', resultado.cambiosCalidad),
+          const SizedBox(height: 10),
+          const Text('Vuelva al detalle, revise los datos nuevos y abra otra vez el formulario si corresponde liberar.',
+              style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600)),
+        ]),
+      ),
+      actions: [
+        FilledButton.icon(
+          style: FilledButton.styleFrom(minimumSize: const Size.fromHeight(48)),
+          icon: const Icon(Icons.arrow_back),
+          label: const Text('VOLVER AL DETALLE CON LOS DATOS NUEVOS'),
+          onPressed: onVolver,
+        ),
+      ],
+    );
+  }
 }

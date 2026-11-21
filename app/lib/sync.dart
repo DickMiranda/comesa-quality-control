@@ -124,6 +124,8 @@ class SyncEngine {
   EstadoConexion estado = EstadoConexion.inicial;
   bool sincronizando = false;
   DateTime? ultimaOk;
+  /// v1.6: hora en que EMPEZÓ la consulta que produjo [ultimaOk] (para exigir datos frescos).
+  DateTime? inicioUltimaOk;
   DateTime? proximoIntento;
   String? errorCritico;
   String? ultimoFallo;
@@ -192,6 +194,7 @@ class SyncEngine {
     alCambiar?.call();
     try {
       if (listo != null) await listo!();
+      final inicio = reloj();
       final r = await consultar(raw?['datosVersion'] as String?);
       consultas++;
       if (r['ok'] != true) throw ApiException('${r['code'] ?? 'ERROR'}', '${r['message'] ?? 'Error del servidor'}');
@@ -206,6 +209,7 @@ class SyncEngine {
       ultimoFallo = null;
       estado = EstadoConexion.enLinea;
       ultimaOk = reloj();
+      inicioUltimaOk = inicio;
       alTerminar?.call(true, completo: r['filas'] is List);
       // Si el delta no correspondía a nuestra versión, pedir la completa enseguida.
       _programar(nuevo['datosVersion'] == null ? esperaInicial : intervalo);

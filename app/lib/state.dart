@@ -125,6 +125,20 @@ class AppState extends ChangeNotifier {
   /// Sincroniza ahora (botón, deslizar, notificación, tras una liberación). Sin consultas duplicadas.
   Future<void> refresh({bool silent = false}) => sync.sincronizar();
 
+  /// v1.6: true SOLO si una consulta que empezó después de llamar terminó bien (datos frescos).
+  /// Si había una consulta en curso iniciada antes, se espera y se hace otra.
+  Future<bool> obtenerDatosFrescos({Duration limite = const Duration(seconds: 50)}) async {
+    final t0 = sync.reloj();
+    bool fresco() => sync.estado == EstadoConexion.enLinea && sync.inicioUltimaOk != null && !sync.inicioUltimaOk!.isBefore(t0);
+    try {
+      await sync.sincronizar().timeout(limite);
+      if (!fresco()) await sync.sincronizar().timeout(limite);
+    } catch (_) {
+      return false;
+    }
+    return fresco();
+  }
+
   /// Primer plano (true) / segundo plano (false): en segundo plano no se consulta el backend.
   void setVisible(bool v) {
     if (v && !sync.visible) medidor.marcarReanudacion();

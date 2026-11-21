@@ -6,7 +6,6 @@ import 'package:comesa_qc/cambios_pcp.dart';
 import 'package:comesa_qc/etiquetas_tiempo.dart';
 import 'package:comesa_qc/models.dart';
 import 'package:comesa_qc/procesos.dart';
-import 'package:comesa_qc/screens/liberar.dart' show cambiosEnFila;
 import 'package:comesa_qc/state.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';

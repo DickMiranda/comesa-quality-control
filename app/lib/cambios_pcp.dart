@@ -129,3 +129,28 @@ class RegistroCambiosPcp {
     } catch (_) {}
   }
 }
+
+
+/// Diferencias entre la versión con la que se abrió el formulario y la versión actual de la MISMA
+/// solicitud. [calidad] = false → solo columnas de PCP; true → solo las 8 columnas de Calidad.
+/// Las columnas se emparejan por NOMBRE de encabezado (si PCP movió una columna, se sigue comparando bien).
+List<CambioCampo> cambiosEnFila(SheetData dAntes, Solicitud antes, SheetData dAhora, Solicitud ahora, {bool calidad = false}) {
+  final out = <CambioCampo>[];
+  for (final c in dAhora.columnas) {
+    if (camposCalidad.contains(c.campo) != calidad) continue;
+    final ia = dAntes.columnas.indexWhere((x) => x.nombre == c.nombre);
+    final a = ia < 0 ? '(columna nueva)' : (dAntes.columnas[ia].indice < antes.v.length ? antes.v[dAntes.columnas[ia].indice].trim() : '');
+    final b = c.indice < ahora.v.length ? ahora.v[c.indice].trim() : '';
+    if (a != b) out.add(CambioCampo(c.nombre.replaceAll(RegExp(r'\s+'), ' ').trim(), a, b));
+  }
+  if (!calidad) {
+    // Una columna de PCP que desapareció también es un cambio.
+    for (final c in dAntes.columnas) {
+      if (camposCalidad.contains(c.campo)) continue;
+      if (!dAhora.columnas.any((x) => x.nombre == c.nombre)) {
+        out.add(CambioCampo(c.nombre.replaceAll(RegExp(r'\s+'), ' ').trim(), c.indice < antes.v.length ? antes.v[c.indice].trim() : '', '(columna eliminada)'));
+      }
+    }
+  }
+  return out;
+}
