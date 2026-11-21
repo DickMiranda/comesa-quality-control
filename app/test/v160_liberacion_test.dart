@@ -337,4 +337,123 @@ void main() {
       }
     });
   });
+
+  group('v1.6 · Escrituras interrumpidas (Google Sheets falla durante la escritura)', () {
+    Future<LiberacionResult> respuestaApi(Map<String, dynamic> j, {String? recupera, void Function(Map<String, dynamic>)? ver}) {
+      final cfg = AppConfig()
+        ..url = 'https://script.google.com/macros/s/prueba/exec'
+        ..key = 'k';
+      return http.runWithClient(
+        () => ApiClient(cfg).liberar(
+            s: abierta.filas.first, d: abierta, cantLiberada: 1, cantObservada: 0, fecha: '2026-11-21', hora: '11:00',
+            inspector: 'Jesús Ccala', observacion: '', recuperaOperacion: recupera),
+        () => MockClient((req) async {
+          if (ver != null) ver(jsonDecode(req.body) as Map<String, dynamic>);
+          return http.Response(jsonEncode(j), 200, headers: {'content-type': 'application/json; charset=utf-8'});
+        }),
+      );
+    }
+
+    const idOp = '3a0ba1b3-1111-4222-8333-944455556666';
+    final parcial = {
+      'ok': false, 'code': 'ESCRITURA_PARCIAL', 'message': 'La escritura en el Excel quedó INCOMPLETA.',
+      'idOperacion': idOp, 'fila': 2730, 'celdasEscritas': ['CANT_LIB'], 'celdasNoEscritas': ['ESTADO', 'FECHA_LIB'], 'escrituraParcial': true,
+    };
+
+    test('la respuesta ESCRITURA_PARCIAL trae ID y celdas escritas / no escritas, y no se toma como escrita', () async {
+      final r = await respuestaApi(parcial);
+      expect(r.idOperacion, idOp);
+      expect(r.celdasEscritas, ['CANT_LIB']);
+      expect(r.celdasNoEscritas, ['ESTADO', 'FECHA_LIB']);
+      expect(r.escrita, isFalse);
+    });
+
+    test('ESCRITURA_PARCIAL → desenlace «interrumpida», cierra el formulario y NO reintenta (1 envío)', () async {
+      final r0 = await respuestaApi(parcial);
+      final (r, envios) = await correr(abierta, hoja(filaBase()), servidor: () => r0);
+      expect(envios, 1);
+      expect(r.desenlace, DesenlaceLiberacion.interrumpida);
+      expect(r.cerrarFormulario, isTrue);
+    });
+
+    test('ESCRITURA_FALLIDA (nada escrito) → no cierra el formulario y no reintenta', () async {
+      final r0 = await respuestaApi({'ok': false, 'code': 'ESCRITURA_FALLIDA', 'message': 'No se escribió ninguna celda', 'idOperacion': idOp});
+      final (r, envios) = await correr(abierta, hoja(filaBase()), servidor: () => r0);
+      expect(envios, 1);
+      expect(r.desenlace, DesenlaceLiberacion.fallidaSinEscritura);
+      expect(r.cerrarFormulario, isFalse);
+    });
+
+    final pendiente = {
+      'ok': false, 'code': 'OPERACION_INTERRUMPIDA_PENDIENTE', 'message': 'Esta solicitud tiene una liberación interrumpida sin resolver.',
+      'operacionesPendientes': [
+        {'idOperacion': idOp, 'resultado': 'ESCRITURA_PARCIAL', 'registradoEn': '2026-11-21T10:00:00', 'inspector': 'Jesús Ccala',
+          'detalle': 'Operación $idOp · INTERRUMPIDA'},
+      ],
+    };
+
+    test('operación pendiente sin confirmación del inspector → no se envía nada más', () async {
+      final r0 = await respuestaApi(pendiente);
+      expect(r0.pendientes.single.idOperacion, idOp);
+      var recuperaciones = 0;
+      final r = await flujoLiberacion(
+        verificar: () async => const ResultadoVerificacion(TipoVerificacion.listo),
+        confirmar: () async => true,
+        enviar: () async => r0,
+        confirmarRecuperacion: (_) async => false,
+        enviarRecuperacion: (_) async {
+          recuperaciones++;
+          return okServidor();
+        },
+      );
+      expect(recuperaciones, 0);
+      expect(r.envios, 1);
+      expect(r.desenlace, DesenlaceLiberacion.pendienteRecuperacion);
+    });
+
+    test('el inspector completa la operación → un solo envío adicional con el ID exacto', () async {
+      final r0 = await respuestaApi(pendiente);
+      final usados = <String>[];
+      final r = await flujoLiberacion(
+        verificar: () async => const ResultadoVerificacion(TipoVerificacion.listo),
+        confirmar: () async => true,
+        enviar: () async => r0,
+        confirmarRecuperacion: (p) async => p.pendientes.isNotEmpty,
+        enviarRecuperacion: (id) async {
+          usados.add(id);
+          return okServidor();
+        },
+      );
+      expect(usados, [idOp]);
+      expect(r.envios, 2);
+      expect(r.desenlace, DesenlaceLiberacion.recuperada);
+      expect(r.cerrarFormulario, isTrue);
+    });
+
+    test('si la recuperación vuelve a fallar a mitad, se informa como interrumpida (sin tercer envío)', () async {
+      final r0 = await respuestaApi(pendiente);
+      final rp = await respuestaApi(parcial);
+      var n = 0;
+      final r = await flujoLiberacion(
+        verificar: () async => const ResultadoVerificacion(TipoVerificacion.listo),
+        confirmar: () async => true,
+        enviar: () async => r0,
+        confirmarRecuperacion: (_) async => true,
+        enviarRecuperacion: (_) async {
+          n++;
+          return rp;
+        },
+      );
+      expect(n, 1);
+      expect(r.desenlace, DesenlaceLiberacion.interrumpida);
+    });
+
+    test('recuperaOperacion se envía SOLO cuando se indica', () async {
+      Map<String, dynamic>? normal, recup;
+      await respuestaApi({'ok': true}, ver: (b) => normal = b);
+      await respuestaApi({'ok': true}, recupera: idOp, ver: (b) => recup = b);
+      expect(normal!.containsKey('recuperaOperacion'), isFalse);
+      expect(recup!['recuperaOperacion'], idOp);
+    });
+  });
 }

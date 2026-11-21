@@ -163,6 +163,7 @@ function handle_(fn) {
   try { out = fn(); }
   catch (err) {
     out = { ok: false, code: err.qcCode || 'ERROR_INTERNO', message: err.message || String(err) };
+    if (err.qcExtra) Object.keys(err.qcExtra).forEach(function (k) { out[k] = err.qcExtra[k]; });
     if (!err.qcCode) logAux_('ERROR', String(err && err.stack || err));
   }
   return ContentService.createTextOutput(JSON.stringify(out)).setMimeType(ContentService.MimeType.JSON);
@@ -411,6 +412,25 @@ function apiLiberar_(b) {
         prevObsTxt + '"). Actualice y vuelva a intentar.');
     }
 
+    // ---------- 3b. v1.6 · Operación interrumpida sin resolver en esta solicitud ----------
+    // Si una liberación anterior quedó ESCRITURA_PARCIAL / INCOMPLETA_DETECTADA / EN_CURSO, no se acepta otra
+    // hasta que el inspector la complete EXPLÍCITAMENTE (b.recuperaOperacion) viendo qué quedó escrito.
+    // Así la recuperación queda enlazada a la operación original y nunca se registra dos veces sin saberlo.
+    // (Las cantidades del Excel son totales: completar escribe el total indicado, no lo suma.)
+    var pendientesOp = operacionesPendientes_(rec.ID);
+    if (pendientesOp.length) {
+      var idsPend = pendientesOp.map(function (p) { return p.idOperacion; });
+      if (!b.recuperaOperacion || idsPend.indexOf(String(b.recuperaOperacion)) < 0) {
+        var ep = qcErr_('OPERACION_INTERRUMPIDA_PENDIENTE', 'Esta solicitud tiene una liberación interrumpida sin resolver (operación ' +
+          idsPend.map(function (x) { return x.slice(0, 8); }).join(', ') + '). No se escribió nada. ' +
+          'Revise qué quedó escrito y complete esa operación de forma explícita.');
+        ep.qcExtra = { operacionesPendientes: pendientesOp.map(function (p) {
+          return { idOperacion: p.idOperacion, resultado: p.resultado, registradoEn: p.registradoEn, inspector: p.inspector, detalle: p.detalle };
+        }) };
+        throw ep;
+      }
+    }
+
     // ---------- 4. Validación contra cantidad solicitada ----------
     var cant = toNum_(row.values[F.CANT]);
     if (!isFinite(cant) || cant <= 0)
@@ -440,34 +460,57 @@ function apiLiberar_(b) {
       throw qcErr_('SOLICITUD_MODIFICADA', 'PCP modificó esta solicitud: ' + difsPcp.join('; ') +
         '. No se escribió nada. Actualice y revise los datos.');
 
+    // ---------- 5c. v1.6 · Bitácora de la operación: queda EN_CURSO en HISTORIAL ANTES de escribir ----------
+    // Google Sheets no ofrece transacciones atómicas: si falla a mitad de la escritura pueden quedar solo
+    // algunas celdas de Calidad escritas. La fila EN_CURSO, con un ID único, permite identificar la operación,
+    // saber qué celdas llegaron a escribirse y cuáles no, y recuperarla sin duplicar ni sobrescribir.
+    // No se reintenta ni se revierte nada automáticamente.
+    var previos = {};
+    QC_WRITABLE.forEach(function (f) { if (F[f] != null) previos[f] = row.display[F[f]]; });
+    var prevObsNota = String(row.display[F.OBS] == null ? '' : row.display[F.OBS]).trim();
+    var plan = ['CANT_LIB', 'CANT_OBS', 'ESTADO', 'FECHA_LIB', 'HORA_LIB', 'LIB_POR'];
+    if (observacion !== prevObsNota) plan.push('OBS');
+    if (F.PESO_LIB != null) plan.push('PESO_LIB');
+    var idOp = Utilities.getUuid();
+    var histFila = appendHistorial_([
+      txt_(nowIso_()), rec.ID, fila, txt_(row.display[F.OT]), txt_(row.display[F.CODIGO]),
+      txt_(F.DESCRIPCION != null ? row.display[F.DESCRIPCION] : ''), cant, lib, obs, txt_(b.fecha), txt_(b.hora),
+      txt_(b.inspector), txt_(observacion), txt_(estado), txt_(JSON.stringify(previos)), 'EN_CURSO',
+      'Operación ' + idOp + ' · iniciada · celdas previstas: ' + plan.join(', ') +
+        (pendientesOp.length ? ' · completa la operación interrumpida ' + pendientesOp.map(function (p) { return p.idOperacion; }).join(', ') : '')
+    ]);
+
     // ---------- 6. Escritura celda por celda (lista blanca) ----------
-    var antes = snapshotRow_(sh, fila, ctx.lastCol);
+    var antes = null;
     // Números de serie de Sheets: independientes de la zona horaria (evita desfases en horas).
     var fechaDate = dateSerial_(b.fecha);
     var horaDate = timeSerial_(b.hora);
-    var res = { escritos: [], omitidos: [] };
-
-    writeQcCell_(ctx, 'CANT_LIB', fila, qtyCell_(lib, prevLibTxt), res);
-    writeQcCell_(ctx, 'CANT_OBS', fila, qtyCell_(obs, prevObsTxt), res);
-    writeQcCell_(ctx, 'ESTADO', fila, estado, res);
-    writeQcCell_(ctx, 'FECHA_LIB', fila, fechaDate, res, 'dd/mm/yyyy');
-    writeQcCell_(ctx, 'HORA_LIB', fila, horaDate, res, 'hh:mm');
-    writeQcCell_(ctx, 'LIB_POR', fila, String(b.inspector), res);
-    var prevObsNota = String(row.display[F.OBS] == null ? '' : row.display[F.OBS]).trim();
-    if (observacion !== prevObsNota) writeQcCell_(ctx, 'OBS', fila, observacion, res);
-    if (F.PESO_LIB != null) ensurePesoFormula_(ctx, fila, res);
-
-    SpreadsheetApp.flush();
-
-    // ---------- 7. Verificación de integridad (nada de PCP cambió) ----------
-    var despues = snapshotRow_(sh, fila, ctx.lastCol);
-    var permitidas = {};
-    QC_WRITABLE.forEach(function (f) { if (F[f] != null) permitidas[F[f]] = true; });
+    var res = { escritos: [], omitidos: [], sinCambio: [] };
     var alteradas = [];
-    for (var c = 0; c < ctx.lastCol; c++) {
-      if (permitidas[c]) continue;
-      var fa = antes.formulas[c], fd = despues.formulas[c];
-      if (fa !== fd || (!fa && String(antes.values[c]) !== String(despues.values[c]))) alteradas.push(ctx.headers[c].nombre);
+    try {
+      antes = snapshotRow_(sh, fila, ctx.lastCol);
+      writeQcCell_(ctx, 'CANT_LIB', fila, qtyCell_(lib, prevLibTxt), res);
+      writeQcCell_(ctx, 'CANT_OBS', fila, qtyCell_(obs, prevObsTxt), res);
+      writeQcCell_(ctx, 'ESTADO', fila, estado, res);
+      writeQcCell_(ctx, 'FECHA_LIB', fila, fechaDate, res, 'dd/mm/yyyy');
+      writeQcCell_(ctx, 'HORA_LIB', fila, horaDate, res, 'hh:mm');
+      writeQcCell_(ctx, 'LIB_POR', fila, String(b.inspector), res);
+      if (observacion !== prevObsNota) writeQcCell_(ctx, 'OBS', fila, observacion, res);
+      if (F.PESO_LIB != null) ensurePesoFormula_(ctx, fila, res);
+
+      SpreadsheetApp.flush();
+
+      // ---------- 7. Verificación de integridad (nada de PCP cambió) ----------
+      var despues = snapshotRow_(sh, fila, ctx.lastCol);
+      var permitidas = {};
+      QC_WRITABLE.forEach(function (f) { if (F[f] != null) permitidas[F[f]] = true; });
+      for (var c = 0; c < ctx.lastCol; c++) {
+        if (permitidas[c]) continue;
+        var fa = antes.formulas[c], fd = despues.formulas[c];
+        if (fa !== fd || (!fa && String(antes.values[c]) !== String(despues.values[c]))) alteradas.push(ctx.headers[c].nombre);
+      }
+    } catch (errEsc) {
+      throw escrituraInterrumpida_(ctx, row, fila, idOp, histFila, plan, previos, antes, res, errEsc);
     }
     // v1.6 · Opción A aprobada: se DETECTA, se registra y se alerta. No se revierte nada.
     var resultado = alteradas.length ? 'MODIFICADA_DURANTE_ESCRITURA' : 'OK';
@@ -479,20 +522,30 @@ function apiLiberar_(b) {
         'MOD_ESCRITURA_' + fila);
     }
 
-    // ---------- 8. Historial en base auxiliar ----------
-    var previos = {};
-    QC_WRITABLE.forEach(function (f) { if (F[f] != null) previos[f] = row.display[F[f]]; });
-    appendHistorial_([
-      txt_(nowIso_()), rec.ID, fila, txt_(row.display[F.OT]), txt_(row.display[F.CODIGO]),
-      txt_(F.DESCRIPCION != null ? row.display[F.DESCRIPCION] : ''), cant, lib, obs, txt_(b.fecha), txt_(b.hora),
-      txt_(b.inspector), txt_(observacion), txt_(estado), txt_(JSON.stringify(previos)), resultado,
-      'Escritos: ' + res.escritos.join(', ') + (res.omitidos.length ? ' | Omitidos: ' + res.omitidos.join('; ') : '') +
-        (alteradas.length ? ' | MODIFICADA DURANTE LA ESCRITURA: ' + alteradas.join(', ') : '') +
-        (difsPcp === null ? ' | Verificación completa: no enviada (app anterior a v1.6)' : ' | Verificación completa: OK')
-    ]);
+    // ---------- 8. Historial: se completa la fila EN_CURSO de esta operación ----------
+    var detalleFinal = 'Operación ' + idOp + ' · Escritos: ' + res.escritos.join(', ') +
+      (res.sinCambio.length ? ' | Sin cambio: ' + res.sinCambio.join(', ') : '') +
+      (res.omitidos.length ? ' | Omitidos: ' + res.omitidos.join('; ') : '') +
+      (alteradas.length ? ' | MODIFICADA DURANTE LA ESCRITURA: ' + alteradas.join(', ') : '') +
+      (difsPcp === null ? ' | Verificación completa: no enviada (app anterior a v1.6)' : ' | Verificación completa: OK') +
+      (pendientesOp.length ? ' | Completa la operación interrumpida ' + pendientesOp.map(function (p) { return p.idOperacion; }).join(', ') : '');
+    try { actualizarHistorial_(histFila, idOp, resultado, detalleFinal); }
+    catch (eh) {
+      // El Excel YA quedó escrito correctamente; solo falló el cierre del historial. La fila queda EN_CURSO
+      // y la revisión periódica la marcará para verificar. No se reintenta la liberación.
+      logAux_('ERROR', 'Operación ' + idOp + ' · fila ' + fila + ' escrita, pero no se pudo cerrar HISTORIAL: ' + String(eh && eh.message || eh));
+    }
+
+    // La operación interrumpida queda enlazada a la que la completó (nunca se borra ni se reescribe su detalle).
+    pendientesOp.forEach(function (p) {
+      try { actualizarHistorial_(p.n, p.idOperacion, 'RECUPERADA', p.detalle + ' | Completada por la operación ' + idOp + ' (' + nowIso_() + ')'); }
+      catch (er) { logAux_('ERROR', 'No se pudo marcar RECUPERADA la operación ' + p.idOperacion + ': ' + er); }
+      logAux_('OPERACION_RECUPERADA', 'Operación ' + p.idOperacion + ' completada por ' + idOp + ' · fila ' + fila);
+    });
 
     return {
       ok: resultado === 'OK', code: resultado === 'OK' ? undefined : 'MODIFICADA_DURANTE_ESCRITURA', escrita: true,
+      idOperacion: idOp, operacionesCompletadas: pendientesOp.map(function (p) { return p.idOperacion; }),
       message: resultado === 'OK' ? 'Liberación registrada en el Excel (fila ' + fila + ').' :
         'La liberación SE REGISTRÓ en la fila ' + fila + ', pero durante la escritura cambiaron: ' + alteradas.join(', ') +
         '. Revise los datos con PCP. No se revirtió nada.',
@@ -549,15 +602,15 @@ function writeQcCell_(ctx, field, fila, value, res, numberFormat) {
   var hdr = norm_(ctx.sheet.getRange(ctx.headerRow, col + 1).getDisplayValue());
   if (FIELD_ALIASES[field].indexOf(hdr) < 0)
     throw qcErr_('COLUMNA_CAMBIO', 'El encabezado de la columna ' + field + ' cambió durante la operación. No se escribió.');
-  if (value === null) return; // nada que escribir
+  if (value === null) { if (res.sinCambio) res.sinCambio.push(field); return; } // nada que escribir
   var rg = ctx.sheet.getRange(fila, col + 1);
   if (rg.getFormula()) { res.omitidos.push(field + ' (tiene fórmula, no se sobrescribe)'); return; }
   rg.setValue(value);
+  res.escritos.push(field);            // v1.6: se anota apenas Sheets acepta el valor (bitácora de escritura)
   if (numberFormat) {
     var nf = String(rg.getNumberFormat() || '');
     if (nf === '' || nf === 'General' || nf === '0' || nf === '0.###############') rg.setNumberFormat(numberFormat);
   }
-  res.escritos.push(field);
 }
 
 /** PESO LIBERADO: respeta la fórmula existente; si la fila nueva no la tiene, copia la de la fila superior. */
@@ -885,9 +938,141 @@ function resetRegistryIfSheetChanged_() {
 /** Agrega una fila al historial como TEXTO plano (evita que Sheets convierta '2026-11-20' o '09:45' en fecha). */
 function appendHistorial_(row) {
   var sh = auxSheet_('HISTORIAL');
-  var rg = sh.getRange(sh.getLastRow() + 1, 1, 1, row.length);
+  var n = sh.getLastRow() + 1;
+  var rg = sh.getRange(n, 1, 1, row.length);
   rg.setNumberFormat('@');
   rg.setValues([row.map(function (v) { return String(v == null ? '' : v); })]);
+  return n;
+}
+
+/** v1.6 · Operaciones de una solicitud (ID del registro) que quedaron sin cerrar. Solo lectura de HISTORIAL. */
+var RESULTADOS_PENDIENTES = ['EN_CURSO', 'ESCRITURA_PARCIAL', 'INCOMPLETA_DETECTADA'];
+function operacionesPendientes_(recId) {
+  var sh = auxSheet_('HISTORIAL'), last = sh.getLastRow(), take = Math.min(500, last - 1);
+  if (take <= 0) return [];
+  var ini = last - take + 1, vals = sh.getRange(ini, 1, take, HIST_COLS.length).getDisplayValues();
+  var iId = HIST_COLS.indexOf('ID'), iR = HIST_COLS.indexOf('RESULTADO'), iD = HIST_COLS.indexOf('DETALLE'), iI = HIST_COLS.indexOf('INSPECTOR');
+  var out = [];
+  vals.forEach(function (r, i) {
+    if (String(r[iId]) !== String(recId) || RESULTADOS_PENDIENTES.indexOf(r[iR]) < 0) return;
+    var m = String(r[iD]).match(/^Operación (\S+)/);
+    if (!m) return;
+    out.push({ n: ini + i, idOperacion: m[1], resultado: r[iR], registradoEn: r[0], inspector: r[iI], detalle: r[iD] });
+  });
+  return out;
+}
+
+/**
+ * v1.6 · Completa RESULTADO y DETALLE de la fila de HISTORIAL de una operación (solo base auxiliar).
+ * Comprueba que la fila sea la de esa operación (ID en DETALLE); si no, la busca entre las últimas 500.
+ */
+function actualizarHistorial_(n, idOp, resultado, detalle) {
+  var sh = auxSheet_('HISTORIAL');
+  var iR = HIST_COLS.indexOf('RESULTADO'), iD = HIST_COLS.indexOf('DETALLE');
+  var esLa = function (k) { return String(sh.getRange(k, iD + 1).getDisplayValue()).indexOf('Operación ' + idOp) === 0; };
+  if (!(n > 1 && esLa(n))) {
+    n = 0;
+    var last = sh.getLastRow(), take = Math.min(500, last - 1);
+    if (take > 0) {
+      var det = sh.getRange(last - take + 1, iD + 1, take, 1).getDisplayValues();
+      for (var i = det.length - 1; i >= 0; i--) if (String(det[i][0]).indexOf('Operación ' + idOp) === 0) { n = last - take + 1 + i; break; }
+    }
+    if (!n) throw new Error('No se encontró en HISTORIAL la operación ' + idOp);
+  }
+  sh.getRange(n, iR + 1, 1, 2).setValues([[String(resultado), String(detalle)]]);
+}
+
+/**
+ * v1.6 · Fallo durante la escritura de las celdas de Calidad. Relee la fila (solo lectura), determina
+ * qué celdas llegaron a escribirse y cuáles no, cierra la operación como ESCRITURA_PARCIAL, registra
+ * LOG y alerta, y devuelve el error para la app. NO reintenta ni revierte nada.
+ */
+function escrituraInterrumpida_(ctx, row, fila, idOp, histFila, plan, previos, antes, res, errEsc) {
+  var F = ctx.fields, escritas = res.escritos.map(function (x) { return String(x).split(' ')[0]; });
+  var pcpCambiadas = [], relectura = 'OK';
+  try {
+    var ahora = snapshotRow_(ctx.sheet, fila, ctx.lastCol);
+    var disp = ctx.sheet.getRange(fila, 1, 1, ctx.lastCol).getDisplayValues()[0];
+    QC_WRITABLE.forEach(function (f) {
+      if (F[f] == null || escritas.indexOf(f) >= 0) return;
+      if (String(disp[F[f]]).trim() !== String(previos[f] == null ? '' : previos[f]).trim()) escritas.push(f);
+    });
+    if (antes) {
+      var qc = {}; QC_WRITABLE.forEach(function (f) { if (F[f] != null) qc[F[f]] = true; });
+      for (var c = 0; c < ctx.lastCol; c++) {
+        if (qc[c]) continue;
+        if (antes.formulas[c] !== ahora.formulas[c] || (!antes.formulas[c] && String(antes.values[c]) !== String(ahora.values[c])))
+          pcpCambiadas.push(ctx.headers[c].nombre);
+      }
+    }
+  } catch (e2) { relectura = 'no se pudo releer la fila: ' + String(e2 && e2.message || e2); }
+  var omitidas = res.omitidos.map(function (x) { return String(x).split(' ')[0]; });
+  var noEscritas = plan.filter(function (f) {
+    return escritas.indexOf(f) < 0 && omitidas.indexOf(f) < 0 && res.sinCambio.indexOf(f) < 0;
+  });
+  var causa = String(errEsc && errEsc.message || errEsc);
+  var det = 'Operación ' + idOp + ' · INTERRUMPIDA: ' + causa +
+    ' | Escritas: ' + (escritas.length ? escritas.join(', ') : 'ninguna') +
+    ' | No escritas: ' + (noEscritas.length ? noEscritas.join(', ') : 'ninguna') +
+    (res.sinCambio.length ? ' | Sin cambio: ' + res.sinCambio.join(', ') : '') +
+    (omitidas.length ? ' | Omitidas: ' + omitidas.join(', ') : '') +
+    ' | Relectura: ' + relectura +
+    (pcpCambiadas.length ? ' | PCP cambió durante la operación: ' + pcpCambiadas.join(', ') : '') +
+    ' | No se reintentó ni se revirtió nada.';
+  // Sin ninguna celda escrita (y relectura confirmada) no hay nada que recuperar: FALLIDA_SIN_ESCRITURA.
+  var parcial = escritas.length > 0 || relectura !== 'OK';
+  try { actualizarHistorial_(histFila, idOp, parcial ? 'ESCRITURA_PARCIAL' : 'FALLIDA_SIN_ESCRITURA', det); }
+  catch (e3) { logAux_('ERROR', 'No se pudo cerrar HISTORIAL de la operación ' + idOp + ' (queda EN_CURSO): ' + e3); }
+  var ot = txt_(row.display[F.OT]);
+  logAux_(parcial ? 'ESCRITURA_PARCIAL' : 'ESCRITURA_FALLIDA', 'Fila ' + fila + ' · OT ' + ot + ' · ' + det);
+  if (parcial) alertaSistema_('Liberación interrumpida: revisar', 'Fila ' + fila + ' · OT ' + ot + ' · operación ' + idOp.slice(0, 8) +
+    ': quedaron escritas ' + (escritas.length ? escritas.join(', ') : 'ninguna') + '.', 'PARCIAL_' + idOp.slice(0, 8));
+  var err = qcErr_(parcial ? 'ESCRITURA_PARCIAL' : 'ESCRITURA_FALLIDA', escritas.length ?
+    'La escritura en el Excel quedó INCOMPLETA. Se escribieron: ' + escritas.join(', ') + '. No se escribieron: ' +
+      (noEscritas.length ? noEscritas.join(', ') : 'ninguna') + '. No vuelva a registrar con este formulario: ' +
+      'el administrador debe revisar la operación ' + idOp.slice(0, 8) + ' antes de completar la fila.' :
+    (parcial ? 'Google Sheets falló durante la escritura y no se pudo confirmar qué quedó escrito (operación ' + idOp.slice(0, 8) + '). ' +
+      'No vuelva a registrar con este formulario: revise la solicitud.' :
+    'Google Sheets falló antes de escribir. No se escribió ninguna celda (operación ' + idOp.slice(0, 8) + '). ' +
+      'Actualice los datos y vuelva a registrar.'));
+  err.qcExtra = { idOperacion: idOp, fila: fila, celdasEscritas: escritas, celdasNoEscritas: noEscritas,
+    celdasSinCambio: res.sinCambio, celdasOmitidas: omitidas, pcpCambiadas: pcpCambiadas, escrituraParcial: parcial };
+  return err;
+}
+
+/**
+ * v1.6 · Revisión periódica (cada 5 min, desde tareasRemotas_): operaciones que siguen EN_CURSO más de
+ * 10 min (más que el máximo de ejecución de Apps Script) se marcan INCOMPLETA_DETECTADA con las celdas de
+ * Calidad que difieren de VALORES_PREVIOS. Solo LEE el Excel; escribe únicamente en la base auxiliar.
+ */
+function revisarOperacionesEnCurso_(ahoraMs) {
+  var sh = auxSheet_('HISTORIAL'), last = sh.getLastRow(), n = last - 1;
+  if (n <= 0) return [];
+  var take = Math.min(n, 300), ini = last - take + 1;
+  var vals = sh.getRange(ini, 1, take, HIST_COLS.length).getDisplayValues();
+  var iR = HIST_COLS.indexOf('RESULTADO'), iP = HIST_COLS.indexOf('VALORES_PREVIOS'), out = [], src = null;
+  vals.forEach(function (r, i) {
+    if (r[iR] !== 'EN_CURSO') return;
+    var t = Date.parse(String(r[0]) + '-05:00');
+    if (isFinite(t) && (ahoraMs || Date.now()) - t < 10 * 60000) return;
+    var idOp = (String(r[iR + 1]).match(/^Operación (\S+)/) || [])[1] || '';
+    var fila = Number(r[2]), cambiadas = [], nota = '';
+    try {
+      if (!src) { var ss = SpreadsheetApp.openById(prop_('SHEET_ID') || (modo_() === 'PRODUCCION' ? QC.SHEET_ID_ORIGINAL : QC.SHEET_ID_PRUEBA)); src = findSheet_(ss); }
+      var prev = JSON.parse(r[iP] || '{}'), F = src.header.fields;
+      var disp = src.sheet.getRange(fila, 1, 1, src.sheet.getLastColumn()).getDisplayValues()[0];
+      QC_WRITABLE.forEach(function (f) {
+        if (F[f] != null && String(disp[F[f]]).trim() !== String(prev[f] == null ? '' : prev[f]).trim()) cambiadas.push(f);
+      });
+      nota = 'celdas de Calidad distintas de los valores previos: ' + (cambiadas.length ? cambiadas.join(', ') : 'ninguna');
+    } catch (e) { nota = 'no se pudo releer la fila: ' + String(e && e.message || e); }
+    var det = r[iR + 1] + ' | Detectada por la revisión periódica · ' + nota + ' · revise la fila ' + fila + '. No se corrigió nada.';
+    sh.getRange(ini + i, iR + 1, 1, 2).setValues([['INCOMPLETA_DETECTADA', det]]);
+    logAux_('ESCRITURA_PARCIAL', 'Operación ' + idOp + ' sin cerrar · fila ' + fila + ' · OT ' + r[3] + ' · ' + nota);
+    alertaSistema_('Liberación sin confirmar: revisar', 'Fila ' + fila + ' · OT ' + r[3] + ' · ' + nota, 'INCOMPLETA_' + idOp.slice(0, 8));
+    out.push(fila);
+  });
+  return out;
 }
 
 function apiHistorial_(limit) {
@@ -1367,6 +1552,7 @@ function verificarProduccion() {
  * Cada tarea se ejecuta una vez: su valor pasa a "HECHO …" o "RECHAZADO …".
  */
 function tareasRemotas_() {
+  try { revisarOperacionesEnCurso_(); } catch (e) { logAux_('ERROR', 'revisarOperacionesEnCurso_: ' + String(e && e.message || e)); }
   var cfg = getConfig_();
   var si = function (k) { return String(cfg[k] || '').trim().toUpperCase() === 'SI'; };
   if (si('VERIFICAR_PRODUCCION')) {

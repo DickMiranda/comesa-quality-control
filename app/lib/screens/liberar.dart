@@ -84,6 +84,17 @@ class _LiberarScreenState extends State<LiberarScreen> {
     try {
       // v1.6 · Verificación obligatoria con datos frescos ANTES de la confirmación (y de nuevo antes
       // de enviar si la confirmación tardó). Las reglas y validaciones del backend no cambian.
+      Future<LiberacionResult> enviarCon(String? recupera) => appState.api.liberar(
+            s: s,
+            d: d,
+            cantLiberada: lib,
+            cantObservada: obs,
+            fecha: ymd(_fecha),
+            hora: '${two(_hora.hour)}:${two(_hora.minute)}',
+            inspector: _inspector!,
+            observacion: _nota.text.trim(),
+            recuperaOperacion: recupera,
+          );
       final r = await flujoLiberacion(
         verificar: () => verificarAntesDeLiberar(
           dAbierta: d,
@@ -117,17 +128,23 @@ class _LiberarScreenState extends State<LiberarScreen> {
         },
         enviar: () async {
           await appState.setUltimoInspector(_inspector!);
-          return appState.api.liberar(
-            s: s,
-            d: d,
-            cantLiberada: lib,
-            cantObservada: obs,
-            fecha: ymd(_fecha),
-            hora: '${two(_hora.hour)}:${two(_hora.minute)}',
-            inspector: _inspector!,
-            observacion: _nota.text.trim(),
-          );
+          return enviarCon(null);
         },
+        // v1.6 · Solo si el inspector decide completar la operación interrumpida, viendo qué quedó escrito.
+        confirmarRecuperacion: (p) async {
+          if (!mounted) return false;
+          final ok = await showDialog<bool>(
+            context: context,
+            barrierDismissible: false,
+            builder: (ctx) => DialogoOperacionPendiente(
+              respuesta: p,
+              liberada: fmtNum(lib),
+              observada: fmtNum(obs),
+            ),
+          );
+          return ok == true;
+        },
+        enviarRecuperacion: (id) => enviarCon(id),
       );
       if (r.envios > 0) await appState.refresh(silent: true);
       if (!mounted) return;
@@ -184,6 +201,31 @@ class _LiberarScreenState extends State<LiberarScreen> {
       case DesenlaceLiberacion.rechazadaOtra:
         final x = r.respuesta!;
         await _alerta('No se registró', '${x.message}\n\n(Código: ${x.code})', false);
+      case DesenlaceLiberacion.interrumpida:
+        final x = r.respuesta!;
+        await showDialog<void>(
+          context: context,
+          barrierDismissible: false,
+          builder: (ctx) => DialogoEscrituraInterrumpida(respuesta: x),
+        );
+        if (mounted) Navigator.of(context).pop();
+      case DesenlaceLiberacion.fallidaSinEscritura:
+        final x = r.respuesta!;
+        await _alerta('No se registró: Google Sheets falló',
+            '${x.message}\n\nNo quedó ninguna celda escrita. Revise los datos y vuelva a pulsar «Guardar liberación».', false);
+      case DesenlaceLiberacion.pendienteRecuperacion:
+        final x = r.respuesta!;
+        await _alerta('Liberación interrumpida sin resolver',
+            '${x.message}\n\nNo se escribió nada. Cuando revise la solicitud, vuelva a pulsar «Guardar liberación» y elija '
+                '«Completar la operación» indicando los TOTALES correctos.',
+            false);
+      case DesenlaceLiberacion.recuperada:
+        final x = r.respuesta!;
+        await _alerta('Operación completada',
+            '${x.message}\n\nLa liberación interrumpida quedó completada y enlazada a esta operación '
+                '(${x.idOperacion.length > 8 ? x.idOperacion.substring(0, 8) : x.idOperacion}).',
+            true);
+        if (mounted) Navigator.of(context).pop();
       case DesenlaceLiberacion.errorEnvio:
         await _alerta('Error de conexión', '${r.error}\n\nNo se confirmó la escritura. Actualice y verifique antes de reintentar.', false);
     }
@@ -446,6 +488,80 @@ class DialogoDatosCambiados extends StatelessWidget {
           label: const Text('VOLVER AL DETALLE CON LOS DATOS NUEVOS'),
           onPressed: onVolver,
         ),
+      ],
+    );
+  }
+}
+
+
+/// v1.6 · Aviso claro al inspector cuando Google Sheets falla a mitad de la escritura.
+class DialogoEscrituraInterrumpida extends StatelessWidget {
+  final LiberacionResult respuesta;
+  const DialogoEscrituraInterrumpida({super.key, required this.respuesta});
+
+  @override
+  Widget build(BuildContext context) {
+    final x = respuesta;
+    final id = x.idOperacion.length > 8 ? x.idOperacion.substring(0, 8) : x.idOperacion;
+    Widget lista(String titulo, List<String> c, Color color, IconData icono) => Padding(
+          padding: const EdgeInsets.only(top: 10),
+          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Text(titulo, style: const TextStyle(fontWeight: FontWeight.bold)),
+            if (c.isEmpty) const Text('— ninguna —'),
+            for (final f in c)
+              Row(children: [Icon(icono, size: 18, color: color), const SizedBox(width: 6), Flexible(child: Text(nombreCampoCalidad(f)))]),
+          ]),
+        );
+    return AlertDialog(
+      icon: const Icon(Icons.warning_amber_rounded, color: rojo, size: 48),
+      title: const Text('Liberación INTERRUMPIDA'),
+      content: SingleChildScrollView(
+        child: Column(crossAxisAlignment: CrossAxisAlignment.start, mainAxisSize: MainAxisSize.min, children: [
+          const Text('Google Sheets falló mientras se escribía en el Excel. La liberación quedó INCOMPLETA.'),
+          const SizedBox(height: 8),
+          Text('Operación: $id', style: const TextStyle(fontFamily: 'monospace', fontWeight: FontWeight.bold)),
+          lista('Celdas que SÍ se escribieron', x.celdasEscritas, verdeComesa, Icons.check),
+          lista('Celdas que NO se escribieron', x.celdasNoEscritas, rojo, Icons.close),
+          const SizedBox(height: 12),
+          const Text('No se reintentó ni se revirtió nada. Los datos de PCP no se tocaron.\n\n'
+              'No vuelva a registrar desde este formulario. Revise la solicitud en el detalle; al registrar de nuevo, '
+              'la app le pedirá completar esta operación indicando los TOTALES correctos (no se suman).'),
+        ]),
+      ),
+      actions: [FilledButton(onPressed: () => Navigator.pop(context), child: const Text('ENTENDIDO'))],
+    );
+  }
+}
+
+/// v1.6 · Completar EXPLÍCITAMENTE una operación interrumpida (nunca automático).
+class DialogoOperacionPendiente extends StatelessWidget {
+  final LiberacionResult respuesta;
+  final String liberada;
+  final String observada;
+  const DialogoOperacionPendiente({super.key, required this.respuesta, required this.liberada, required this.observada});
+
+  @override
+  Widget build(BuildContext context) {
+    final p = respuesta.pendientes.first;
+    return AlertDialog(
+      icon: const Icon(Icons.history_toggle_off, color: rojo, size: 48),
+      title: const Text('Operación interrumpida pendiente'),
+      content: SingleChildScrollView(
+        child: Column(crossAxisAlignment: CrossAxisAlignment.start, mainAxisSize: MainAxisSize.min, children: [
+          Text('Una liberación anterior de esta solicitud quedó incompleta (operación ${p.idCorto}, '
+              '${p.registradoEn.replaceFirst('T', ' ')}, ${p.inspector}).'),
+          const SizedBox(height: 8),
+          Text(p.detalle, style: const TextStyle(fontSize: 12)),
+          const SizedBox(height: 12),
+          Text('Si completa la operación, se escribirán estos TOTALES (reemplazan, no se suman):\n'
+              'Liberada: $liberada   Observada: $observada'),
+          const SizedBox(height: 8),
+          const Text('Compruebe en el detalle que estos totales son los correctos antes de continuar.'),
+        ]),
+      ),
+      actions: [
+        TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('CANCELAR')),
+        FilledButton(onPressed: () => Navigator.pop(context, true), child: const Text('COMPLETAR LA OPERACIÓN')),
       ],
     );
   }

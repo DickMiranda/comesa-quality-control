@@ -210,4 +210,32 @@ void main() {
     )));
     await capturar(t, '12_v160_bloqueo_datos_cambiados');
   });
+
+  testWidgets('v1.6 · Liberación interrumpida: celdas escritas y no escritas', (t) async {
+    await preparar(t, confirmado: true);
+    await t.pumpWidget(app(Scaffold(
+      body: DialogoEscrituraInterrumpida(
+        respuesta: LiberacionResult(false, 'ESCRITURA_PARCIAL', 'La escritura en el Excel quedó INCOMPLETA.', const [], const [], '',
+            idOperacion: '3a0ba1b3-1111-4222-8333-944455556666',
+            celdasEscritas: const ['CANT_LIB', 'ESTADO'],
+            celdasNoEscritas: const ['FECHA_LIB', 'HORA_LIB', 'LIB_POR', 'PESO_LIB']),
+      ),
+    )));
+    await capturar(t, '13_v160_escritura_interrumpida');
+  });
+
+  testWidgets('v1.6 · Completar operación interrumpida (decisión del inspector)', (t) async {
+    await preparar(t, confirmado: true);
+    await t.pumpWidget(app(Scaffold(
+      body: DialogoOperacionPendiente(
+        respuesta: LiberacionResult(false, 'OPERACION_INTERRUMPIDA_PENDIENTE', '', const [], const [], '', pendientes: const [
+          OperacionPendiente('3a0ba1b3-1111-4222-8333-944455556666', 'ESCRITURA_PARCIAL', '2026-11-21T10:02:11', 'Inspector Uno',
+              'Operación 3a0ba1b3… · INTERRUMPIDA | Escritas: CANT_LIB, ESTADO | No escritas: FECHA_LIB, HORA_LIB, LIB_POR, PESO_LIB'),
+        ]),
+        liberada: '2',
+        observada: '0',
+      ),
+    )));
+    await capturar(t, '14_v160_completar_operacion');
+  });
 }

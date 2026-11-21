@@ -179,6 +179,7 @@ class ApiClient {
     required String hora,
     required String inspector,
     required String observacion,
+    String? recuperaOperacion,
   }) async {
     final pcp = mapaPcp(d, s);
     final j = await _post({
@@ -196,11 +197,19 @@ class ApiClient {
       // v1.6 · Etapa 2: lo que el inspector verificó (el backend v1.5.0 ignora estos campos).
       'pcp': pcp.$1,
       'pcpOrden': pcp.$2,
+      // v1.6 · Solo cuando el inspector decide completar una operación interrumpida (nunca automático).
+      if (recuperaOperacion != null) 'recuperaOperacion': recuperaOperacion,
     });
     List<String> l(dynamic v) => (v as List? ?? []).map((e) => '$e').toList();
     return LiberacionResult(j['ok'] == true, '${j['code'] ?? ''}',
         '${j['message'] ?? ''}', l(j['escritos']), l(j['omitidos']), '${j['estado'] ?? ''}',
-        escrita: j['ok'] == true || j['escrita'] == true || j['code'] == 'ALERTA_INTEGRIDAD');
+        escrita: j['ok'] == true || j['escrita'] == true || j['code'] == 'ALERTA_INTEGRIDAD',
+        idOperacion: '${j['idOperacion'] ?? ''}',
+        celdasEscritas: l(j['celdasEscritas']),
+        celdasNoEscritas: l(j['celdasNoEscritas']),
+        pendientes: (j['operacionesPendientes'] as List? ?? const [])
+            .map((e) => OperacionPendiente.fromJson(Map<String, dynamic>.from(e as Map)))
+            .toList());
   }
 
   /// v1.4.0 · Dashboard gerencial: agregaciones de SOLO LECTURA calculadas en el backend.

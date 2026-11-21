@@ -82,6 +82,14 @@ enum DesenlaceLiberacion {
   rechazadaCerrarFormulario,
   rechazadaOtra,
   errorEnvio,
+  /// v1.6 · Google Sheets falló a mitad de la escritura: quedaron algunas celdas escritas.
+  interrumpida,
+  /// v1.6 · Google Sheets falló antes de escribir: no se escribió nada.
+  fallidaSinEscritura,
+  /// v1.6 · La solicitud tiene una operación interrumpida sin resolver y el inspector no la completó.
+  pendienteRecuperacion,
+  /// v1.6 · El inspector completó explícitamente la operación interrumpida.
+  recuperada,
 }
 
 class ResultadoFlujo {
@@ -96,7 +104,9 @@ class ResultadoFlujo {
         DesenlaceLiberacion.bloqueadaNoEncontrada ||
         DesenlaceLiberacion.bloqueadaConflicto ||
         DesenlaceLiberacion.rechazadaCerrarFormulario ||
-        DesenlaceLiberacion.registradaConAlerta =>
+        DesenlaceLiberacion.registradaConAlerta ||
+        DesenlaceLiberacion.interrumpida ||
+        DesenlaceLiberacion.recuperada =>
           true,
         _ => false,
       };
@@ -111,11 +121,15 @@ DesenlaceLiberacion _bloqueo(TipoVerificacion t) => switch (t) {
     };
 
 /// Orquestación completa (sin interfaz: se prueba con dobles). Solo llama a [enviar] si la
-/// verificación con datos frescos fue correcta, y como máximo UNA vez.
+/// verificación con datos frescos fue correcta, y como máximo UNA vez. Una liberación NUNCA se
+/// repite automáticamente: si el servidor informa una operación interrumpida pendiente, solo se
+/// envía de nuevo si el inspector la completa EXPLÍCITAMENTE ([confirmarRecuperacion]).
 Future<ResultadoFlujo> flujoLiberacion({
   required Future<ResultadoVerificacion> Function() verificar,
   required Future<bool> Function() confirmar,
   required Future<LiberacionResult> Function() enviar,
+  Future<bool> Function(LiberacionResult pendiente)? confirmarRecuperacion,
+  Future<LiberacionResult> Function(String idOperacion)? enviarRecuperacion,
   DateTime Function()? reloj,
   Duration reverificarSi = const Duration(seconds: 20),
 }) async {
@@ -129,14 +143,30 @@ Future<ResultadoFlujo> flujoLiberacion({
     v = await verificar(); // la confirmación tardó: se vuelve a comprobar justo antes de enviar
     if (!v.permite) return ResultadoFlujo(_bloqueo(v.tipo), verificacion: v);
   }
+  var envios = 0;
   try {
+    envios = 1;
     final r = await enviar();
-    if (r.ok) return ResultadoFlujo(DesenlaceLiberacion.registrada, verificacion: v, respuesta: r, envios: 1);
-    if (r.escrita) return ResultadoFlujo(DesenlaceLiberacion.registradaConAlerta, verificacion: v, respuesta: r, envios: 1);
-    return ResultadoFlujo(
-        codigosCerrarFormulario.contains(r.code) ? DesenlaceLiberacion.rechazadaCerrarFormulario : DesenlaceLiberacion.rechazadaOtra,
-        verificacion: v, respuesta: r, envios: 1);
+    if (r.code == 'OPERACION_INTERRUMPIDA_PENDIENTE') {
+      if (r.pendientes.isEmpty || confirmarRecuperacion == null || enviarRecuperacion == null || !await confirmarRecuperacion(r)) {
+        return ResultadoFlujo(DesenlaceLiberacion.pendienteRecuperacion, verificacion: v, respuesta: r, envios: 1);
+      }
+      envios = 2;
+      final r2 = await enviarRecuperacion(r.pendientes.first.idOperacion);
+      if (r2.ok) return ResultadoFlujo(DesenlaceLiberacion.recuperada, verificacion: v, respuesta: r2, envios: 2);
+      return ResultadoFlujo(_desenlaceRespuesta(r2), verificacion: v, respuesta: r2, envios: 2);
+    }
+    return ResultadoFlujo(_desenlaceRespuesta(r), verificacion: v, respuesta: r, envios: 1);
   } catch (e) {
-    return ResultadoFlujo(DesenlaceLiberacion.errorEnvio, verificacion: v, error: e, envios: 1);
+    return ResultadoFlujo(DesenlaceLiberacion.errorEnvio, verificacion: v, error: e, envios: envios);
   }
+}
+
+DesenlaceLiberacion _desenlaceRespuesta(LiberacionResult r) {
+  if (r.ok) return DesenlaceLiberacion.registrada;
+  if (r.code == 'ESCRITURA_PARCIAL') return DesenlaceLiberacion.interrumpida;
+  if (r.code == 'ESCRITURA_FALLIDA') return DesenlaceLiberacion.fallidaSinEscritura;
+  if (r.code == 'OPERACION_INTERRUMPIDA_PENDIENTE') return DesenlaceLiberacion.pendienteRecuperacion;
+  if (r.escrita) return DesenlaceLiberacion.registradaConAlerta;
+  return codigosCerrarFormulario.contains(r.code) ? DesenlaceLiberacion.rechazadaCerrarFormulario : DesenlaceLiberacion.rechazadaOtra;
 }

@@ -1150,6 +1150,151 @@ console.log('\n[19] v1.6 · Versiones de la app en uso (actualización coordinad
   ok(Object.keys(m).every(k => /^[A-Za-z0-9-]+$/.test(k)), 'Identificadores saneados');
 }
 
+console.log('\n[20] v1.6 · Escrituras interrumpidas: bitácora con ID de operación, sin reintento ni reversión');
+{
+  const QCN = ['CANT_LIB', 'CANT_OBS', 'PESO_LIB', 'ESTADO', 'FECHA_LIB', 'HORA_LIB', 'LIB_POR', 'OBS'];
+  const mapaPcp = (d, row) => {
+    const pcp = {}, orden = [];
+    d.columnas.forEach(c => {
+      if (QCN.includes(c.campo)) return;
+      let n = String(c.nombre).replace(/\s+/g, ' ').trim(), k = 2, key = n;
+      while (key in pcp) key = n + ' #' + (k++);
+      pcp[key] = String(row.v[c.indice] == null ? '' : row.v[c.indice]).trim(); orden.push(key);
+    });
+    return { pcp, pcpOrden: orden };
+  };
+  const FILA = 2724, UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+  const HIST = () => FILES[PROPS.AUX_ID].getSheetByName('HISTORIAL');
+  const histRows = () => HIST().g.slice(1).map(r => r.map(x => x && x.v != null ? String(x.v) : ''));
+  const iR = 15, iD = 16;
+  const pcpDe = (d, row) => JSON.stringify(mapaPcp(d, row).pcp);
+  const cuerpoFresco = (G, extra) => { const d = get(G, { action: 'data' }); const row = d.filas.find(f => f.fila === FILA && f.id);
+    return { d, row, body: liberarBody(d, row, 1, 0, Object.assign({ observacion: 'Prueba bitácora' }, mapaPcp(d, row), extra || {})) }; };
+  const conFallo = (n, fn, metodo) => {
+    const m = metodo || 'setValue', orig = MockRange.prototype[m]; let k = 0;
+    MockRange.prototype[m] = function () {
+      if (this.sh.ss === 'ORIG' && this.sh.name === '2026' && ++k === n) throw new Error('Service Spreadsheets failed while accessing document (simulado)');
+      return orig.apply(this, arguments);
+    };
+    try { return fn(); } finally { MockRange.prototype[m] = orig; }
+  };
+  const ids = new Set();
+  // Secuencia real de setValue en el original para 1 liberada, 0 observada, con nota: CANT_LIB, ESTADO, FECHA_LIB, HORA_LIB, LIB_POR, OBS
+  const ORDEN = ['CANT_LIB', 'ESTADO', 'FECHA_LIB', 'HORA_LIB', 'LIB_POR', 'OBS'];
+  for (let n = 1; n <= 6; n++) {
+    const G = makeContext(); G.instalar();
+    const { d, row, body } = cuerpoFresco(G);
+    const pcp0 = pcpDe(d, row), h0 = histRows().length, log0 = logs2(null, 'ESCRITURA_PARCIAL');
+    const r = conFallo(n, () => post(G, body));
+    const hr = histRows(), nuevas = hr.slice(h0);
+    const d2 = get(G, { action: 'data' }), row2 = d2.filas.find(f => f.id === row.id);
+    const esperadas = ORDEN.slice(0, n - 1);
+    ids.add(r.idOperacion);
+    const codigo = n === 1 ? 'ESCRITURA_FALLIDA' : 'ESCRITURA_PARCIAL', resHist = n === 1 ? 'FALLIDA_SIN_ESCRITURA' : 'ESCRITURA_PARCIAL';
+    ok(r.ok === false && r.code === codigo && UUID.test(r.idOperacion || '') &&
+      JSON.stringify(r.celdasEscritas) === JSON.stringify(esperadas) &&
+      ORDEN.slice(n - 1).every(f => r.celdasNoEscritas.includes(f)) && r.celdasEscritas.every(f => !r.celdasNoEscritas.includes(f)) &&
+      r.escrituraParcial === (n > 1) && r.escrita !== true,
+      'Fallo en la escritura ' + n + ' → ' + codigo + ' con ID ' + String(r.idOperacion).slice(0, 8) + '…, escritas [' + esperadas.join(', ') + '], no escritas [' + r.celdasNoEscritas.join(', ') + ']');
+    ok(nuevas.length === 1 && nuevas[0][iR] === resHist && nuevas[0][iD].startsWith('Operación ' + r.idOperacion) &&
+      nuevas[0][iD].includes('No escritas: ') && logs2(null, n === 1 ? 'ESCRITURA_FALLIDA' : 'ESCRITURA_PARCIAL') === (n === 1 ? 1 : log0 + 1) && pcpDe(d2, row2) === pcp0,
+      '   … 1 fila de HISTORIAL ' + resHist + ' identificada por el ID, LOG ' + codigo + ', columnas de PCP intactas');
+    if (n === 1) {
+      const c = cuerpoFresco(G), w0 = origWrites().length, rr = post(G, c.body);
+      ok(rr.ok && origWrites().length > w0, '   … sin celdas escritas no queda nada pendiente: el registro posterior procede normalmente');
+    }
+  }
+  ok(ids.size === 6, 'Cada operación recibe un ID único (6 distintos)');
+
+  // Recuperación controlada de una operación interrumpida en la 3.ª escritura (CANT_LIB y ESTADO ya escritos)
+  {
+    const G = makeContext(); G.instalar();
+    const a = cuerpoFresco(G);
+    const r = conFallo(3, () => post(G, a.body));
+    const idOp = r.idOperacion;
+    let w0 = origWrites().length, h0 = histRows().length;
+    const r2 = post(G, a.body);                                   // el MISMO formulario, otra vez
+    ok(!r2.ok && ['CONFLICTO', 'OPERACION_INTERRUMPIDA_PENDIENTE'].includes(r2.code) && origWrites().length === w0 && histRows().length === h0,
+      'Reenvío del mismo formulario → ' + r2.code + ', 0 escrituras, sin fila nueva en HISTORIAL');
+    const b = cuerpoFresco(G);
+    const r3 = post(G, b.body);                                   // datos frescos, sin enlazar la operación
+    ok(!r3.ok && r3.code === 'OPERACION_INTERRUMPIDA_PENDIENTE' && origWrites().length === w0 && histRows().length === h0 &&
+      (r3.operacionesPendientes || []).some(p => p.idOperacion === idOp && p.resultado === 'ESCRITURA_PARCIAL'),
+      'Nueva liberación sin enlazar la operación → OPERACION_INTERRUMPIDA_PENDIENTE con el detalle, 0 escrituras');
+    const r4 = post(G, Object.assign({}, b.body, { recuperaOperacion: '00000000-0000-0000-0000-000000000000' }));
+    ok(!r4.ok && r4.code === 'OPERACION_INTERRUMPIDA_PENDIENTE' && origWrites().length === w0, 'ID de operación equivocado → sigue rechazada, 0 escrituras');
+    const pcp0 = pcpDe(b.d, b.row);
+    const r5 = post(G, Object.assign({}, b.body, { recuperaOperacion: idOp }));
+    const d5 = get(G, { action: 'data' }), row5 = d5.filas.find(f => f.id === b.row.id), F5 = d5.campos;
+    const hr = histRows(), vieja = hr.find(x => x[iD].startsWith('Operación ' + idOp)), nueva = hr.find(x => x[iD].startsWith('Operación ' + r5.idOperacion));
+    ok(r5.ok && UUID.test(r5.idOperacion) && r5.idOperacion !== idOp && (r5.operacionesCompletadas || []).includes(idOp),
+      'Recuperación explícita (recuperaOperacion = ID) → OK con un ID nuevo enlazado a la operación interrumpida');
+    ok(String(row5.v[F5.CANT_LIB]) === '1' && row5.v[F5.LIB_POR] === 'Dick Miranda' && row5.v[F5.OBS] === 'Prueba bitácora' && pcpDe(d5, row5) === pcp0,
+      'Cantidad final = 1 (total, no se duplica: no queda 2); PCP intacto');
+    ok(vieja && vieja[iR] === 'RECUPERADA' && vieja[iD].includes('Completada por la operación ' + r5.idOperacion) && vieja[iD].includes('INTERRUMPIDA') &&
+      nueva && nueva[iR] === 'OK' && nueva[iD].includes('Completa la operación interrumpida ' + idOp),
+      'HISTORIAL: la interrumpida pasa a RECUPERADA (conserva su detalle) y la nueva la referencia');
+    const c = cuerpoFresco(G);
+    const r6 = post(G, liberarBody(c.d, c.row, 1, 0, Object.assign({ observacion: 'Prueba bitácora' }, mapaPcp(c.d, c.row))));
+    ok(r6.ok, 'Resuelta la operación, la solicitud vuelve a aceptar liberaciones normales');
+  }
+
+  // Falla también la base auxiliar: la operación queda EN_CURSO y la revisión periódica la identifica
+  {
+    const G = makeContext(); G.instalar();
+    const a = cuerpoFresco(G);
+    const realAct = G.actualizarHistorial_;
+    G.actualizarHistorial_ = function () { throw new Error('Service Spreadsheets failed (base auxiliar, simulado)'); };
+    const r = conFallo(2, () => post(G, a.body));
+    G.actualizarHistorial_ = realAct;
+    let fila = histRows().find(x => x[iD].startsWith('Operación ' + r.idOperacion));
+    ok(r.code === 'ESCRITURA_PARCIAL' && fila && fila[iR] === 'EN_CURSO', 'Si falla también HISTORIAL, la operación queda EN_CURSO (no desaparece)');
+    const w0 = origWrites().length;
+    G.revisarOperacionesEnCurso_(Date.now());
+    fila = histRows().find(x => x[iD].startsWith('Operación ' + r.idOperacion));
+    ok(fila[iR] === 'EN_CURSO', 'Revisión periódica antes de 10 min → no la marca (podría seguir en curso)');
+    const marcadas = G.revisarOperacionesEnCurso_(Date.now() + 11 * 60000);
+    fila = histRows().find(x => x[iD].startsWith('Operación ' + r.idOperacion));
+    ok(fila[iR] === 'INCOMPLETA_DETECTADA' && /distintas de los valores previos: CANT_LIB/.test(fila[iD]) && fila[iD].includes('No se corrigió nada') &&
+      marcadas.length === 1 && origWrites().length === w0,
+      'Tras 10 min → INCOMPLETA_DETECTADA con las celdas que difieren (CANT_LIB); la revisión no escribe en el Excel');
+    const b = cuerpoFresco(G);
+    const r2 = post(G, b.body);
+    ok(r2.code === 'OPERACION_INTERRUMPIDA_PENDIENTE', 'INCOMPLETA_DETECTADA también bloquea hasta completar explícitamente');
+    const r3 = post(G, Object.assign({}, b.body, { recuperaOperacion: r.idOperacion }));
+    fila = histRows().find(x => x[iD].startsWith('Operación ' + r.idOperacion));
+    ok(r3.ok && fila[iR] === 'RECUPERADA', 'Recuperación explícita → OK y la operación queda RECUPERADA');
+  }
+
+  // Fallo después de escribir todo (relectura de verificación): queda trazado, no se declara OK
+  {
+    const G = makeContext(); G.instalar();
+    const a = cuerpoFresco(G);
+    const orig = MockRange.prototype.getFormulas, w0 = origWrites().length;
+    // Falla la relectura de verificación del paso 7, es decir, DESPUÉS de las escrituras en el original.
+    MockRange.prototype.getFormulas = function () { if (this.sh.ss === 'ORIG' && this.sh.name === '2026' && this.nc > 1 && origWrites().length - w0 >= 6) throw new Error('fallo al releer (simulado)'); return orig.apply(this, arguments); };
+    let r; try { r = post(G, a.body); } finally { MockRange.prototype.getFormulas = orig; }
+    ok(!r.ok && r.code === 'ESCRITURA_PARCIAL' && ORDEN.every(f => r.celdasEscritas.includes(f)) && r.celdasNoEscritas.length === 0,
+      'Fallo en la verificación posterior → ESCRITURA_PARCIAL con todas las celdas escritas y ninguna pendiente (no se afirma OK)');
+  }
+
+  // Camino normal y rechazos: ID en la respuesta, HISTORIAL cerrado, ninguna fila EN_CURSO
+  {
+    const G = makeContext(); G.instalar();
+    const a = cuerpoFresco(G);
+    const r = post(G, a.body);
+    const fila = histRows().find(x => x[iD].startsWith('Operación ' + r.idOperacion));
+    ok(r.ok && UUID.test(r.idOperacion) && fila && fila[iR] === 'OK', 'Liberación normal → OK con idOperacion; su fila de HISTORIAL queda OK');
+    const h0 = histRows().length, w0 = origWrites().length;
+    const rc = post(G, a.body);    // previo viejo → CONFLICTO
+    const b = cuerpoFresco(G); sheet2026().cell(FILA, 9).s = 'OTRA ALEACION'; sheet2026().cell(FILA, 9).v = 'OTRA ALEACION';
+    const rm = post(G, b.body);    // PCP cambió → SOLICITUD_MODIFICADA
+    ok(rc.code === 'CONFLICTO' && rm.code === 'SOLICITUD_MODIFICADA' && histRows().length === h0 && origWrites().length === w0 &&
+      !histRows().some(x => x[iR] === 'EN_CURSO'),
+      'Casos rechazados (CONFLICTO, SOLICITUD_MODIFICADA) → 0 escrituras, 0 filas en HISTORIAL, ninguna operación EN_CURSO');
+  }
+}
+
 const setters = CODE.split('\n').map((l, i) => [i + 1, l]).filter(([, l]) => /\.(setValue|setValues|setFormulaR1C1|setNumberFormat)\(/.test(l));
 // Cada línea con escritura debe pertenecer a una función autorizada (original: solo writeQcCell_/ensurePesoFormula_).
 const lines = CODE.split('\n');
@@ -1158,7 +1303,9 @@ const DESTINO = {
   writeQcCell_: 'ORIGINAL (lista blanca de Calidad, celda por celda, sin fórmulas)',
   ensurePesoFormula_: 'ORIGINAL (solo replica la fórmula de PESO LIBERADO en celda vacía)',
   ensureAuxSheets_: 'base auxiliar', saveRegistry_: 'base auxiliar', appendHistorial_: 'base auxiliar',
-  apiSetInspectores_: 'base auxiliar', setConfig_: 'base auxiliar', respaldarOriginal_: 'copia de respaldo / base auxiliar'
+  apiSetInspectores_: 'base auxiliar', setConfig_: 'base auxiliar',
+  actualizarHistorial_: 'base auxiliar (cierra la fila EN_CURSO de una operación)',
+  revisarOperacionesEnCurso_: 'base auxiliar (marca INCOMPLETA_DETECTADA; el Excel solo se lee)', respaldarOriginal_: 'copia de respaldo / base auxiliar'
 };
 const porFn = {};
 setters.forEach(([n]) => { const f = fnDe(n); (porFn[f] = porFn[f] || []).push(n); });

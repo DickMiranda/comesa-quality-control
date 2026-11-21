@@ -291,8 +291,46 @@ class LiberacionResult {
   /// v1.6: true si el backend escribió la liberación aunque devuelva una alerta
   /// (MODIFICADA_DURANTE_ESCRITURA o ALERTA_INTEGRIDAD).
   final bool escrita;
-  LiberacionResult(this.ok, this.code, this.message, this.escritos, this.omitidos, this.estado, {this.escrita = false});
+  /// v1.6 · ID único de la operación en el backend (bitácora HISTORIAL).
+  final String idOperacion;
+  /// v1.6 · Escritura interrumpida: celdas de Calidad que quedaron escritas y las que no.
+  final List<String> celdasEscritas;
+  final List<String> celdasNoEscritas;
+  /// v1.6 · Operaciones interrumpidas sin resolver de esta solicitud (OPERACION_INTERRUMPIDA_PENDIENTE).
+  final List<OperacionPendiente> pendientes;
+  LiberacionResult(this.ok, this.code, this.message, this.escritos, this.omitidos, this.estado,
+      {this.escrita = false,
+      this.idOperacion = '',
+      this.celdasEscritas = const [],
+      this.celdasNoEscritas = const [],
+      this.pendientes = const []});
 }
+
+/// v1.6 · Liberación anterior que quedó interrumpida (Google Sheets falló durante la escritura).
+class OperacionPendiente {
+  final String idOperacion;
+  final String resultado;
+  final String registradoEn;
+  final String inspector;
+  final String detalle;
+  const OperacionPendiente(this.idOperacion, this.resultado, this.registradoEn, this.inspector, this.detalle);
+  factory OperacionPendiente.fromJson(Map<String, dynamic> j) => OperacionPendiente('${j['idOperacion'] ?? ''}',
+      '${j['resultado'] ?? ''}', '${j['registradoEn'] ?? ''}', '${j['inspector'] ?? ''}', '${j['detalle'] ?? ''}');
+  String get idCorto => idOperacion.length > 8 ? idOperacion.substring(0, 8) : idOperacion;
+}
+
+/// Nombre legible de un campo de Calidad para los avisos al inspector.
+String nombreCampoCalidad(String c) => switch (c) {
+      'CANT_LIB' => 'Cantidad liberada',
+      'CANT_OBS' => 'Cantidad observada',
+      'PESO_LIB' => 'Peso liberado',
+      'ESTADO' => 'Estado',
+      'FECHA_LIB' => 'Fecha liberado',
+      'HORA_LIB' => 'Hora liberada',
+      'LIB_POR' => 'Liberado por',
+      'OBS' => 'Observación',
+      _ => c,
+    };
 
 
 /// Instante (UTC) de una fecha dd/mm[/aaaa] y hora H:MM de Lima. Sin año → [anioRef].
