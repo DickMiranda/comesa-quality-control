@@ -1,0 +1,347 @@
+{
+ "todo": {
+  "filtros": {},
+  "esperado": {
+   "total": 2717,
+   "liberadas": 2428,
+   "observadas": 286,
+   "pendientes": 3,
+   "atendidas": 2477,
+   "pctLiberacion": 89.4,
+   "pctObservacion": 10.5,
+   "inspectores": [
+    [
+     "LDOMINGUEZ",
+     1248
+    ],
+    [
+     "DMIRANDA",
+     659
+    ],
+    [
+     "SUGALDE",
+     232
+    ],
+    [
+     "VTERRY",
+     38
+    ],
+    [
+     "JCCALA",
+     23
+    ],
+    [
+     "FTAMARA",
+     13
+    ]
+   ],
+   "procesos": [
+    [
+     "ACABADOS FUNDICION",
+     1466
+    ],
+    [
+     "MONTAJE",
+     1144
+    ],
+    [
+     "TERCEROS",
+     42
+    ],
+    [
+     "MODELERIA",
+     21
+    ],
+    [
+     "",
+     10
+    ],
+    [
+     "MAESTRANZA",
+     10
+    ],
+    [
+     "DESPACHO",
+     7
+    ],
+    [
+     "TORNERIA",
+     5
+    ],
+    [
+     "COMPRA",
+     3
+    ],
+    [
+     "TERCEROS PRE MECANIZADO",
+     2
+    ],
+    [
+     "MONTAJE LIBERAR 3PM",
+     2
+    ],
+    [
+     "ALMACEN",
+     2
+    ],
+    [
+     "MESTRANZA",
+     1
+    ],
+    [
+     "MARUB",
+     1
+    ],
+    [
+     "MECANIZADO",
+     1
+    ]
+   ],
+   "liberacionesMes": [
+    [
+     "2026-06",
+     160
+    ],
+    [
+     "2026-07",
+     489
+    ],
+    [
+     "2026-08",
+     501
+    ],
+    [
+     "2026-09",
+     402
+    ],
+    [
+     "2026-10",
+     414
+    ],
+    [
+     "2026-11",
+     276
+    ]
+   ],
+   "tramos": {
+    "MENOS_24": 1,
+    "H24_48": 0,
+    "H48_72": 0,
+    "MAS_72": 2,
+    "SIN_DATO": 0
+   }
+  }
+ },
+ "noviembre": {
+  "filtros": {
+   "desde": "2026-11-01",
+   "hasta": "2026-11-20"
+  },
+  "esperado": {
+   "total": 317,
+   "liberadas": 278,
+   "observadas": 38,
+   "pendientes": 1,
+   "atendidas": 311,
+   "pctLiberacion": 87.7,
+   "pctObservacion": 12.0,
+   "inspectores": [
+    [
+     "LDOMINGUEZ",
+     179
+    ],
+    [
+     "DMIRANDA",
+     56
+    ],
+    [
+     "VTERRY",
+     38
+    ],
+    [
+     "PPEREZ",
+     2
+    ],
+    [
+     "JCT",
+     1
+    ]
+   ],
+   "procesos": [
+    [
+     "ACABADOS FUNDICION",
+     176
+    ],
+    [
+     "MONTAJE",
+     123
+    ],
+    [
+     "MODELERIA",
+     8
+    ],
+    [
+     "",
+     5
+    ],
+    [
+     "TERCEROS",
+     5
+    ]
+   ],
+   "liberacionesMes": [
+    [
+     "2026-11",
+     276
+    ]
+   ],
+   "tramos": {
+    "MENOS_24": 1,
+    "H24_48": 0,
+    "H48_72": 0,
+    "MAS_72": 2,
+    "SIN_DATO": 0
+   }
+  }
+ },
+ "montaje": {
+  "filtros": {
+   "proceso": "MONTAJE"
+  },
+  "esperado": {
+   "total": 1144,
+   "liberadas": 972,
+   "observadas": 169,
+   "pendientes": 3,
+   "atendidas": 1049,
+   "pctLiberacion": 85.0,
+   "pctObservacion": 14.8,
+   "inspectores": [
+    [
+     "DMIRANDA",
+     579
+    ],
+    [
+     "SUGALDE",
+     222
+    ],
+    [
+     "VTERRY",
+     38
+    ],
+    [
+     "JCCALA",
+     20
+    ],
+    [
+     "LDOMINGUEZ",
+     10
+    ],
+    [
+     "PPEREZ",
+     9
+    ]
+   ],
+   "procesos": [
+    [
+     "MONTAJE",
+     1144
+    ]
+   ],
+   "liberacionesMes": [
+    [
+     "2026-06",
+     57
+    ],
+    [
+     "2026-07",
+     179
+    ],
+    [
+     "2026-08",
+     191
+    ],
+    [
+     "2026-09",
+     174
+    ],
+    [
+     "2026-10",
+     199
+    ],
+    [
+     "2026-11",
+     95
+    ]
+   ],
+   "tramos": {
+    "MENOS_24": 1,
+    "H24_48": 0,
+    "H48_72": 0,
+    "MAS_72": 2,
+    "SIN_DATO": 0
+   }
+  }
+ },
+ "dmiranda_octubre": {
+  "filtros": {
+   "inspector": "DMIRANDA",
+   "desde": "2026-10-01",
+   "hasta": "2026-10-31"
+  },
+  "esperado": {
+   "total": 239,
+   "liberadas": 197,
+   "observadas": 42,
+   "pendientes": 0,
+   "atendidas": 242,
+   "pctLiberacion": 82.4,
+   "pctObservacion": 17.6,
+   "inspectores": [
+    [
+     "DMIRANDA",
+     200
+    ]
+   ],
+   "procesos": [
+    [
+     "MONTAJE",
+     219
+    ],
+    [
+     "TERCEROS",
+     11
+    ],
+    [
+     "TORNERIA",
+     4
+    ],
+    [
+     "",
+     2
+    ],
+    [
+     "ALMACEN",
+     2
+    ],
+    [
+     "MARUB",
+     1
+    ]
+   ],
+   "liberacionesMes": [
+    [
+     "2026-10",
+     200
+    ]
+   ],
+   "tramos": {
+    "MENOS_24": 0,
+    "H24_48": 0,
+    "H48_72": 0,
+    "MAS_72": 0,
+    "SIN_DATO": 0
+   }
+  }
+ }
+}

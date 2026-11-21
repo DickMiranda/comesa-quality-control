@@ -39,7 +39,7 @@ class MockSheet {
 class MockRange {
   constructor(sh, r, c, nr, nc) { if (r < 1 || c < 1) throw new Error('rango inválido'); Object.assign(this, { sh, r, c, nr, nc }); }
   map(fn) { const out = []; for (let i = 0; i < this.nr; i++) { const row = []; for (let j = 0; j < this.nc; j++) row.push(fn(this.sh.cell(this.r + i, this.c + j), this.r + i, this.c + j)); out.push(row); } return out; }
-  getValues() { return this.map(x => x.v && x.v.d ? new Date(Date.UTC(x.v.d[0], x.v.d[1] - 1, x.v.d[2])) : (x.v && x.v.t != null ? x.v.t / 1440 : (x.v == null ? '' : x.v))); }
+  getValues() { return this.map(x => x.v && x.v.d ? new Date(Date.UTC(x.v.d[0], x.v.d[1] - 1, x.v.d[2], 5)) : (x.v && x.v.t != null ? x.v.t / 1440 : (x.v == null ? '' : x.v))); }
   getDisplayValues() { return this.map(x => x.s == null ? '' : String(x.s)); }
   getDisplayValue() { return this.getDisplayValues()[0][0]; }
   getFormulas() { return this.map(x => x.f || ''); }
@@ -90,24 +90,60 @@ function buildOriginal() {
 /* ---------------- Contexto Apps Script ---------------- */
 const TEST_ID = '1k7WU2mX62Zs2OonfcZNHzhtA4T1DMMWqqCd7v0MRLoc';
 const ORIG_ID = '1vMPySaCKDNzZVLfpTunzAKmS3QiBFLE9EK0Ux7mWea0';
+let DRIVE = {}, DRIVE_OPS = [], MAIL_OK = false, MAILS = [], DRIVE_SEQ = 0;
+const VER = (CODE.match(/VERSION: '([^']+)'/) || [])[1];
 let ORIG, FILES, PROPS, FCM_SENT, FCM_FAIL = 0, ABIERTOS = [], CACHE = {}, TRIGGERS = [], TRIG_SEQ = 0, TRIG_CREADOS = 0;
 const { privateKey } = crypto.generateKeyPairSync('rsa', { modulusLength: 2048 });
 const PEM = privateKey.export({ type: 'pkcs8', format: 'pem' });
 
+/* Drive REST v3 simulado: solo «ve» archivos creados por el proyecto (alcance drive.file). */
+function driveMock(url, o) {
+  const resp = (code, obj) => ({ getResponseCode: () => code, getContentText: () => (obj == null ? '' : JSON.stringify(obj)),
+    getBlob: () => ({ setName() { return this; }, getBytes: () => [1, 2, 3] }) });
+  const u = new URL(url), path = u.pathname.replace('/drive/v3/', ''), q = Object.fromEntries(u.searchParams), m = (o.method || 'get').toLowerCase();
+  if (o.headers.Authorization !== 'Bearer tok-drive') return resp(401, { error: 'sin token' });
+  if (path === 'files' && m === 'post') {
+    const b = JSON.parse(o.payload); const id = 'FOLDER' + (++DRIVE_SEQ);
+    DRIVE[id] = { id, name: b.name, mimeType: b.mimeType, parents: b.parents || ['root'], trashed: false, createdTime: new Date().toISOString(),
+      owners: [{ emailAddress: 'dickmiranda17@gmail.com', displayName: 'Dick Miranda' }] };
+    DRIVE_OPS.push({ op: 'crear', id, name: b.name }); return resp(200, { id });
+  }
+  if (path === 'files' && m === 'get') {
+    const mm = (q.q || '').match(/'([^']+)' in parents/);
+    const files = Object.values(DRIVE).filter(f => (!mm || f.parents.includes(mm[1])) && !f.trashed && !(/mimeType!=/.test(q.q) && f.mimeType.includes('folder')));
+    return resp(200, { files: files.map(f => ({ id: f.id, name: f.name, createdTime: f.createdTime, mimeType: f.mimeType })) });
+  }
+  const mid = path.match(/^files\/([^/]+)(\/export)?$/);
+  if (!mid) return resp(400, { error: 'ruta' });
+  const f = DRIVE[mid[1]];
+  if (!f) return resp(404, { error: 'File not found (drive.file)' });
+  if (mid[2]) return resp(200, null);
+  if (m === 'get') return resp(200, Object.assign({ webViewLink: 'https://drive.google.com/drive/folders/' + f.id }, f));
+  if (m === 'patch') {
+    const b = o.payload ? JSON.parse(o.payload) : {};
+    if (q.addParents) { f.parents = f.parents.filter(x => !(q.removeParents || '').split(',').includes(x)).concat(q.addParents); DRIVE_OPS.push({ op: 'mover', id: f.id, a: q.addParents }); }
+    if (b.trashed) { f.trashed = true; DRIVE_OPS.push({ op: 'papelera', id: f.id, name: f.name }); }
+    return resp(200, { id: f.id });
+  }
+  return resp(405, null);
+}
+
 function makeContext(opts) {
+  DRIVE = {}; DRIVE_OPS = []; MAILS = []; MAIL_OK = false;
   WRITES.length = 0; CACHE = {}; TRIGGERS = []; TRIG_CREADOS = 0; ORIG = buildOriginal(); FILES = { [TEST_ID]: ORIG, [ORIG_ID]: ORIG }; PROPS = {}; FCM_SENT = [];
   const toBytes = b => Array.from(b).map(x => (x > 127 ? x - 256 : x));
   const fmt = (d, tz, f) => {
     const t = new Date(d.getTime() - 5 * 3600 * 1000); const p = n => String(n).padStart(2, '0');
     return f.replace(/'T'/g, '\u0000').replace('yyyy', t.getUTCFullYear()).replace('MM', p(t.getUTCMonth() + 1)).replace('dd', p(t.getUTCDate()))
       .replace('HH', p(t.getUTCHours())).replace(/\bH\b/, String(t.getUTCHours())).replace('mm', p(t.getUTCMinutes())).replace(/\bm\b/, String(t.getUTCMinutes())).replace('ss', p(t.getUTCSeconds()))
-      .replace(/\u0000/g, 'T');
+      .replace(/\bu\b/, String(((t.getUTCDay() + 6) % 7) + 1)).replace(/\u0000/g, 'T');
   };
   const ctx = {
     console, Logger: { log: () => {} },
     SpreadsheetApp: {
       openById: id => { ABIERTOS.push(id); if (!FILES[id]) throw new Error('No existe ' + id); return FILES[id]; },
-      create: name => { const id = 'NEW' + Object.keys(FILES).length; const ss = new MockSS(id, name, [new MockSheet('Hoja 1', [], [], id)]); FILES[id] = ss; return ss; },
+      create: name => { const id = 'NEW' + Object.keys(FILES).length; const ss = new MockSS(id, name, [new MockSheet('Hoja 1', [], [], id)]); FILES[id] = ss;
+        DRIVE[id] = { id, name, mimeType: 'application/vnd.google-apps.spreadsheet', parents: ['root'], trashed: false, createdTime: new Date().toISOString(), quotaBytesUsed: '250000' }; return ss; },
       flush: () => {}, DataValidationCriteria: { VALUE_IN_LIST: 'VALUE_IN_LIST' }
     },
     PropertiesService: { getScriptProperties: () => ({ getProperty: k => (k in PROPS ? PROPS[k] : null), setProperty: (k, v) => { PROPS[k] = String(v); } }) },
@@ -118,14 +154,15 @@ function makeContext(opts) {
       getAll: ks => { const r = {}; ks.forEach(k => { if (k in CACHE) r[k] = CACHE[k]; }); return r; } }) },
     Utilities: {
       getUuid: () => crypto.randomUUID(),
-      DigestAlgorithm: { MD5: 'md5' }, Charset: { UTF_8: 'utf8' },
-      computeDigest: (a, s) => toBytes(crypto.createHash(a).update(s, 'utf8').digest()),
+      DigestAlgorithm: { MD5: 'md5', SHA_256: 'sha256' }, Charset: { UTF_8: 'utf8' },
+      computeDigest: (a, s) => toBytes(Array.isArray(s) ? crypto.createHash(a).update(Buffer.from(s.map(x => x & 255))).digest() : crypto.createHash(a).update(s, 'utf8').digest()),
       formatDate: fmt,
       base64EncodeWebSafe: v => Buffer.from(typeof v === 'string' ? Buffer.from(v, 'utf8') : Buffer.from(v.map(x => x & 255))).toString('base64').replace(/\+/g, '-').replace(/\//g, '_'),
       computeRsaSha256Signature: (s, k) => toBytes(crypto.sign('RSA-SHA256', Buffer.from(s), k))
     },
     UrlFetchApp: {
       fetch: (url, o) => {
+        if (url.includes('/drive/v3/')) return driveMock(url, o || {});
         if (url.includes('oauth2')) {
           const jwt = o.payload.assertion.split('.');
           const ok = crypto.verify('RSA-SHA256', Buffer.from(jwt[0] + '.' + jwt[1]), crypto.createPublicKey(PEM), Buffer.from(jwt[2], 'base64url'));
@@ -137,9 +174,11 @@ function makeContext(opts) {
         return { getResponseCode: () => 200, getContentText: () => '{"name":"projects/comesa-qc/messages/1"}' };
       }
     },
+    MailApp: { sendEmail: m => { if (!MAIL_OK) throw new Error('No tienes permiso para llamar a MailApp.sendEmail. Permisos necesarios: https://www.googleapis.com/auth/script.send_mail'); MAILS.push(m); } },
     Session: { getEffectiveUser: () => { throw new Error('Los permisos especificados no son suficientes para llamar a Session.getEffectiveUser. Permisos necesarios: https://www.googleapis.com/auth/userinfo.email'); } },
     ContentService: { MimeType: { JSON: 'json' }, createTextOutput: s => ({ s, setMimeType() { return this; } }) },
     ScriptApp: {
+      getOAuthToken: () => 'tok-drive',
       getProjectTriggers: () => TRIGGERS.slice(),
       deleteTrigger: t => { TRIGGERS = TRIGGERS.filter(x => x !== t); },
       newTrigger: h => ({ timeBased: () => ({ everyMinutes: n => ({ create: () => {
@@ -155,6 +194,7 @@ function makeContext(opts) {
 }
 
 /* ---------------- Utilidades de prueba ---------------- */
+function logs2(N, tipo) { const l = FILES[PROPS.AUX_ID].getSheetByName('LOG'); return l.g.slice(1).filter(r => r[1] && r[1].v === tipo).length; }
 let pass = 0, fail = 0;
 function ok(cond, msg) { if (cond) { pass++; console.log('  ✔ ' + msg); } else { fail++; console.log('  ✘ ' + msg); } }
 function get(G, params) { return JSON.parse(G.doGet({ parameter: Object.assign({ key: PROPS.APP_KEY }, params) }).s); }
@@ -454,7 +494,7 @@ console.log('\n[9d] Tareas remotas desde CONFIG (sin abrir el editor)');
   ok(PROPS.MODO === 'PRODUCCION' && /^HECHO .*MODO PRODUCCION/.test(flag('ACTIVAR_PRODUCCION')) && logs('PRODUCCION_ACTIVADA').length === 1,
     'ACTIVAR con verificación LISTO → MODO PRODUCCION');
   ABIERTOS = []; const dg = get(R, { action: 'diagnostico' });
-  ok(dg.modo === 'PRODUCCION' && ABIERTOS.includes(ORIG_ID) && !ABIERTOS.includes(TEST_ID) && dg.archivo && dg.archivoId && dg.version === '1.3.0',
+  ok(dg.modo === 'PRODUCCION' && ABIERTOS.includes(ORIG_ID) && !ABIERTOS.includes(TEST_ID) && dg.archivo && dg.archivoId && dg.version === VER,
     'En PRODUCCION abre el ID del Sheet original (no la copia) y el diagnóstico informa archivo y versión');
   ok(snapshot() === before && origWrites().length === 0, 'Ninguna tarea remota escribió en el Excel de PCP');
   ok(aux.getSheets().some(s => /^REGISTROS_\d{8}_\d{6}$/.test(s.getName())), 'Al activar, la línea base anterior se archiva (sin avisos masivos)');
@@ -613,7 +653,7 @@ console.log('\n[12] v1.3.0: hora de detección, notificación completa, escaneo 
 
   // Consultas incrementales
   const full = get(N, { action: 'cambios', base: '' });
-  ok(full.ok && full.completo === true && full.filas.length > 2700 && full.datosVersion && full.backend === '1.3.0', 'Sin base → respuesta completa con datosVersion');
+  ok(full.ok && full.completo === true && full.filas.length > 2700 && full.datosVersion && full.backend === VER, 'Sin base → respuesta completa con datosVersion');
   const bytesFull = JSON.stringify(full).length;
   const igual = get(N, { action: 'cambios', base: full.datosVersion });
   const bytesIgual = JSON.stringify(igual).length;
@@ -637,8 +677,8 @@ console.log('\n[12] v1.3.0: hora de detección, notificación completa, escaneo 
   ok(get(N, { action: 'cambios', base: actual.datosVersion }).completo === true, 'Cambio de encabezados → respuesta completa');
   CACHE = {};
   ok(get(N, { action: 'cambios', base: d3.datosVersion }).completo === true, 'Caché vacía → respuesta completa (exactitud ante todo)');
-  ok(JSON.stringify(get(N, { action: 'data' }).filas.slice(0, 3).map(f => Object.keys(f).sort())) === JSON.stringify(Array(3).fill(['b', 'd', 'fila', 'huella', 'id', 'k', 'lista', 'nuevo', 'v'])),
-    'Acción data (APK actual) sigue funcionando con los mismos campos + d, b, k');
+  ok(JSON.stringify(get(N, { action: 'data' }).filas.slice(0, 3).map(f => Object.keys(f).sort())) === JSON.stringify(Array(3).fill(['b', 'd', 'fila', 'huella', 'id', 'k', 'lista', 'm', 'nuevo', 'v'])),
+    'Acción data (APK actual) sigue funcionando con los mismos campos + d, b, k, m (aditivo)');
   ok(PROPS.MODO === 'PRODUCCION' && origWrites().length === 0, 'MODO sigue PRODUCCION y nada se escribió en el Excel');
   CD.now = realNow;
 }
@@ -688,11 +728,148 @@ console.log('\n[13] v1.3.0: PCP escribiendo/corrigiendo filas → sin avisos dup
   ok(/CORRECCION_PCP/.test(JSON.stringify(aux.getSheetByName('LOG').g)), 'Corrección registrada en el LOG (trazabilidad)');
 }
 
+console.log('\n[14] v1.4.0: Dashboard gerencial vs cálculo INDEPENDIENTE (Python/openpyxl sobre el .xlsx)');
+{
+  const N = makeContext(); N.instalar(); PROPS.MODO = 'PRODUCCION';
+  N.revisarNuevasSolicitudes();
+  const CD = vm.runInContext('Date', N); const T = Date.parse('2026-11-20T20:00:00Z'); CD.now = () => T;
+  const ESP = JSON.parse(fs.readFileSync(path.join(__dirname, 'kpi_esperado.json'), 'utf8'));
+  const escritasAntes = WRITES.filter(w => w.ss === 'ORIG').length;
+  Object.keys(ESP).forEach(caso => {
+    CACHE = {};
+    const e = ESP[caso].esperado, d = get(N, Object.assign({ action: 'dashboard' }, ESP[caso].filtros));
+    const k = d.kpi;
+    ok(d.ok && k.total === e.total && k.liberadas === e.liberadas && k.observadas === e.observadas && k.pendientes === e.pendientes &&
+       k.atendidasPeriodo === e.atendidas && k.pctLiberacion === e.pctLiberacion && k.pctObservacion === e.pctObservacion,
+      `[${caso}] KPI = cálculo independiente (total ${k.total}/${e.total}, lib ${k.liberadas}/${e.liberadas}, obs ${k.observadas}/${e.observadas}, pend ${k.pendientes}/${e.pendientes}, atendidas ${k.atendidasPeriodo}/${e.atendidas}, %lib ${k.pctLiberacion}/${e.pctLiberacion})`);
+    const insp = d.graficos.porInspector.slice(0, e.inspectores.length).map(x => [x.k, x.v]);
+    ok(JSON.stringify(insp) === JSON.stringify(e.inspectores), `[${caso}] Ranking de inspectores idéntico (${insp.slice(0, 3).map(x => x.join(':')).join(', ')})`);
+    const procE = Object.fromEntries(e.procesos);
+    ok(d.graficos.porProceso.every(x => procE[x.k] === x.total) && d.graficos.porProceso.length === Math.min(12, e.procesos.length),
+      `[${caso}] Solicitudes por proceso idénticas (${d.graficos.porProceso.length} procesos)`);
+    ok(JSON.stringify(d.graficos.liberacionesMes.map(x => [x.k, x.v])) === JSON.stringify(e.liberacionesMes), `[${caso}] Liberaciones por mes idénticas`);
+    ok(JSON.stringify(d.pendientes.tramos) === JSON.stringify(e.tramos), `[${caso}] Antigüedad de pendientes idéntica ${JSON.stringify(d.pendientes.tramos)}`);
+  });
+  CACHE = {};
+  const d = get(N, { action: 'dashboard' });
+  ok(d.graficos.estados.reduce((a, x) => a + x.v, 0) === d.kpi.total, 'Gráfico circular: la suma de estados = total (sin duplicados)');
+  ok(d.kpi.liberadas + d.kpi.observadas + d.kpi.pendientes + d.kpi.otros === d.kpi.total, 'Liberadas + observadas + pendientes + otros = total');
+  ok(d.graficos.porInspector.some(x => x.n === 'SIN REGISTRO' && !x.conRegistro) && d.calidad.liberadasSinInspector > 0,
+    'Liberaciones sin «Liberado por» → «SIN REGISTRO» (no se atribuyen a ningún inspector)');
+  ok(d.calidad.variantesInspector > d.calidad.inspectoresAgrupados, 'Variantes de escritura agrupadas (' + d.calidad.variantesInspector + ' → ' + d.calidad.inspectoresAgrupados + ')');
+  ok(d.auditoria.horaRealVerificadas === 0 && d.auditoria.horaRealNoVerificables === d.kpi.total && /NO VERIFICABLE/.test(d.auditoria.motivo),
+    'Hora real de registro: NO VERIFICABLE para todas (no se inventa ninguna hora)');
+  ok(d.generado && d.corte && d.fuente.id === ORIG.getId() && d.fuente.hoja === '2026' && d.definiciones.pctLiberacion, 'Incluye generación, fecha de corte, fuente (ID original) y definiciones');
+  ok(JSON.stringify(d).length < 95000, 'Respuesta compacta para el celular: ' + Math.round(JSON.stringify(d).length / 1024) + ' KB (no se descarga la hoja)');
+  const t1 = get(N, { action: 'dashboard' });
+  ok(t1.cache === true, 'Segunda consulta en < 60 s sale de caché (sin releer el Excel)');
+  const fIns = get(N, { action: 'dashboard', inspector: 'LDOMINGUEZ' });
+  ok(fIns.graficos.porInspector.length === 1 && fIns.graficos.porInspector[0].k === 'LDOMINGUEZ', 'Filtro por inspector actualiza KPI y gráficos');
+  const fEst = get(N, { action: 'dashboard', estado: 'OBSERVADO' });
+  ok(fEst.kpi.total === fEst.kpi.observadas && fEst.kpi.liberadas === 0, 'Filtro por estado');
+  ok(WRITES.filter(w => w.ss === 'ORIG').length === escritasAntes, 'El Dashboard no escribe NADA en el Excel original');
+  ok(fs.readFileSync(path.join(__dirname, '..', 'Code.gs'), 'utf8').indexOf('syncRegistry_') > 0 &&
+     !/syncRegistry_/.test(CODE.slice(CODE.indexOf('function leerSolicitudesDashboard_('), CODE.indexOf('function calcularDashboard_('))),
+    'El Dashboard usa el registro en solo lectura (no sincroniza ni escribe la base auxiliar)');
+  // Detección y diferencia declarada vs detección (solicitud nueva simulada en la base, nunca en producción real)
+  const sh = sheet2026(); const r = sh.getLastRow() + 1;
+  [['1', '20/11'], ['2', '13:00'], ['3', 'C. Suarez'], ['4', '0900-2026'], ['6', 'Z-1'], ['10', '1'], ['13', 'Montaje']].forEach(([c, v]) => { const x = sh.cell(r, +c); x.v = v; x.s = v; });
+  CD.now = () => T; N.revisarNuevasSolicitudes();     // detección a las 15:00 Lima
+  CACHE = {};
+  const a = get(N, { action: 'dashboard', desde: '2026-11-20', hasta: '2026-11-20' }).auditoria;
+  ok(a.comparadas >= 1 && a.lista.some(x => x.ot === '0900-2026' && x.difMin === 120) && a.mayor60 >= 1 && /No es la hora real/.test(a.nota),
+    'Diferencia declarada (13:00) vs detección (15:00) = 120 min, rotulada como «no es la hora real»');
+}
+
+console.log('\n[15] v1.4.0: Centro de seguridad y respaldos');
+{
+  const N = makeContext(); N.instalar(); PROPS.MODO = 'PRODUCCION';
+  PROPS.FCM_SERVICE_ACCOUNT = JSON.stringify({ project_id: 'comesa-qc', client_email: 'fcm@comesa-qc.iam.gserviceaccount.com', private_key: PEM });
+  const r1 = N.respaldarOriginal_('MANUAL', { pruebaRestauracion: true });
+  const carpeta = PROPS.CARPETA_RESPALDOS, sub = PROPS.CARPETA_PRUEBAS;
+  ok(r1.ok && carpeta && DRIVE[r1.archivoId].parents.join() === carpeta, 'Respaldo nuevo queda dentro de la carpeta dedicada «COMESA QC – Respaldos»');
+  ok(DRIVE[N.idPrueba_(r1.restauracion)].parents.join() === sub, 'Prueba de restauración en la subcarpeta «Pruebas de restauración»');
+  ok(!DRIVE_OPS.some(o => o.id === ORIG_ID) && !(ORIG_ID in DRIVE), 'Drive nunca opera sobre el Excel original');
+  // Respaldos «antiguos» en la raíz (como hoy en producción) → se ORGANIZAN (mover, no borrar)
+  DRIVE[r1.archivoId].parents = ['root']; DRIVE[N.idPrueba_(r1.restauracion)].parents = ['root'];
+  delete PROPS.RESPALDOS_ORGANIZADOS; N.organizarRespaldosSiCorresponde_();
+  ok(DRIVE[r1.archivoId].parents.join() === carpeta && !DRIVE_OPS.some(o => o.op === 'papelera'), 'Organización: respaldos existentes movidos a la carpeta, ninguno eliminado');
+  const mov = DRIVE_OPS.length; N.organizarRespaldosSiCorresponde_();
+  ok(DRIVE_OPS.length === mov, 'La organización se ejecuta una sola vez');
+  const info = get(N, { action: 'respaldos' });
+  ok(info.ok && info.carpeta.url.includes(carpeta) && info.propietario === 'dickmiranda17@gmail.com' && /Mi unidad/.test(info.carpeta.ubicacion),
+    'Ubicación real, enlace y cuenta propietaria: ' + info.carpeta.ubicacion);
+  ok(info.ultimoOk && info.ultimoOk.tamanoBytes === 250000 && info.disponibles === 1 && info.ultimaPruebaRestauracion.resultado === 'OK' && info.politica.retencionDias === 30,
+    'Último respaldo, tamaño, cantidad disponible, retención y última prueba de restauración');
+  ok(info.independiente === false && /MISMA cuenta/.test(info.advertenciaIndependencia) && info.correoSemanal.estado === 'NO CONFIGURADO',
+    'Advierte con claridad que los respaldos están en la misma cuenta (copia independiente aún no activa)');
+  const v = get(N, { action: 'verificarRespaldo' }).verificacion;
+  ok(v.resultado === 'VERIFICADO' && v.hojas.every(h => h.formulas === 'COINCIDE' && h.valores === 'COINCIDE'), 'Verificar último respaldo: huellas MD5 de fórmulas y valores coinciden');
+  FILES[r1.archivoId].getSheetByName('2026').cell(5, 4).s = 'ALTERADO';
+  const v2 = get(N, { action: 'verificarRespaldo' }).verificacion;
+  ok(v2.resultado === 'NO COINCIDE' && FCM_SENT.some(m => m.topic === 'alertas_sistema'), 'Respaldo alterado → NO COINCIDE + alerta FCM al tema alertas_sistema');
+  // Retención: más de 30 días → papelera; nunca el último íntegro; nunca archivos ajenos
+  const viejo = new Date(Date.now() - 40 * 86400000).toISOString();
+  DRIVE['VIEJO1'] = { id: 'VIEJO1', name: 'COMESA QC - RESPALDO Calidad Solicitud de Liberacion 2026-10-01 2200 (DIARIO)', mimeType: 'sheet', parents: [carpeta], trashed: false, createdTime: viejo };
+  DRIVE['AJENO'] = { id: 'AJENO', name: 'Informe personal', mimeType: 'sheet', parents: [carpeta], trashed: false, createdTime: viejo };
+  DRIVE[r1.archivoId].createdTime = viejo;   // el último íntegro, aunque sea antiguo, se protege
+  const n = N.aplicarRetencion_(Date.now());
+  ok(n === 1 && DRIVE.VIEJO1.trashed && !DRIVE.AJENO.trashed && !DRIVE[r1.archivoId].trashed, 'Retención 30 días: solo el respaldo antiguo va a la papelera (ni el último íntegro ni archivos ajenos)');
+  // Correo semanal (copia independiente): sin autorización → estado claro, sin bucles
+  N.setConfig_('RESPALDO_CORREO', 'calidad.respaldo@example.com');
+  const lunes = Date.parse('2026-11-23T13:00:00Z');
+  N.correoSemanalSiCorresponde_(lunes); N.correoSemanalSiCorresponde_(lunes + 60000);
+  const est = N.estadoCorreo_();
+  ok(est.estado === 'ERROR' && /autorizar el envío de correo/.test(est.detalle) && MAILS.length === 0 && logs2(N, 'CORREO_RESPALDO_ERROR') === 1,
+    'Correo sin autorización: estado «falta autorizar», un solo intento (sin reintentos cada minuto)');
+  MAIL_OK = true; PROPS.CORREO_INTENTO = '0'; N.correoSemanalSiCorresponde_(lunes + 120000);
+  ok(MAILS.length === 1 && MAILS[0].to === 'calidad.respaldo@example.com' && MAILS[0].attachments.length === 1 && N.estadoCorreo_().estado === 'OK',
+    'Con autorización: 1 correo semanal con el .xlsx adjunto y SHA-256');
+  N.correoSemanalSiCorresponde_(lunes + 7 * 3600000);
+  ok(MAILS.length === 1, 'No se repite en la misma semana');
+  ok(N.estadoCorreo_().destino.indexOf('***') > 0, 'El destino se muestra enmascarado en la app');
+  // Fallo de respaldo → una sola alerta por día
+  const antes = FCM_SENT.filter(m => m.topic === 'alertas_sistema').length;
+  const realOpen = N.SpreadsheetApp.openById; N.SpreadsheetApp.openById = id => { if (id === ORIG_ID) throw new Error('sin acceso'); return realOpen(id); };
+  N.respaldarOriginal_('DIARIO', {}); N.respaldarOriginal_('DIARIO', {});
+  N.SpreadsheetApp.openById = realOpen;
+  ok(FCM_SENT.filter(m => m.topic === 'alertas_sistema').length === antes + 1, 'Respaldo fallido → 1 alerta (no se repite en el día)');
+  ok(!/restaurar|restore/i.test(Object.keys(N).filter(k => /^api/.test(k)).join()) && !/case 'restaurar'/.test(CODE), 'No existe ninguna acción de restauración en la API');
+}
+
+console.log('\n[16] v1.4.0: recordatorio de pendientes antiguos y diagnóstico');
+{
+  const N = makeContext(); N.instalar(); PROPS.MODO = 'PRODUCCION'; N.revisarNuevasSolicitudes();
+  PROPS.FCM_SERVICE_ACCOUNT = JSON.stringify({ project_id: 'comesa-qc', client_email: 'fcm@comesa-qc.iam.gserviceaccount.com', private_key: PEM });
+  const CD = vm.runInContext('Date', N);
+  const n0 = FCM_SENT.length;
+  N.recordatorioPendientesSiCorresponde_(Date.parse('2026-11-20T15:30:00Z'));   // 10:30 Lima → no es turno
+  ok(FCM_SENT.length === n0, 'Fuera de las 08:00/14:00 no envía recordatorios');
+  CD.now = () => Date.parse('2026-11-20T13:05:00Z');
+  N.recordatorioPendientesSiCorresponde_(Date.parse('2026-11-20T13:05:00Z'));   // 08:05 Lima
+  N.recordatorioPendientesSiCorresponde_(Date.parse('2026-11-20T13:35:00Z'));
+  const recs = FCM_SENT.slice(n0).filter(m => m.topic === 'recordatorios');
+  ok(recs.length === 1 && /CON MÁS DE 48 H/.test(recs[0].notification.title) && recs[0].android.notification.channel_id === 'recordatorios',
+    'Turno 08:00: UN solo aviso resumen al tema «recordatorios» (' + (recs[0] ? recs[0].notification.title : '') + ')');
+  const dg = get(N, { action: 'diagnostico' });
+  ok(Array.isArray(dg.erroresRecientes) && 'fcmConfigurado' in dg && !/private_key|BEGIN PRIVATE/.test(JSON.stringify(dg)), 'Diagnóstico con errores recientes y sin credenciales');
+}
+
 console.log('\n[10] Auditoría estática del código');
-const forbidden = ['.clear(', 'clearContent', 'clearFormat', 'clearDataValidations', 'deleteRow', 'deleteColumn', 'deleteSheet', 'deleteCells', 'insertColumn', 'insertRow', 'sort(', 'moveRows', 'moveColumns', 'setTrashed', 'removeFile', '.trash', 'replaceAllWith', 'createTextFinder', 'copyValuesToRange', 'copyFormatToRange', '.moveTo('];
+const forbidden = ['.clear(', 'clearContent', 'clearFormat', 'clearDataValidations', 'deleteRow', 'deleteColumn', 'deleteSheet', 'deleteCells', 'insertColumn', 'insertRow', 'moveRows', 'moveColumns', 'setTrashed', 'removeFile', '.trash(', 'replaceAllWith', 'createTextFinder', 'copyValuesToRange', 'copyFormatToRange', '.moveTo(', 'DriveApp'];
 const codeNoComments = CODE.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/.*$/gm, '');
 const hits = forbidden.filter(t => codeNoComments.includes(t));
 ok(hits.length === 0, 'Sin operaciones de borrado/limpieza/inserción en el código' + (hits.length ? ': ' + hits : ''));
+{ // .sort( solo sobre ARREGLOS en memoria (nunca Range.sort): todas las apariciones están en funciones de cálculo/listado
+  const L = codeNoComments.split('\n'); const fnDe2 = i => { for (let j = i; j >= 0; j--) { const m = L[j].match(/^function ([A-Za-z0-9_]+)\s*\(/); if (m) return m[1]; } return '?'; };
+  const fns = [...new Set(L.map((l, i) => /\.sort\(/.test(l) ? fnDe2(i) : null).filter(Boolean))];
+  ok(fns.every(f => ['calcularDashboard_'].includes(f)) && !/getRange\([^)]*\)\.sort/.test(codeNoComments), '.sort( solo en arreglos de calcularDashboard_ (' + fns.join(', ') + '); ningún Range.sort');
+  const papelera = [...new Set(L.map((l, i) => /trashed:\s*true/.test(l) ? fnDe2(i) : null).filter(Boolean))];
+  const ret = CODE.slice(CODE.indexOf('function aplicarRetencion_('), CODE.indexOf('\nfunction ', CODE.indexOf('function aplicarRetencion_(') + 10));
+  ok(papelera.join() === 'aplicarRetencion_' && /indexOf\(RESPALDO_PREFIJO\) !== 0 && f\.name\.indexOf\(PRUEBA_PREFIJO\) !== 0/.test(ret) && /f\.id === proteger/.test(ret),
+    'Papelera SOLO en aplicarRetencion_, solo archivos con prefijo de respaldo/prueba de COMESA QC y nunca el último íntegro');
+  ok(!/SHEET_ID_ORIGINAL/.test(ret) && !/driveApi_\([^)]*SHEET_ID_ORIGINAL/.test(codeNoComments), 'La API de Drive nunca recibe el ID del Excel original');
+}
 const setters = CODE.split('\n').map((l, i) => [i + 1, l]).filter(([, l]) => /\.(setValue|setValues|setFormulaR1C1|setNumberFormat)\(/.test(l));
 // Cada línea con escritura debe pertenecer a una función autorizada (original: solo writeQcCell_/ensurePesoFormula_).
 const lines = CODE.split('\n');

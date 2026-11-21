@@ -15,7 +15,7 @@
  */
 
 var QC = {
-  VERSION: '1.3.0',
+  VERSION: '1.4.0',
   TZ: 'America/Lima',
   TOPIC: 'nuevas_solicitudes',
   CANAL_ANDROID: 'nuevas_solicitudes',
@@ -79,6 +79,7 @@ var READY_FIELDS = ['OT', 'CODIGO', 'CANT'];
 
 var DEFAULT_CONFIG = {
   INSPECTORES: 'Jesús Ccala;Dick Miranda;Victor Terry;Levi Dominguez;Paul Perez',
+  RESPALDO_CORREO: '',
   ESTADO_LIBERADO: 'Liberado',
   ESTADO_OBSERVADO: 'Observado',
   ESTADO_PARCIAL: 'Liberado',
@@ -114,6 +115,9 @@ function doGet(e) {
       case 'cambios': return apiCambios_(String(p.base || ''));
       case 'historial': return apiHistorial_(Number(p.limit) || 300);
       case 'diagnostico': return apiDiagnostico_();
+      case 'dashboard': return apiDashboard_(p);                 // v1.4.0: solo lectura
+      case 'respaldos': return apiRespaldos_();                  // v1.4.0: solo lectura
+      case 'verificarRespaldo': return apiVerificarRespaldo_();  // v1.4.0: lee el respaldo, no lo modifica
       default: throw qcErr_('ACCION_DESCONOCIDA', 'Acción no soportada: ' + p.action);
     }
   });
@@ -197,10 +201,11 @@ function estadoActual_() {
       nuevo: !!(rec && rec.NOTIFICADO !== 'BASE' && Number(rec.PRIMERA_VEZ) >= limite),
       d: rec ? (rec.DETECTADO_LIMA || fechaLima_(Number(rec.PRIMERA_VEZ))) : '',   // hora de detección del sistema
       b: !!(rec && rec.NOTIFICADO === 'BASE'),                                     // existía en la línea base
+      m: rec && Number(rec.ULTIMO_CAMBIO) > Number(rec.PRIMERA_VEZ) ? fechaLima_(Number(rec.ULTIMO_CAMBIO)) : '', // última modificación detectada
       v: r.display
     };
     o.k = o.id || ('f' + o.fila);
-    hashes[o.k] = md5_(JSON.stringify([o.fila, o.huella, o.lista, o.nuevo, o.d, o.b, o.v])).slice(0, 16);
+    hashes[o.k] = md5_(JSON.stringify([o.fila, o.huella, o.lista, o.nuevo, o.d, o.b, o.m, o.v])).slice(0, 16);
     return o;
   });
   var pc = publicConfig_(cfg);
@@ -267,7 +272,10 @@ function apiDiagnostico_() {
     columnas: ctx.headers,
     cuota: { usoHoyMs: Number(prop_('USO_MS_' + Utilities.formatDate(new Date(Date.now()), QC.TZ, 'yyyyMMdd')) || 0),
       presupuestoMs: QC.PRESUPUESTO_MS_DIA, disparadorMinutos: prop_('DISPARADOR_MINUTOS') || '',
-      disparadores: ScriptApp.getProjectTriggers().filter(function (t) { return t.getHandlerFunction() === 'revisarNuevasSolicitudes'; }).length }
+      disparadores: ScriptApp.getProjectTriggers().filter(function (t) { return t.getHandlerFunction() === 'revisarNuevasSolicitudes'; }).length },
+    erroresRecientes: erroresRecientes_(10),
+    respaldo: (function () { var f = filasRespaldos_().filter(function (r) { return r.RESULTADO === 'OK'; }).pop(); return f ? { fecha: f.FECHA, motivo: f.MOTIVO } : null; })(),
+    fcmConfigurado: !!prop_('FCM_SERVICE_ACCOUNT')
   };
 }
 
@@ -560,7 +568,7 @@ function aux_() {
 
 function ensureAuxSheets_(ss) {
   var spec = { REGISTROS: REG_COLS, HISTORIAL: HIST_COLS, CONFIG: ['CLAVE', 'VALOR'], LOG: ['FECHA', 'TIPO', 'DETALLE'],
-    RESPALDOS: RESP_COLS };
+    RESPALDOS: RESP_COLS, ALIAS: ALIAS_COLS };
   Object.keys(spec).forEach(function (name) {
     var sh = ss.getSheetByName(name);
     if (!sh) { sh = ss.insertSheet(name); sh.getRange(1, 1, 1, spec[name].length).setValues([spec[name]]); sh.setFrozenRows(1); }
@@ -790,6 +798,10 @@ function revisarNuevasSolicitudes() {
     try { tareasRemotas_(); } catch (e) { logAux_('TAREA_REMOTA_ERROR', String(e && e.stack || e)); }
     try { respaldoDiarioSiCorresponde_(); } catch (e) { logAux_('RESPALDO_ERROR', String(e && e.stack || e)); }
     escanearYNotificar_();
+    // v1.4.0: tareas livianas que se ejecutan como máximo una vez por día/turno (cada una aislada)
+    try { organizarRespaldosSiCorresponde_(); } catch (e) { logAux_('RESPALDO_ORGANIZACION_ERROR', String(e && e.message || e)); }
+    try { recordatorioPendientesSiCorresponde_(Date.now()); } catch (e) { logAux_('RECORDATORIO_ERROR', String(e && e.message || e)); }
+    try { correoSemanalSiCorresponde_(Date.now()); } catch (e) { logAux_('CORREO_RESPALDO_ERROR', String(e && e.message || e)); }
   } finally {
     sumarPresupuesto_(Date.now() - t0);
   }
@@ -963,20 +975,21 @@ function esPendienteNotif_(n) { return n === 'NO' || n === 'REINTENTO_1' || n ==
 function siguienteIntento_(n) { return n === 'NO' ? 'REINTENTO_1' : (n === 'REINTENTO_1' ? 'REINTENTO_2' : 'ERROR'); }
 
 /** Envía un mensaje FCM HTTP v1 al topic general. Devuelve {ok, detalle}; nunca lanza excepción. */
-function sendFcm_(title, body, data, tag) {
+function sendFcm_(title, body, data, tag, opts) {
+  opts = opts || {};
   try {
     var sa = JSON.parse(prop_('FCM_SERVICE_ACCOUNT'));
     var token = fcmAccessToken_(sa);
     var msg = {
       message: {
-        topic: QC.TOPIC,
+        topic: opts.topic || QC.TOPIC,
         notification: { title: title, body: body },
         data: data,
         android: {
           priority: 'HIGH',
           ttl: '86400s',
           notification: {
-            channel_id: QC.CANAL_ANDROID,
+            channel_id: opts.canal || QC.CANAL_ANDROID,
             icon: 'ic_stat_comesa',
             color: '#2E9E5B',
             tag: tag,
@@ -1171,7 +1184,8 @@ function tareasRemotas_() {
  * - Prueba de restauración (opcional): restaura la copia en OTRO Sheets nuevo y vuelve a comparar.
  *   Nunca se restaura sobre el original.
  * - Incluye una copia del HISTORIAL de liberaciones de la app (historial independiente).
- * - Registra cada respaldo en la hoja RESPALDOS de la base auxiliar. No borra respaldos.
+ * - Registra cada respaldo en la hoja RESPALDOS de la base auxiliar. v1.4.0: carpeta dedicada y retención
+ *   de 30 días (solo respaldos/pruebas de COMESA QC más antiguos van a la papelera; nunca el último íntegro).
  * ================================================================= */
 
 var RESPALDO_PREFIJO = 'COMESA QC - RESPALDO Calidad Solicitud de Liberacion ';
@@ -1210,6 +1224,8 @@ function respaldarOriginal_(motivo, opts) {
     var sello = Utilities.formatDate(new Date(Date.now()), QC.TZ, 'yyyy-MM-dd HHmm');
     var dst = SpreadsheetApp.create(RESPALDO_PREFIJO + sello + ' (' + motivo + ')');
     out.archivoId = dst.getId(); out.url = dst.getUrl();
+    try { moverA_(out.archivoId, carpetaRespaldos_()); }           // v1.4.0: carpeta dedicada (si falla, queda en Mi unidad)
+    catch (em) { out.detalle.push('No se movió a la carpeta de respaldos: ' + (em.message || em)); }
     dst.setSpreadsheetLocale(src.getSpreadsheetLocale());
     dst.setSpreadsheetTimeZone(src.getSpreadsheetTimeZone());
     var info = dst.getSheets()[0];
@@ -1280,6 +1296,7 @@ function respaldarOriginal_(motivo, opts) {
         if (huellaHoja_(r).md5 !== h.md5) rok = false;
       });
       out.restauracion = rok ? 'OK ' + rest.getId() : 'FALLÓ ' + rest.getId();
+      try { moverA_(rest.getId(), subcarpetaPruebas_()); } catch (em2) { out.detalle.push('Prueba no movida: ' + (em2.message || em2)); }
       if (!rok) out.detalle.push('La restauración de prueba no reproduce la copia');
     }
 
@@ -1311,6 +1328,8 @@ function respaldarOriginal_(motivo, opts) {
   } catch (e2) { out.detalle.push('No se pudo registrar en RESPALDOS: ' + e2); out.ok = false; }
   logAux_(out.ok ? 'RESPALDO_OK' : 'RESPALDO_FALLIDO', JSON.stringify(out));
   if (out.ok) setProp_('ULTIMO_RESPALDO_OK', String(Date.now()));
+  else alertaSistema_('RESPALDO FALLIDO (' + motivo + ')', 'El respaldo del Excel original no pudo completarse o verificarse: ' +
+    (out.detalle.join(' | ') || 'ver LOG').slice(0, 300), 'respaldo');
   return out;
 }
 
@@ -1325,7 +1344,8 @@ function respaldoDiarioSiCorresponde_() {
   var ultIntento = Number(prop_('ULTIMO_RESPALDO_INTENTO') || 0);
   if (Date.now() - ultIntento < 30 * 60 * 1000) return;
   setProp_('ULTIMO_RESPALDO_INTENTO', String(Date.now()));
-  respaldarOriginal_('DIARIO', { pruebaRestauracion: false });
+  var r = respaldarOriginal_('DIARIO', { pruebaRestauracion: false });
+  if (r.ok) { try { aplicarRetencion_(Date.now()); } catch (e) { logAux_('RESPALDO_RETENCION_ERROR', String(e && e.message || e)); } }
 }
 
 /** Actualiza el valor de una clave EXISTENTE en CONFIG (base auxiliar). */
@@ -1421,4 +1441,609 @@ function colLetter_(n) {
   var s = '';
   while (n > 0) { var m = (n - 1) % 26; s = String.fromCharCode(65 + m) + s; n = Math.floor((n - 1) / 26); }
   return s;
+}
+
+/* =================================================================
+ * v1.4.0 · DASHBOARD GERENCIAL (SOLO LECTURA)
+ * -----------------------------------------------------------------
+ * Una lectura del Excel original + agregación en el servidor. Al celular viajan unos KB.
+ * No escribe en el Excel ni en el registro (usa loadRegistry_, nunca syncRegistry_).
+ * Definiciones oficiales (no configurables desde la app):
+ *  · Universo del período = solicitudes completas (OT + código + cantidad) cuya FECHA (col. A) está en el período.
+ *  · % liberación = liberadas ÷ universo · % observación = observadas ÷ universo.
+ *  · Atendidas = estado Liberado u Observado con FECHA LIBERADO dentro del período.
+ *  · Antigüedad oficial = desde la fecha y hora DECLARADAS (col. A y B); la detección se informa aparte.
+ *  · Inspector = campo «LIBERADO POR»: variantes con las mismas letras se agrupan; sin dato → «SIN REGISTRO».
+ * ================================================================= */
+
+var ALIAS_COLS = ['TIPO', 'VARIANTE', 'NOMBRE_OFICIAL'];
+var DASH_CACHE_S = 60;
+var HORA_REAL_MOTIVO = 'HORA REAL DE REGISTRO NO VERIFICABLE: no hay activadores de auditoría autorizados; ' +
+  'Google Sheets no ofrece la hora de creación de cada fila (el historial de revisiones no identifica filas).';
+
+function apiDashboard_(p) {
+  p = p || {};
+  var filtros = {};
+  ['desde', 'hasta', 'proceso', 'inspector', 'cliente', 'estado', 'solicitante', 'ot'].forEach(function (k) {
+    filtros[k] = String(p[k] == null ? '' : p[k]).trim().slice(0, 80);
+  });
+  var cache = CacheService.getScriptCache();
+  var clave = 'dash_' + md5_(JSON.stringify([QC.VERSION, filtros])).slice(0, 20);
+  var hit = cache.get(clave);
+  if (hit) { var o = JSON.parse(hit); o.cache = true; return o; }
+  var out = calcularDashboard_(leerSolicitudesDashboard_(), filtros, Date.now());
+  var s = JSON.stringify(out);
+  if (s.length < 95000) cache.put(clave, s, DASH_CACHE_S);
+  return out;
+}
+
+function esFecha_(v) { return Object.prototype.toString.call(v) === '[object Date]' && !isNaN(v.getTime()); }
+
+/** Fecha de una celda: valor Date (preferido) o texto dd/mm[/aaaa] con el año de la hoja. */
+function fechaCelda_(val, txt, anio, tz) {
+  if (esFecha_(val)) {
+    var y = Number(Utilities.formatDate(val, tz, 'yyyy'));
+    if (y >= 2000) return { ymd: Utilities.formatDate(val, tz, 'yyyy-MM-dd'), ok: true };
+    return { ymd: '', ok: false };                                  // p. ej. una HORA escrita en la columna de fecha
+  }
+  var m = String(txt || '').trim().match(/^(\d{1,2})[\/\-.](\d{1,2})(?:[\/\-.](\d{2,4}))?$/);
+  if (!m) return { ymd: '', ok: false };
+  var a = m[3] ? Number(m[3]) : anio; if (a < 100) a += 2000;
+  var d = new Date(Date.UTC(a, Number(m[2]) - 1, Number(m[1])));
+  if (d.getUTCMonth() !== Number(m[2]) - 1 || d.getUTCDate() !== Number(m[1])) return { ymd: '', ok: false };
+  return { ymd: a + '-' + ('0' + m[2]).slice(-2) + '-' + ('0' + m[1]).slice(-2), ok: true };
+}
+
+/** Instante (ms) de una fecha yyyy-MM-dd y hora H:MM de Lima. Sin hora válida → 00:00 (horaOk=false). */
+function instanteLima_(ymd, hora) {
+  if (!ymd) return { ms: null, horaOk: false };
+  var p = ymd.split('-').map(Number);
+  var h = String(hora || '').trim().match(/^(\d{1,2})[:.](\d{2})/);
+  var hh = h ? Number(h[1]) : 0, mm = h ? Number(h[2]) : 0;
+  if (hh > 23 || mm > 59) { hh = 0; mm = 0; h = null; }
+  return { ms: Date.UTC(p[0], p[1] - 1, p[2], hh + 5, mm), horaOk: !!h };
+}
+
+function claveNombre_(s) { return norm_(s).replace(/ /g, ''); }
+
+function cargarAlias_() {
+  var out = { INSPECTOR: {}, PROCESO: {}, CLIENTE: {} };
+  try {
+    var sh = auxSheet_('ALIAS');
+    if (sh.getLastRow() < 2) return out;
+    sh.getRange(2, 1, sh.getLastRow() - 1, 3).getDisplayValues().forEach(function (r) {
+      var t = norm_(r[0]), v = r[1], n = String(r[2] || '').trim();
+      if (!out[t] || !v || !n) return;
+      out[t][t === 'INSPECTOR' ? claveNombre_(v) : norm_(v)] = n;
+    });
+  } catch (e) { /* sin alias: se usa la normalización determinista */ }
+  return out;
+}
+
+function leerSolicitudesDashboard_() {
+  var ctx = loadSource_({ soloMostrados: true });
+  var F = ctx.fields, cfg = getConfig_();
+  var tz = ctx.ss.getSpreadsheetTimeZone() || QC.TZ;
+  var n = ctx.lastRow - ctx.headerRow;
+  var colVals = function (f) {                                     // solo 2 columnas con getValues (fechas reales)
+    if (F[f] == null || n <= 0) return [];
+    return ctx.sheet.getRange(ctx.headerRow + 1, F[f] + 1, n, 1).getValues().map(function (r) { return r[0]; });
+  };
+  var vF = colVals('FECHA'), vFL = colVals('FECHA_LIB');
+  var reg = {};
+  loadRegistry_().forEach(function (r) { if (r.ESTADO_REG === 'ACTIVO') reg[r.FILA] = r; });
+  var pend = String(cfg.ESTADOS_PENDIENTES).split(';').map(norm_);
+  var lib = norm_(cfg.ESTADO_LIBERADO), obs = norm_(cfg.ESTADO_OBSERVADO);
+  var anio = /^\d{4}$/.test(ctx.sheetName) ? Number(ctx.sheetName) : Number(Utilities.formatDate(new Date(Date.now()), QC.TZ, 'yyyy'));
+  var sol = [];
+  ctx.rows.forEach(function (r) {
+    if (!r.ready) return;
+    var d = r.display, i = r.fila - ctx.headerRow - 1;
+    var v = function (f) { return F[f] == null ? '' : String(d[F[f]] == null ? '' : d[F[f]]).trim(); };
+    var e = norm_(v('ESTADO'));
+    var estado = e === lib ? 'LIBERADO' : (e === obs ? 'OBSERVADO' : (pend.indexOf(e) >= 0 ? 'PENDIENTE' : 'OTRO'));
+    var fe = fechaCelda_(vF[i], v('FECHA'), anio, tz), fl = fechaCelda_(vFL[i], v('FECHA_LIB'), anio, tz);
+    var rec = reg[r.fila];
+    sol.push({
+      fila: r.fila, ot: v('OT'), item: v('ITEM'), codigo: v('CODIGO'), descripcion: v('DESCRIPCION').slice(0, 140),
+      cliente: v('CLIENTE'), proceso: v('PROCESO'), solicitante: v('SOLICITADO_POR'),
+      estado: estado, estadoTxt: v('ESTADO'),
+      fecha: fe.ymd, fechaTxt: v('FECHA'), hora: v('HORA_SOL'),
+      fechaLib: fl.ymd, fechaLibTxt: v('FECHA_LIB'), horaLib: v('HORA_LIB'),
+      insp: v('LIB_POR'), cantObs: toNum_(v('CANT_OBS')) > 0,
+      detectado: rec ? String(rec.DETECTADO_LIMA || '') : '', base: !rec || rec.NOTIFICADO === 'BASE'
+    });
+  });
+  return {
+    sol: sol, alias: cargarAlias_(),
+    fuente: { archivo: ctx.ss.getName(), id: ctx.ss.getId(), hoja: ctx.sheetName, ultimaFila: ctx.lastRow, modo: modo_() },
+    leidoMs: Date.now()
+  };
+}
+
+/** Cálculo PURO de indicadores (probado contra un cálculo independiente en Python). */
+function calcularDashboard_(data, f, nowMs) {
+  f = f || {};
+  var alias = data.alias || { INSPECTOR: {}, PROCESO: {}, CLIENTE: {} };
+  var H = 3600000;
+  var hoy = Utilities.formatDate(new Date(nowMs), QC.TZ, 'yyyy-MM-dd');
+  // Nombres: clave determinista + nombre visible (alias oficial o variante más frecuente)
+  var nombres = { INSPECTOR: {}, PROCESO: {}, CLIENTE: {}, SOLICITANTE: {} };
+  function clave(tipo, s) { return !s ? '' : (tipo === 'INSPECTOR' || tipo === 'SOLICITANTE' ? claveNombre_(s) : norm_(s)); }
+  data.sol.forEach(function (s) {
+    [['INSPECTOR', s.insp], ['PROCESO', s.proceso], ['CLIENTE', s.cliente], ['SOLICITANTE', s.solicitante]].forEach(function (x) {
+      var k = clave(x[0], x[1]); if (!k) return;
+      var m = nombres[x[0]][k] = nombres[x[0]][k] || {};
+      m[x[1]] = (m[x[1]] || 0) + 1;
+    });
+    s.kI = clave('INSPECTOR', s.insp); s.kP = clave('PROCESO', s.proceso); s.kC = clave('CLIENTE', s.cliente);
+    s.kS = clave('SOLICITANTE', s.solicitante);
+    var di = instanteLima_(s.fecha, s.hora); s.declMs = di.ms; s.horaOk = di.horaOk;
+    var li = instanteLima_(s.fechaLib, s.horaLib); s.libMs = li.ms; s.horaLibOk = li.horaOk;
+    s.detMs = s.detectado ? instanteLima_(s.detectado.slice(0, 10), s.detectado.slice(11, 16)).ms : null;
+  });
+  function visible(tipo, k) {
+    if (!k) return tipo === 'INSPECTOR' ? 'SIN REGISTRO' : 'SIN DATO';
+    if (alias[tipo] && alias[tipo][k]) return alias[tipo][k];
+    var m = nombres[tipo][k] || {}, best = '', bn = -1;
+    Object.keys(m).forEach(function (n) { if (m[n] > bn) { bn = m[n]; best = n; } });
+    return best || k;
+  }
+  var enRango = function (ymd) { return !!ymd && (!f.desde || ymd >= f.desde) && (!f.hasta || ymd <= f.hasta); };
+  var hayPeriodo = !!(f.desde || f.hasta);
+  var base = function (s) {
+    return (!f.proceso || s.kP === f.proceso) && (!f.inspector || s.kI === f.inspector) && (!f.cliente || s.kC === f.cliente) &&
+      (!f.estado || s.estado === f.estado) && (!f.solicitante || s.kS === f.solicitante) &&
+      (!f.ot || s.ot.toUpperCase().indexOf(f.ot.toUpperCase()) >= 0);
+  };
+  var filtradas = data.sol.filter(base);
+  var universo = filtradas.filter(function (s) { return hayPeriodo ? enRango(s.fecha) : true; });
+  var cuenta = function (arr, fn) { var c = 0; arr.forEach(function (x) { if (fn(x)) c++; }); return c; };
+  var pct = function (a, b) { return b ? Math.round(a / b * 1000) / 10 : 0; };
+  var edadH = function (s) { var t = s.declMs != null ? s.declMs : s.detMs; return t == null ? null : (nowMs - t) / H; };
+
+  var lib = cuenta(universo, function (s) { return s.estado === 'LIBERADO'; });
+  var obs = cuenta(universo, function (s) { return s.estado === 'OBSERVADO'; });
+  var pen = cuenta(universo, function (s) { return s.estado === 'PENDIENTE'; });
+  var atendidas = filtradas.filter(function (s) {
+    return (s.estado === 'LIBERADO' || s.estado === 'OBSERVADO') && (hayPeriodo ? enRango(s.fechaLib) : !!s.fechaLib);
+  });
+  var tiempos = atendidas.filter(function (s) { return s.declMs != null && s.horaOk && s.libMs != null && s.horaLibOk; })
+    .map(function (s) { return (s.libMs - s.declMs) / H; });
+  var tiemposOk = tiempos.filter(function (h) { return h >= 0; }).sort(function (a, b) { return a - b; });
+  var prom = tiemposOk.length ? tiemposOk.reduce(function (a, b) { return a + b; }, 0) / tiemposOk.length : null;
+  var mediana = tiemposOk.length ? tiemposOk[Math.floor((tiemposOk.length - 1) / 2)] : null;
+
+  // Pendientes actuales (todas las fechas, con los demás filtros) → antigüedad desde lo DECLARADO
+  var pendAct = filtradas.filter(function (s) { return s.estado === 'PENDIENTE'; }).map(function (s) {
+    var e = edadH(s);
+    return { fila: s.fila, ot: s.ot, item: s.item, codigo: s.codigo, descripcion: s.descripcion, cliente: s.cliente,
+      proceso: visible('PROCESO', s.kP), solicitante: s.solicitante, fecha: s.fechaTxt, hora: s.hora, detectado: s.detectado,
+      horas: e == null ? null : Math.round(e * 10) / 10,
+      horasDeteccion: s.detMs == null ? null : Math.round((nowMs - s.detMs) / H * 10) / 10,
+      origenEdad: s.declMs != null ? (s.horaOk ? 'DECLARADA' : 'DECLARADA_SIN_HORA') : (s.detMs != null ? 'DETECCION' : 'SIN_DATO') };
+  }).sort(function (a, b) { return (b.horas || 0) - (a.horas || 0); });
+  var tramo = function (h) { return h == null ? 'SIN_DATO' : (h < 24 ? 'MENOS_24' : (h < 48 ? 'H24_48' : (h < 72 ? 'H48_72' : 'MAS_72'))); };
+  var tramos = { MENOS_24: 0, H24_48: 0, H48_72: 0, MAS_72: 0, SIN_DATO: 0 };
+  pendAct.forEach(function (p) { p.tramo = tramo(p.horas); tramos[p.tramo]++; });
+  var antiguasPeriodo = cuenta(universo, function (s) { var e = edadH(s); return s.estado === 'PENDIENTE' && e != null && e >= 48; });
+
+  // Agrupadores
+  function agrupar(arr, keyFn, nameFn) {
+    var m = {};
+    arr.forEach(function (s) { var k = keyFn(s); (m[k] = m[k] || { k: k, n: nameFn(s), total: 0, LIBERADO: 0, OBSERVADO: 0, PENDIENTE: 0, OTRO: 0 }); m[k].total++; m[k][s.estado]++; });
+    return Object.keys(m).map(function (k) { return m[k]; }).sort(function (a, b) { return b.total - a.total || (a.n < b.n ? -1 : 1); });
+  }
+  function semana(ymd) {                                            // lunes de la semana (ISO)
+    var p = ymd.split('-').map(Number), d = new Date(Date.UTC(p[0], p[1] - 1, p[2]));
+    var w = (d.getUTCDay() + 6) % 7; d.setUTCDate(d.getUTCDate() - w);
+    return d.toISOString().slice(0, 10);
+  }
+  function serie(arr, fechaFn, gran) {
+    var m = {};
+    arr.forEach(function (s) { var y = fechaFn(s); if (!y) return; var k = gran === 'dia' ? y : (gran === 'semana' ? semana(y) : y.slice(0, 7)); m[k] = (m[k] || 0) + 1; });
+    var ks = Object.keys(m).sort();
+    if (gran === 'dia' && ks.length) {                              // días consecutivos (máx. 92) con ceros explícitos
+      var out = [], d0 = new Date(ks[0] + 'T00:00:00Z'), d1 = new Date(ks[ks.length - 1] + 'T00:00:00Z');
+      if ((d1 - d0) / 86400000 <= 92) {
+        for (var d = d0; d <= d1; d = new Date(d.getTime() + 86400000)) { var k = d.toISOString().slice(0, 10); out.push({ k: k, v: m[k] || 0 }); }
+        return out;
+      }
+      ks = ks.slice(-92);
+    }
+    return ks.map(function (k) { return { k: k, v: m[k] }; });
+  }
+  var liberadasAt = atendidas.filter(function (s) { return s.estado === 'LIBERADO'; });
+  var observadasAt = atendidas.filter(function (s) { return s.estado === 'OBSERVADO'; });
+  var fLib = function (s) { return s.fechaLib; };
+  var todasLib = filtradas.filter(function (s) { return s.estado === 'LIBERADO'; });
+  var todasObs = filtradas.filter(function (s) { return s.estado === 'OBSERVADO'; });
+
+  var insp = agrupar(liberadasAt, function (s) { return s.kI; }, function (s) { return visible('INSPECTOR', s.kI); })
+    .map(function (g) { return { k: g.k, n: g.n, v: g.total, conRegistro: !!g.k }; });
+  var clientes = agrupar(universo, function (s) { return s.kC; }, function (s) { return visible('CLIENTE', s.kC); });
+  var topCli = clientes.slice(0, 10);
+  if (clientes.length > 10) {
+    var otros = { k: '__OTROS__', n: 'OTROS (' + (clientes.length - 10) + ' clientes)', total: 0, LIBERADO: 0, OBSERVADO: 0, PENDIENTE: 0, OTRO: 0 };
+    clientes.slice(10).forEach(function (c) { ['total', 'LIBERADO', 'OBSERVADO', 'PENDIENTE', 'OTRO'].forEach(function (x) { otros[x] += c[x]; }); });
+    topCli.push(otros);
+  }
+
+  // Trazabilidad temporal: la hora REAL no es verificable; se compara lo DECLARADO con la DETECCIÓN
+  var conDet = universo.filter(function (s) { return !s.base && s.detMs != null && s.declMs != null && s.horaOk; })
+    .map(function (s) { return { ot: s.ot, codigo: s.codigo, solicitante: s.solicitante, cliente: s.cliente, proceso: visible('PROCESO', s.kP),
+      declarada: s.fechaTxt + ' ' + s.hora, detectado: s.detectado, difMin: Math.round((s.detMs - s.declMs) / 60000) }; })
+    .sort(function (a, b) { return Math.abs(b.difMin) - Math.abs(a.difMin); });
+  var difs = conDet.map(function (x) { return x.difMin; });
+  var auditoria = {
+    horaRealVerificadas: 0, horaRealNoVerificables: universo.length, motivo: HORA_REAL_MOTIVO,
+    comparadas: conDet.length,
+    mayor30: cuenta(difs, function (d) { return d > 30; }), mayor60: cuenta(difs, function (d) { return d > 60; }),
+    mayor120: cuenta(difs, function (d) { return d > 120; }),
+    negativas: cuenta(difs, function (d) { return d < 0; }),
+    promedioMin: difs.length ? Math.round(difs.reduce(function (a, b) { return a + b; }, 0) / difs.length) : null,
+    distribucion: [['0–30 min', function (d) { return d >= 0 && d <= 30; }], ['30–60 min', function (d) { return d > 30 && d <= 60; }],
+      ['1–2 h', function (d) { return d > 60 && d <= 120; }], ['> 2 h', function (d) { return d > 120; }], ['Declarada posterior', function (d) { return d < 0; }]]
+      .map(function (x) { return { k: x[0], v: cuenta(difs, x[1]) }; }),
+    lista: conDet.slice(0, 30),
+    nota: 'Diferencia = hora de DETECCIÓN por COMESA QC − hora DECLARADA por Operaciones (columnas A y B). No es la hora real de registro.'
+  };
+
+  var calidad = {
+    atendidasSinFechaLib: cuenta(filtradas, function (s) { return (s.estado === 'LIBERADO' || s.estado === 'OBSERVADO') && !s.fechaLib; }),
+    fechaLibInvalida: cuenta(filtradas, function (s) { return s.fechaLibTxt && !s.fechaLib; }),
+    fechaSolicitudInvalida: cuenta(filtradas, function (s) { return !s.fecha; }),
+    fechaSolicitudFutura: cuenta(filtradas, function (s) { return s.fecha && s.fecha > hoy; }),
+    liberadasSinInspector: cuenta(filtradas, function (s) { return s.estado === 'LIBERADO' && !s.kI; }),
+    estadoNoReconocido: cuenta(filtradas, function (s) { return s.estado === 'OTRO'; }),
+    variantesInspector: Object.keys(nombres.INSPECTOR).reduce(function (a, k) { return a + Object.keys(nombres.INSPECTOR[k]).length; }, 0),
+    inspectoresAgrupados: Object.keys(nombres.INSPECTOR).length,
+    sinHoraSolicitud: cuenta(filtradas, function (s) { return s.fecha && !s.horaOk; }),
+    tiemposNegativos: tiempos.length - tiemposOk.length
+  };
+  var opciones = function (tipo, campo) {
+    var m = {};
+    data.sol.forEach(function (s) { var k = s[campo]; if (k) m[k] = (m[k] || 0) + 1; });
+    return Object.keys(m).map(function (k) { return { k: k, n: visible(tipo, k), c: m[k] }; }).sort(function (a, b) { return b.c - a.c; });
+  };
+  return {
+    ok: true, version: QC.VERSION, modo: data.fuente.modo,
+    generado: fechaLima_(nowMs), corte: fechaLima_(data.leidoMs),
+    fuente: data.fuente, filtros: f, periodo: { desde: f.desde || '', hasta: f.hasta || '', todo: !hayPeriodo },
+    definiciones: {
+      universo: 'Solicitudes completas (OT, código y cantidad) con FECHA de solicitud (col. A) dentro del período.',
+      pctLiberacion: 'Liberadas ÷ total de solicitudes del período.',
+      pctObservacion: 'Observadas ÷ total de solicitudes del período.',
+      atendidas: 'Liberadas u observadas cuya FECHA LIBERADO está dentro del período.',
+      antiguedad: 'Horas transcurridas desde la fecha y hora DECLARADAS (col. A y B). Si falta la hora se usa 00:00.',
+      pendientesAntiguas: 'Pendientes del período con 48 h o más desde lo declarado.',
+      inspector: 'Campo LIBERADO POR del Excel. Variantes con las mismas letras se agrupan; sin dato = SIN REGISTRO.',
+      tiempoAtencion: 'Desde fecha/hora declarada hasta FECHA y HORA LIBERADO (solo filas con ambas horas válidas).'
+    },
+    kpi: {
+      total: universo.length, liberadas: lib, observadas: obs, pendientes: pen,
+      otros: universo.length - lib - obs - pen,
+      pctLiberacion: pct(lib, universo.length), pctObservacion: pct(obs, universo.length),
+      liberadasConObsParcial: cuenta(universo, function (s) { return s.estado === 'LIBERADO' && s.cantObs; }),
+      pendientesAntiguas: antiguasPeriodo, atendidasPeriodo: atendidas.length,
+      tiempoAtencionPromH: prom == null ? null : Math.round(prom * 10) / 10,
+      tiempoAtencionMedianaH: mediana == null ? null : Math.round(mediana * 10) / 10,
+      tiempoAtencionMuestra: tiemposOk.length
+    },
+    graficos: {
+      estados: ['LIBERADO', 'OBSERVADO', 'PENDIENTE', 'OTRO'].map(function (e) { return { k: e, v: cuenta(universo, function (s) { return s.estado === e; }) }; }),
+      liberacionesDia: serie(liberadasAt, fLib, 'dia'),
+      liberacionesSemana: serie(liberadasAt, fLib, 'semana'),
+      liberacionesMes: serie(liberadasAt, fLib, 'mes'),
+      tendenciaMes: serie(todasLib, fLib, 'mes'),
+      tendenciaObservadasMes: serie(todasObs, fLib, 'mes'),
+      porInspector: insp,
+      porProceso: agrupar(universo, function (s) { return s.kP; }, function (s) { return visible('PROCESO', s.kP); }).slice(0, 12),
+      porCliente: topCli,
+      antiguedad: [['MENOS_24', '< 24 h'], ['H24_48', '24–48 h'], ['H48_72', '48–72 h'], ['MAS_72', '> 72 h'], ['SIN_DATO', 'Sin fecha']]
+        .map(function (x) { return { k: x[0], n: x[1], v: tramos[x[0]] }; }),
+      observadasSemana: serie(observadasAt, fLib, 'semana'),
+      observadasMes: serie(observadasAt, fLib, 'mes')
+    },
+    pendientes: { total: pendAct.length, tramos: tramos, lista: pendAct.slice(0, 200) },
+    auditoria: auditoria, calidad: calidad,
+    opciones: { procesos: opciones('PROCESO', 'kP'), inspectores: opciones('INSPECTOR', 'kI'),
+      clientes: opciones('CLIENTE', 'kC'), solicitantes: opciones('SOLICITANTE', 'kS'),
+      estados: ['LIBERADO', 'OBSERVADO', 'PENDIENTE', 'OTRO'] }
+  };
+}
+
+/* =================================================================
+ * v1.4.0 · CENTRO DE SEGURIDAD Y RESPALDOS
+ * -----------------------------------------------------------------
+ * Drive REST v3 con el token del propio proyecto (alcance drive.file: solo archivos creados por
+ * COMESA QC). Nunca toca el Excel original. Mover = cambiar de carpeta (no borra). Retención: solo
+ * respaldos y pruebas de restauración de COMESA QC con más de 30 días van a la PAPELERA
+ * (recuperable 30 días). El último respaldo íntegro jamás se elimina. No existe restauración
+ * automática: restaurar es un procedimiento manual, autorizado y verificado.
+ * ================================================================= */
+
+var RESP_CARPETA = 'COMESA QC – Respaldos';
+var RESP_SUBCARPETA = 'Pruebas de restauración';
+var RESP_RETENCION_DIAS = 30;
+var PRUEBA_PREFIJO = 'COMESA QC - PRUEBA DE RESTAURACION ';
+var MIME_CARPETA = 'application/vnd.google-apps.folder';
+
+function driveApi_(method, path, query, body) {
+  var qs = query ? '?' + Object.keys(query).map(function (k) { return k + '=' + encodeURIComponent(query[k]); }).join('&') : '';
+  var o = { method: method, headers: { Authorization: 'Bearer ' + ScriptApp.getOAuthToken() }, muteHttpExceptions: true };
+  if (body) { o.contentType = 'application/json'; o.payload = JSON.stringify(body); }
+  var r = UrlFetchApp.fetch('https://www.googleapis.com/drive/v3/' + path + qs, o);
+  var c = r.getResponseCode(), t = r.getContentText();
+  if (c >= 300) throw qcErr_('DRIVE_' + c, 'Drive ' + method.toUpperCase() + ' ' + path.split('?')[0] + ' → HTTP ' + c + ': ' + String(t).slice(0, 200));
+  return t ? JSON.parse(t) : {};
+}
+
+function crearCarpeta_(nombre, padre) {
+  var b = { name: nombre, mimeType: MIME_CARPETA,
+    description: 'Respaldos automáticos de COMESA QUALITY CONTROL. No editar. Restaurar solo mediante procedimiento autorizado.' };
+  if (padre) b.parents = [padre];
+  return driveApi_('post', 'files', { fields: 'id' }, b).id;
+}
+
+/** Carpeta dedicada (se crea una sola vez). */
+function carpetaRespaldos_() {
+  var id = prop_('CARPETA_RESPALDOS');
+  if (id) {
+    try { var f = driveApi_('get', 'files/' + id, { fields: 'id,trashed' }); if (!f.trashed) return id; } catch (e) { /* se recrea */ }
+  }
+  id = crearCarpeta_(RESP_CARPETA, null);
+  setProp_('CARPETA_RESPALDOS', id);
+  setProp_('CARPETA_PRUEBAS', crearCarpeta_(RESP_SUBCARPETA, id));
+  logAux_('RESPALDO_CARPETA', 'Carpeta dedicada creada: https://drive.google.com/drive/folders/' + id);
+  return id;
+}
+
+function subcarpetaPruebas_() {
+  var raiz = carpetaRespaldos_(), id = prop_('CARPETA_PRUEBAS');
+  if (id) { try { if (!driveApi_('get', 'files/' + id, { fields: 'trashed' }).trashed) return id; } catch (e) { /* se recrea */ } }
+  id = crearCarpeta_(RESP_SUBCARPETA, raiz); setProp_('CARPETA_PRUEBAS', id); return id;
+}
+
+/** Mueve (no copia ni borra) un archivo de COMESA QC a la carpeta indicada. */
+function moverA_(fileId, carpeta) {
+  var f = driveApi_('get', 'files/' + fileId, { fields: 'parents,trashed' });
+  if (f.trashed) return false;
+  var padres = f.parents || [];
+  if (padres.length === 1 && padres[0] === carpeta) return false;
+  var q = { addParents: carpeta, fields: 'id' };
+  var quitar = padres.filter(function (x) { return x !== carpeta; });
+  if (quitar.length) q.removeParents = quitar.join(',');
+  driveApi_('patch', 'files/' + fileId, q, {});
+  return true;
+}
+
+function filasRespaldos_() {
+  var rs = auxSheet_('RESPALDOS');
+  if (rs.getLastRow() < 2) return [];
+  return rs.getRange(2, 1, rs.getLastRow() - 1, RESP_COLS.length).getDisplayValues().map(function (r) {
+    var o = {}; RESP_COLS.forEach(function (k, i) { o[k] = r[i]; }); return o;
+  });
+}
+function idPrueba_(rest) { var m = String(rest || '').match(/^(?:OK|FALLÓ) (\S+)/); return m ? m[1] : ''; }
+
+/** Una vez: ordena los respaldos existentes (raíz de Mi unidad) dentro de la carpeta dedicada. */
+function organizarRespaldosSiCorresponde_() {
+  if (prop_('RESPALDOS_ORGANIZADOS') === QC.VERSION) return;
+  var raiz = carpetaRespaldos_(), sub = subcarpetaPruebas_(), movidos = 0, errores = [];
+  filasRespaldos_().forEach(function (r) {
+    [[r.ARCHIVO_ID, raiz], [idPrueba_(r.RESTAURACION), sub]].forEach(function (x) {
+      if (!x[0]) return;
+      try { if (moverA_(x[0], x[1])) movidos++; } catch (e) { errores.push(x[0] + ': ' + e.message); }
+    });
+  });
+  logAux_(errores.length ? 'RESPALDO_ORGANIZACION_PARCIAL' : 'RESPALDO_ORGANIZACION',
+    movidos + ' archivo(s) movido(s) a «' + RESP_CARPETA + '» (no se eliminó ninguno)' + (errores.length ? ' | ' + errores.join(' | ') : ''));
+  if (!errores.length) setProp_('RESPALDOS_ORGANIZADOS', QC.VERSION);
+}
+
+/** Retención: conserva todo lo de los últimos 30 días; lo anterior va a la papelera (nunca el último íntegro). */
+function aplicarRetencion_(nowMs) {
+  var limite = nowMs - RESP_RETENCION_DIAS * 86400000;
+  var ok = filasRespaldos_().filter(function (r) { return r.RESULTADO === 'OK'; });
+  var proteger = ok.length ? ok[ok.length - 1].ARCHIVO_ID : '';
+  var enviados = [];
+  [carpetaRespaldos_(), subcarpetaPruebas_()].forEach(function (carpeta) {
+    var tok = '';
+    do {
+      var q = { q: "'" + carpeta + "' in parents and trashed=false", fields: 'nextPageToken,files(id,name,createdTime,mimeType)', pageSize: 200 };
+      if (tok) q.pageToken = tok;
+      var r = driveApi_('get', 'files', q);
+      (r.files || []).forEach(function (f) {
+        if (f.mimeType === MIME_CARPETA || f.id === proteger) return;
+        if (f.name.indexOf(RESPALDO_PREFIJO) !== 0 && f.name.indexOf(PRUEBA_PREFIJO) !== 0) return;  // solo archivos de COMESA QC
+        if (Date.parse(f.createdTime) >= limite) return;
+        driveApi_('patch', 'files/' + f.id, { fields: 'id' }, { trashed: true });
+        enviados.push(f.name);
+      });
+      tok = r.nextPageToken || '';
+    } while (tok);
+  });
+  if (enviados.length) logAux_('RESPALDO_RETENCION', enviados.length + ' archivo(s) con más de ' + RESP_RETENCION_DIAS +
+    ' días enviados a la papelera (recuperables 30 días): ' + enviados.join(', '));
+  return enviados.length;
+}
+
+function tamanoArchivo_(id) {
+  try { var f = driveApi_('get', 'files/' + id, { fields: 'quotaBytesUsed,size' }); return Number(f.size || f.quotaBytesUsed || 0) || null; }
+  catch (e) { return null; }
+}
+
+function apiRespaldos_() {
+  var filas = filasRespaldos_();
+  var ok = filas.filter(function (r) { return r.RESULTADO === 'OK'; });
+  var ult = filas[filas.length - 1] || null, ultOk = ok[ok.length - 1] || null;
+  var conPrueba = filas.filter(function (r) { return /^(OK|FALLÓ) /.test(r.RESTAURACION); });
+  var ultPrueba = conPrueba[conPrueba.length - 1] || null;
+  var out = {
+    ok: true, version: QC.VERSION, generado: nowIso_(),
+    carpeta: null, propietario: '', disponibles: null, errores: [],
+    ultimo: ult && { fecha: ult.FECHA, motivo: ult.MOTIVO, resultado: ult.RESULTADO, url: ult.URL, legible: ult.LEGIBLE,
+      filas: ult.FILAS, huella: ult.HUELLA_MD5, detalle: ult.DETALLE },
+    ultimoOk: ultOk && { fecha: ultOk.FECHA, motivo: ultOk.MOTIVO, url: ultOk.URL, archivoId: ultOk.ARCHIVO_ID, filas: ultOk.FILAS,
+      huella: ultOk.HUELLA_MD5, tamanoBytes: tamanoArchivo_(ultOk.ARCHIVO_ID) },
+    ultimaPruebaRestauracion: ultPrueba && { fecha: ultPrueba.FECHA, resultado: ultPrueba.RESTAURACION.indexOf('OK') === 0 ? 'OK' : 'FALLÓ',
+      archivoId: idPrueba_(ultPrueba.RESTAURACION) },
+    ultimaVerificacion: JSON.parse(prop_('RESPALDO_ULT_VERIF') || 'null'),
+    registrados: filas.length, registradosOk: ok.length,
+    historial: filas.slice(-15).reverse().map(function (r) {
+      return { fecha: r.FECHA, motivo: r.MOTIVO, resultado: r.RESULTADO, url: r.URL, legible: r.LEGIBLE,
+        restauracion: r.RESTAURACION.split(' ')[0] || '', segundos: r.SEGUNDOS };
+    }),
+    politica: {
+      diario: 'Automático todos los días desde las 22:00 (Lima); reintenta cada 30 min si falla.',
+      retencionDias: RESP_RETENCION_DIAS,
+      retencion: 'Se conservan todos los respaldos de los últimos ' + RESP_RETENCION_DIAS + ' días. Los más antiguos van a la papelera de Drive (recuperables 30 días más). El último respaldo íntegro nunca se elimina.',
+      integridad: 'Huella MD5 de cada celda (fórmulas) y de los valores mostrados; se compara con el original al crear y al verificar.',
+      original: 'El respaldo es un archivo NUEVO; el Excel original solo se lee. No existe restauración automática.',
+      restauracion: 'Procedimiento manual, autorizado y verificado: abrir el respaldo → pestaña → «Copiar en» → hoja destino nueva; verificar huellas antes de usarla.'
+    },
+    correoSemanal: estadoCorreo_(),
+    original: { id: QC.SHEET_ID_ORIGINAL, modo: modo_() }
+  };
+  try {
+    var id = carpetaRespaldos_();
+    var c = driveApi_('get', 'files/' + id, { fields: 'id,name,owners(emailAddress,displayName),webViewLink' });
+    var own = (c.owners || [])[0] || {};
+    out.propietario = own.emailAddress || '';
+    out.carpeta = { id: id, nombre: c.name, url: c.webViewLink || ('https://drive.google.com/drive/folders/' + id),
+      ubicacion: 'Google Drive › Mi unidad' + (own.emailAddress ? ' (' + own.emailAddress + ')' : '') + ' › ' + c.name,
+      organizada: prop_('RESPALDOS_ORGANIZADOS') === QC.VERSION };
+    var n = 0, tok = '';
+    do {
+      var q = { q: "'" + id + "' in parents and trashed=false and mimeType!='" + MIME_CARPETA + "'", fields: 'nextPageToken,files(id)', pageSize: 200 };
+      if (tok) q.pageToken = tok;
+      var r = driveApi_('get', 'files', q); n += (r.files || []).length; tok = r.nextPageToken || '';
+    } while (tok);
+    out.disponibles = n;
+  } catch (e) { out.errores.push(String(e.message || e)); }
+  try {
+    var o = SpreadsheetApp.openById(QC.SHEET_ID_ORIGINAL);
+    out.original.nombre = o.getName(); out.original.conectado = true;
+  } catch (e2) { out.original.conectado = false; out.errores.push('Excel original: ' + e2.message); }
+  out.independiente = out.correoSemanal.estado === 'OK';
+  out.advertenciaIndependencia = out.independiente ? '' :
+    'Los respaldos están en la MISMA cuenta de Google que el backend (una sola cuenta). La copia independiente semanal por correo aún no está activa: ' + out.correoSemanal.detalle;
+  return out;
+}
+
+/** Verifica (solo lectura) que el último respaldo íntegro siga coincidiendo con sus huellas registradas. */
+function apiVerificarRespaldo_() {
+  var ok = filasRespaldos_().filter(function (r) { return r.RESULTADO === 'OK'; });
+  var r = ok[ok.length - 1];
+  var res = { fecha: nowIso_(), respaldo: r ? r.FECHA : '', archivoId: r ? r.ARCHIVO_ID : '', hojas: [], resultado: 'SIN RESPALDOS' };
+  if (r) {
+    try {
+      var ss = SpreadsheetApp.openById(r.ARCHIVO_ID);
+      var todo = true;
+      var rx = /(.+?) F=([0-9a-f]{32})(?: V=([0-9a-f]{32}))?(?: |$)/g, m;
+      while ((m = rx.exec(String(r.HUELLA_MD5))) !== null) {
+        var sh = ss.getSheetByName(m[1]), sv = ss.getSheetByName(m[1] + ' (VALORES)');
+        var hf = sh ? huellaHoja_(sh).md5 : '', hv = sv ? huellaValores_(sv).md5 : '';
+        var okF = hf === m[2], okV = !m[3] || hv === m[3];
+        if (!okF || !okV) todo = false;
+        res.hojas.push({ hoja: m[1], formulas: okF ? 'COINCIDE' : 'NO COINCIDE', valores: m[3] ? (okV ? 'COINCIDE' : 'NO COINCIDE') : 'NO REGISTRADO' });
+      }
+      res.resultado = res.hojas.length && todo ? 'VERIFICADO' : 'NO COINCIDE';
+    } catch (e) { res.resultado = 'ERROR'; res.detalle = String(e.message || e); }
+  }
+  setProp_('RESPALDO_ULT_VERIF', JSON.stringify(res));
+  logAux_(res.resultado === 'VERIFICADO' ? 'RESPALDO_VERIFICADO' : 'RESPALDO_VERIFICACION_FALLIDA', JSON.stringify(res));
+  if (res.resultado !== 'VERIFICADO') alertaSistema_('VERIFICACIÓN DE RESPALDO: ' + res.resultado,
+    'El último respaldo (' + res.respaldo + ') no pasó la verificación de integridad. Revise Seguridad y copias de respaldo.', 'verif');
+  return { ok: true, verificacion: res };
+}
+
+/* ---------- Copia independiente semanal por correo (requiere autorizar el envío de correo) ---------- */
+
+function estadoCorreo_() {
+  var cfg = getConfig_();
+  var dest = String(cfg.RESPALDO_CORREO || '').trim();
+  var e = JSON.parse(prop_('CORREO_ESTADO') || 'null');
+  if (!dest) return { estado: 'NO CONFIGURADO', destino: '', detalle: 'falta indicar el correo destino (CONFIG → RESPALDO_CORREO).' };
+  var enmasc = dest.replace(/^(.{2}).*(@.*)$/, '$1***$2');
+  if (!e) return { estado: 'PENDIENTE', destino: enmasc, detalle: 'se enviará el próximo lunes desde las 07:00.' };
+  return { estado: e.ok ? 'OK' : 'ERROR', destino: enmasc, ultimo: e.fecha, sha256: e.sha256 || '',
+    detalle: e.ok ? 'último envío ' + e.fecha : (e.detalle || 'error') };
+}
+
+function correoSemanalSiCorresponde_(nowMs) {
+  var cfg = getConfig_();
+  var dest = String(cfg.RESPALDO_CORREO || '').trim();
+  if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(dest)) return;
+  var d = new Date(nowMs);
+  if (Utilities.formatDate(d, QC.TZ, 'u') !== '1' || Number(Utilities.formatDate(d, QC.TZ, 'H')) < 7) return;
+  var semana = Utilities.formatDate(d, QC.TZ, 'yyyy-MM-dd');
+  if (prop_('CORREO_SEMANA') === semana) return;
+  if (nowMs - Number(prop_('CORREO_INTENTO') || 0) < 6 * 3600000) return;   // como máximo un intento cada 6 h
+  setProp_('CORREO_INTENTO', String(nowMs));
+  var ok = filasRespaldos_().filter(function (r) { return r.RESULTADO === 'OK'; });
+  var r = ok[ok.length - 1];
+  var est = { fecha: nowIso_(), ok: false };
+  try {
+    if (!r) throw new Error('no hay respaldo íntegro para enviar');
+    var resp = UrlFetchApp.fetch('https://www.googleapis.com/drive/v3/files/' + r.ARCHIVO_ID +
+      '/export?mimeType=' + encodeURIComponent('application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'),
+      { headers: { Authorization: 'Bearer ' + ScriptApp.getOAuthToken() }, muteHttpExceptions: true });
+    if (resp.getResponseCode() !== 200) throw new Error('exportación HTTP ' + resp.getResponseCode());
+    var blob = resp.getBlob().setName('COMESA_QC_Respaldo_' + r.FECHA.slice(0, 10) + '.xlsx');
+    var sha = Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, blob.getBytes())
+      .map(function (b) { var h = (b & 0xff).toString(16); return h.length === 1 ? '0' + h : h; }).join('');
+    MailApp.sendEmail({ to: dest, subject: 'COMESA QC · Copia independiente semanal del Excel de PCP (' + r.FECHA.slice(0, 10) + ')',
+      body: 'Copia semanal independiente generada automáticamente por COMESA QUALITY CONTROL.\n\nRespaldo: ' + r.FECHA + ' (' + r.MOTIVO +
+        ')\nHuellas: ' + r.HUELLA_MD5 + '\nSHA-256 del adjunto: ' + sha + '\n\nNo responda este correo.', attachments: [blob] });
+    est.ok = true; est.sha256 = sha; setProp_('CORREO_SEMANA', semana);
+    logAux_('CORREO_RESPALDO_OK', 'Copia semanal enviada a ' + dest + ' · SHA-256 ' + sha);
+  } catch (e) {
+    est.detalle = /permiso|permission|authoriz|autoriz/i.test(String(e)) ?
+      'falta autorizar el envío de correo en el proyecto Apps Script (procedimiento en el informe).' : String(e.message || e);
+    logAux_('CORREO_RESPALDO_ERROR', est.detalle);
+  }
+  setProp_('CORREO_ESTADO', JSON.stringify(est));
+}
+
+/* ---------- Alertas del sistema y recordatorios (un aviso por evento; nunca masivos) ---------- */
+
+function alertaSistema_(titulo, cuerpo, clave) {
+  try {
+    var k = 'ALERTA_' + clave + '_' + Utilities.formatDate(new Date(Date.now()), QC.TZ, 'yyyyMMdd');
+    if (prop_(k) || !prop_('FCM_SERVICE_ACCOUNT')) return;
+    setProp_(k, '1');
+    var r = sendFcm_(titulo, cuerpo, { tipo: 'alerta', clave: clave }, 'alerta_' + clave, { topic: 'alertas_sistema', canal: 'alertas_sistema' });
+    logAux_(r.ok ? 'ALERTA_ENVIADA' : 'ALERTA_ERROR', titulo + (r.ok ? '' : ' | ' + r.detalle));
+  } catch (e) { logAux_('ALERTA_ERROR', String(e)); }
+}
+
+/** 08:00 y 14:00 (Lima): UN aviso resumen si hay pendientes con 48 h o más (tema «recordatorios»). */
+function recordatorioPendientesSiCorresponde_(nowMs) {
+  var d = new Date(nowMs), h = Number(Utilities.formatDate(d, QC.TZ, 'H'));
+  if (h !== 8 && h !== 14) return;
+  var turno = Utilities.formatDate(d, QC.TZ, 'yyyy-MM-dd') + '-' + h;
+  if (prop_('RECORDATORIO_TURNO') === turno || !prop_('FCM_SERVICE_ACCOUNT')) return;
+  setProp_('RECORDATORIO_TURNO', turno);
+  var dash = calcularDashboard_(leerSolicitudesDashboard_(), {}, nowMs);
+  var viejos = dash.pendientes.lista.filter(function (p) { return p.horas != null && p.horas >= 48; });
+  if (!viejos.length) { logAux_('RECORDATORIO', 'Sin pendientes de 48 h o más (' + turno + ')'); return; }
+  var lineas = viejos.slice(0, 3).map(function (p) { return 'OT ' + p.ot + ' · ' + p.codigo + ' · ' + Math.floor(p.horas / 24) + ' d ' + Math.round(p.horas % 24) + ' h'; });
+  if (viejos.length > 3) lineas.push('… y ' + (viejos.length - 3) + ' más');
+  var r = sendFcm_(viejos.length + (viejos.length === 1 ? ' SOLICITUD PENDIENTE' : ' SOLICITUDES PENDIENTES') + ' CON MÁS DE 48 H',
+    lineas.join('\n'), { tipo: 'recordatorio', cantidad: String(viejos.length) }, 'recordatorio_' + turno, { topic: 'recordatorios', canal: 'recordatorios' });
+  logAux_(r.ok ? 'RECORDATORIO' : 'RECORDATORIO_ERROR', viejos.length + ' pendientes ≥ 48 h (' + turno + ')' + (r.ok ? '' : ' | ' + r.detalle));
+}
+
+/** Errores recientes del LOG (para Diagnóstico). Sin credenciales. */
+function erroresRecientes_(n) {
+  try {
+    var sh = auxSheet_('LOG'), last = sh.getLastRow();
+    if (last < 2) return [];
+    var take = Math.min(last - 1, 300);
+    return sh.getRange(last - take + 1, 1, take, 3).getDisplayValues()
+      .filter(function (r) { return /ERROR|FALL|RECHAZ/.test(r[1]); }).slice(-n).reverse()
+      .map(function (r) { return { fecha: r[0], tipo: r[1], detalle: String(r[2]).replace(/(key|token|private_key|Bearer)[^,\s]*/gi, '[oculto]').slice(0, 240) }; });
+  } catch (e) { return []; }
 }
