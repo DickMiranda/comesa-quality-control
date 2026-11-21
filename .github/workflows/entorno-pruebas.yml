@@ -1,0 +1,54 @@
+# ENTORNO DE PRUEBAS de COMESA QC: un proyecto Apps Script SEPARADO que trabaja sobre la COPIA de
+# prueba del Excel (nunca sobre el original ni sobre el proyecto de producción).
+#
+#  1.ª ejecución (sin script_id): crea el proyecto «COMESA QC PRUEBAS» y publica el código.
+#  Siguientes: publica el código en el script_id indicado.
+#  Luego, UNA vez, el responsable abre el editor y ejecuta instalarPruebas() (autoriza permisos).
+#  La medición se detiene sola a las 3 horas (la cuota diaria de activadores es de la cuenta).
+name: Entorno de pruebas
+
+on:
+  workflow_dispatch:
+    inputs:
+      script_id:
+        description: 'ID del proyecto Apps Script de PRUEBAS (vacío = crear uno nuevo)'
+        type: string
+        default: ''
+
+env:
+  SCRIPT_ID_PRODUCCION: 1RJiOwHL846c4zd7QcLWaCMhgUyFhszrSr-2aVDq9EyqGglXdJQvAgYzB
+
+jobs:
+  pruebas:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+      - name: Instalar clasp
+        env:
+          CLASPRC_JSON: ${{ secrets.CLASPRC_JSON }}
+        run: |
+          [ -n "$CLASPRC_JSON" ] || { echo "::error::Falta el secreto CLASPRC_JSON"; exit 1; }
+          npm install -g @google/clasp@2.4.2 >/dev/null
+          printf '%s' "$CLASPRC_JSON" > ~/.clasprc.json && chmod 600 ~/.clasprc.json
+      - name: Crear o ubicar el proyecto de PRUEBAS
+        env:
+          SID: ${{ inputs.script_id }}
+        run: |
+          mkdir -p gas && cp backend/Code.gs backend/appsscript.json gas/ && cd gas
+          if [ "$SID" = "$SCRIPT_ID_PRODUCCION" ]; then echo "::error::Ese es el proyecto de PRODUCCIÓN: no se usa para pruebas."; exit 1; fi
+          if [ -z "$SID" ]; then
+            clasp create --type standalone --title "COMESA QC PRUEBAS (no es producción)" --rootDir . 2>&1 | tee ../create.log
+            SID=$(python3 -c "import json;print(json.load(open('.clasp.json'))['scriptId'])")
+            cp backend/appsscript.json . 2>/dev/null || cp ../backend/appsscript.json .
+          else
+            printf '{"scriptId":"%s"}' "$SID" > .clasp.json
+          fi
+          [ "$SID" != "$SCRIPT_ID_PRODUCCION" ] || { echo "::error::ID de producción"; exit 1; }
+          clasp push -f
+          echo "SCRIPT_ID_PRUEBAS=$SID"
+          echo "### Entorno de pruebas" >> "$GITHUB_STEP_SUMMARY"
+          echo "- Proyecto: \`$SID\`" >> "$GITHUB_STEP_SUMMARY"
+          echo "- Editor: https://script.google.com/d/$SID/edit → ejecutar **instalarPruebas** una vez" >> "$GITHUB_STEP_SUMMARY"
