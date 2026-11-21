@@ -22,10 +22,17 @@ final navKey = GlobalKey<NavigatorState>();
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  appState.medidor; // inicia el cronómetro del arranque (solo medición)
   await Push.initCore(); // Firebase + handler de segundo plano (antes de runApp)
   appState.pushDisponible = Push.disponible;
-  await appState.init();
+  await appState.init(); // v1.5.1: solo preferencias pequeñas; la caché ya no bloquea la pantalla
   runApp(const ComesaQcApp());
+  // v1.5.1: después de dibujar la primera pantalla se cargan los datos guardados (en un isolate)
+  // y recién entonces empieza la sincronización con el servidor.
+  WidgetsBinding.instance.addPostFrameCallback((_) {
+    appState.medidor.marcarPrimeraPantalla();
+    appState.cargarDatosLocales();
+  });
   // Canal, permiso Android 13+, topic y toques en notificaciones: no bloquean el arranque.
   Push.init(
     activo: appState.pushActivo,
@@ -72,8 +79,9 @@ class ComesaQcApp extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    // v1.5.1: solo se redibuja con cambios de apariencia (antes, con cada sincronización).
     return ListenableBuilder(
-      listenable: appState,
+      listenable: appState.apariencia,
       builder: (context, _) => MaterialApp(
         title: 'COMESA QUALITY CONTROL',
         debugShowCheckedModeBanner: false,
@@ -145,6 +153,7 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
     if (appState.prefs.modalPendientes) {
       await mostrarResumenPendientes(context, onVerPendientes: () => _ir(1));
     }
+    await appState.cacheLista; // v1.5.1: «primera vez» se decide con la caché ya leída
     if (!mounted) return;
     if (appState.prefs.ultimaVersionVista != kAppVersion) {
       final primera = appState.prefs.ultimaVersionVista.isEmpty && appState.data == null;

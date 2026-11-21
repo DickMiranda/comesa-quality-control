@@ -44,9 +44,11 @@ class DashboardScreen extends StatelessWidget {
               padding: const EdgeInsets.only(bottom: 24),
               children: [
                 const SyncBanner(),
-                if (d == null && !appState.loading)
+                if (d == null && (appState.loading || appState.cargandoCache))
+                  _cargando(context)
+                else if (d == null)
                   _vacio(context)
-                else if (d != null) ...[
+                else ...[
                   _encabezado(context, d),
                   Padding(
                     padding: const EdgeInsets.symmetric(horizontal: 8),
@@ -128,6 +130,22 @@ class DashboardScreen extends StatelessWidget {
     );
   }
 
+  /// v1.5.1: primera descarga (o lectura de la caché) en curso: la pantalla ya es utilizable.
+  Widget _cargando(BuildContext context) => Padding(
+        padding: const EdgeInsets.all(32),
+        child: Column(children: [
+          const SizedBox(height: 8),
+          const CircularProgressIndicator(),
+          const SizedBox(height: 16),
+          Text(
+            appState.cargandoCache
+                ? 'Cargando datos guardados en el teléfono…'
+                : 'Descargando las solicitudes del servidor por primera vez.\nPuede tardar unos segundos.',
+            textAlign: TextAlign.center,
+          ),
+        ]),
+      );
+
   Widget _vacio(BuildContext context) => Padding(
         padding: const EdgeInsets.all(32),
         child: Column(children: [
@@ -152,6 +170,9 @@ class _Kpi extends StatelessWidget {
   final VoidCallback onTap;
   const _Kpi(this.label, this.value, this.icon, this.color, this.onTap);
 
+  /// v1.5.1: cifra de datos guardados que el servidor aún no confirmó.
+  bool get _sinConfirmar => appState.datosSinConfirmar;
+
   @override
   Widget build(BuildContext context) {
     return Card(
@@ -168,7 +189,16 @@ class _Kpi extends StatelessWidget {
               const SizedBox(width: 6),
               Expanded(child: Text(label, style: const TextStyle(fontWeight: FontWeight.w600), overflow: TextOverflow.ellipsis)),
             ]),
-            Text('$value', style: Theme.of(context).textTheme.headlineMedium?.copyWith(fontWeight: FontWeight.w800)),
+            Row(crossAxisAlignment: CrossAxisAlignment.end, children: [
+              Text('$value', style: Theme.of(context).textTheme.headlineMedium?.copyWith(fontWeight: FontWeight.w800)),
+              if (_sinConfirmar) ...[
+                const SizedBox(width: 6),
+                const Padding(
+                  padding: EdgeInsets.only(bottom: 6),
+                  child: Text('sin confirmar', style: TextStyle(fontSize: 11, color: ambar, fontWeight: FontWeight.w600)),
+                ),
+              ],
+            ]),
           ]),
         ),
       ),

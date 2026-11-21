@@ -1,5 +1,7 @@
 // v1.4.0 · Resumen automático de solicitudes pendientes al abrir la app.
 // Solo LEE los datos ya sincronizados: abrir o cerrar la ventana no modifica ninguna solicitud.
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 
 import '../main.dart';
@@ -33,12 +35,38 @@ Color colorAntiguedad(Duration? d) {
   return rojo;
 }
 
+/// Espera (sin bloquear la interfaz) lo necesario para abrir el resumen. Máximo 60 s.
+Future<void> esperarParaResumen({Duration maximo = const Duration(seconds: 60)}) async {
+  bool listo() {
+    if (appState.cargandoCache) return false;
+    if (appState.sync.ultimaOk != null || appState.sync.estado != EstadoConexion.inicial) return true;
+    final d = appState.data;
+    return d != null && d.contar(EstadoQC.pendiente) > 0;
+  }
+
+  if (listo()) return;
+  final c = Completer<void>();
+  void escuchar() {
+    if (listo() && !c.isCompleted) c.complete();
+  }
+
+  appState.addListener(escuchar);
+  try {
+    await c.future.timeout(maximo, onTimeout: () {});
+  } finally {
+    appState.removeListener(escuchar);
+  }
+}
+
 /// Muestra el resumen. Si no hay pendientes confirmadas por el servidor: aviso discreto (sin ventana).
 Future<void> mostrarResumenPendientes(BuildContext context, {required VoidCallback onVerPendientes}) async {
-  // Espera breve a la primera sincronización (máx. 8 s) para no mostrar datos viejos si hay red.
-  for (var i = 0; i < 40 && appState.sync.ultimaOk == null && appState.sync.estado == EstadoConexion.inicial; i++) {
-    await Future<void>.delayed(const Duration(milliseconds: 200));
-  }
+  // v1.5.1: ya no hay espera fija de 8 s. La pantalla Inicio está disponible desde el primer
+  // momento; aquí solo se decide CUÁNDO abrir el resumen, sin bloquear nada:
+  //  · con pendientes en los datos guardados → se abre enseguida, rotulado «sin confirmar»,
+  //    y se actualiza solo cuando responde el servidor;
+  //  · sin datos o con cero pendientes guardadas → se espera la primera respuesta del servidor
+  //    (o el primer fallo), porque un «cero» sin confirmar no se anuncia como «todo al día».
+  await esperarParaResumen();
   if (!context.mounted) return;
   final modo = modoResumen(data: appState.data, confirmadoConServidor: appState.sync.ultimaOk != null, sincronizando: appState.loading);
   if (modo == ModoResumen.sinPendientesConfirmado) {
@@ -175,11 +203,23 @@ class _EstadoDatos extends StatelessWidget {
     final s = appState.sync;
     final enLinea = s.estado == EstadoConexion.enLinea;
     final (icono, color, texto) = descripcionEstado(appState);
-    final txt = enLinea
-        ? 'Datos del servidor de producción · ${texto.replaceFirst('En línea · ', 'actualizado ')}'
-        : (s.ultimaOk != null
-            ? 'Sin conexión · últimos datos válidos de ${horaCorta(s.ultimaOk!)}'
-            : (appState.data != null ? 'Sin conexión · datos guardados en el teléfono (sin confirmar)' : texto));
+    // v1.5.1: se distingue «sincronizando» de «sin conexión» y se muestra la fecha y hora de los
+    // datos guardados. Nunca se presenta como actualizado algo que el servidor no confirmó.
+    final String txt;
+    if (enLinea) {
+      txt = 'Datos del servidor de producción · ${texto.replaceFirst('En línea · ', 'actualizado ')}';
+    } else if (s.ultimaOk != null) {
+      txt = 'Sin conexión · últimos datos válidos de ${horaCorta(s.ultimaOk!)}';
+    } else if (appState.data != null) {
+      final fh = fechaHoraDatos(appState.datosConfirmadosEn);
+      txt = s.estado == EstadoConexion.error
+          ? 'Problema con el servidor · datos guardados del $fh (sin confirmar)'
+          : (s.sincronizando || s.estado == EstadoConexion.inicial
+              ? 'Datos guardados del $fh · sin confirmar · sincronizando…'
+              : 'Sin conexión · datos guardados del $fh (sin confirmar)');
+    } else {
+      txt = texto;
+    }
     return Container(
       width: double.infinity,
       color: color.withOpacity(.12),

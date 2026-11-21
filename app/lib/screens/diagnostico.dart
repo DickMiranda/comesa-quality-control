@@ -15,6 +15,7 @@ import '../push.dart';
 import '../state.dart';
 import '../theme.dart';
 import '../widgets/estado_sync.dart';
+import '../widgets/tiempos_arranque.dart';
 
 /// Quita cualquier rastro de credenciales de un texto antes de mostrarlo o exportarlo.
 String sinCredenciales(String s, {String? appKey}) {
@@ -148,6 +149,7 @@ class _DiagnosticoScreenState extends State<DiagnosticoScreen> {
           ]),
         ),
         if (d?['escaneo'] is Map) _Cuota(e: Map<String, dynamic>.from(d!['escaneo'] as Map)),
+        const TiemposArranque(), // v1.5.1
         Card(
           child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
             const ListTile(title: Text('ERRORES RECIENTES', style: TextStyle(fontWeight: FontWeight.w800, fontSize: 12.5))),

@@ -123,7 +123,8 @@ class Solicitud {
   final String modificado;
   late final EstadoQC estado;
   late final Categoria categoria;
-  late final String textoBusqueda;
+  /// v1.5.1: se calcula la primera vez que se busca (no al cargar las 2 764 filas).
+  late final String textoBusqueda = normalizar(v.join(' '));
 
   Solicitud({
     required this.id,
@@ -235,7 +236,6 @@ class SheetData {
     for (final s in data.filas) {
       s.estado = data._estadoDe(s);
       s.categoria = data._categoriaDe(s);
-      s.textoBusqueda = normalizar(s.v.join(' '));
     }
     return data;
   }
@@ -247,22 +247,31 @@ class SheetData {
     return s.v[i].trim();
   }
 
+  // v1.5.1: estados de la configuración normalizados una sola vez (antes, una vez por fila).
+  late final Set<String> _pendientesNorm = config.estadosPendientes.map(normalizar).toSet();
+  late final String _observadoNorm = normalizar(config.estadoObservado);
+  late final String _liberadoNorm = normalizar(config.estadoLiberado);
+  late final List<String> _fundicionNorm =
+      config.palabrasFundicion.where((k) => k.isNotEmpty).map(normalizar).toList();
+  late final List<String> _metalmecanicaNorm =
+      config.palabrasMetalmecanica.where((k) => k.isNotEmpty).map(normalizar).toList();
+
   EstadoQC _estadoDe(Solicitud s) {
     final e = normalizar(val(s, 'ESTADO'));
-    if (config.estadosPendientes.map(normalizar).contains(e)) {
+    if (_pendientesNorm.contains(e)) {
       return EstadoQC.pendiente;
     }
-    if (e == normalizar(config.estadoObservado)) return EstadoQC.observado;
-    if (e == normalizar(config.estadoLiberado)) return EstadoQC.liberado;
+    if (e == _observadoNorm) return EstadoQC.observado;
+    if (e == _liberadoNorm) return EstadoQC.liberado;
     return EstadoQC.otro;
   }
 
   Categoria _categoriaDe(Solicitud s) {
     final p = normalizar(val(s, 'PROCESO'));
-    if (config.palabrasFundicion.any((k) => k.isNotEmpty && p.contains(normalizar(k)))) {
+    if (_fundicionNorm.any(p.contains)) {
       return Categoria.fundicion;
     }
-    if (config.palabrasMetalmecanica.any((k) => k.isNotEmpty && p.contains(normalizar(k)))) {
+    if (_metalmecanicaNorm.any(p.contains)) {
       return Categoria.metalmecanica;
     }
     return Categoria.otros;

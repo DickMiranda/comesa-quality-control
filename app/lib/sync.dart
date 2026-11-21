@@ -96,6 +96,8 @@ class SyncEngine {
     required this.alAplicar,
     this.cancelar,
     this.alCambiar,
+    this.listo,
+    this.alTerminar,
     this.intervalo = const Duration(seconds: 60),
     this.esperaInicial = const Duration(seconds: 5),
     this.esperaMaxima = const Duration(minutes: 5),
@@ -103,9 +105,18 @@ class SyncEngine {
   }) : reloj = reloj ?? DateTime.now;
 
   final Consulta consultar;
-  final void Function(Map<String, dynamic> raw, bool filasCambiaron) alAplicar;
+  /// Aplica los datos recibidos. v1.5.1: puede ser asíncrono (los datos se construyen fuera del
+  /// hilo de la interfaz); la sincronización se da por confirmada SOLO cuando termina.
+  final FutureOr<void> Function(Map<String, dynamic> raw, bool filasCambiaron) alAplicar;
   final void Function()? cancelar;
   final void Function()? alCambiar;
+
+  /// v1.5.1: se espera antes de cada consulta (p. ej. a que termine de cargar la caché local),
+  /// para que la primera consulta sea incremental y nunca se descarte la caché por adelantarse.
+  final Future<void> Function()? listo;
+
+  /// v1.5.1: resultado de cada consulta (no se llama si se canceló). Solo para medir.
+  final void Function(bool ok, {bool completo, bool critico})? alTerminar;
   final Duration intervalo, esperaInicial, esperaMaxima;
   final DateTime Function() reloj;
 
@@ -180,10 +191,14 @@ class SyncEngine {
     sincronizando = true;
     alCambiar?.call();
     try {
+      if (listo != null) await listo!();
       final r = await consultar(raw?['datosVersion'] as String?);
       consultas++;
       if (r['ok'] != true) throw ApiException('${r['code'] ?? 'ERROR'}', '${r['message'] ?? 'Error del servidor'}');
       final (nuevo, cambiaron) = aplicarRespuesta(raw, r);
+      // v1.5.1: primero se aplican los datos; solo después se marcan como confirmados
+      // (nunca se muestra «En línea» con los datos anteriores todavía en pantalla).
+      await alAplicar(nuevo, cambiaron);
       raw = nuevo;
       fallos = 0;
       _respuestasInvalidas = 0;
@@ -191,7 +206,7 @@ class SyncEngine {
       ultimoFallo = null;
       estado = EstadoConexion.enLinea;
       ultimaOk = reloj();
-      alAplicar(nuevo, cambiaron);
+      alTerminar?.call(true, completo: r['filas'] is List);
       // Si el delta no correspondía a nuestra versión, pedir la completa enseguida.
       _programar(nuevo['datosVersion'] == null ? esperaInicial : intervalo);
     } catch (e) {
@@ -202,6 +217,7 @@ class SyncEngine {
         case TipoFallo.critico:
           errorCritico = e is ApiException ? e.message : '$e';
           estado = EstadoConexion.error;
+          alTerminar?.call(false, critico: true);
           _programar(esperaMaxima);
         case TipoFallo.transitorio:
           fallos++;
@@ -213,6 +229,7 @@ class SyncEngine {
           } else {
             estado = EstadoConexion.sinConexion;
           }
+          alTerminar?.call(false, critico: estado == EstadoConexion.error);
           _programar(esperaPara(fallos));
       }
     } finally {

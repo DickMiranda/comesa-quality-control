@@ -1,0 +1,358 @@
+// COPIA LITERAL de lib/models.dart de v1.5.0 (main c0ac1d1). Solo para comparar tiempos en
+// test/arranque_bench_test.dart. No se usa en la app.
+// ignore_for_file: type=lint
+// Modelos del visor inteligente: todo se construye a partir de los encabezados
+// que entrega el backend; no hay posiciones de columna fijas en la app.
+
+enum EstadoQC { pendiente, liberado, observado, otro }
+
+enum Categoria { fundicion, metalmecanica, otros }
+
+/// Normaliza texto: mayúsculas, sin tildes, solo letras/números y espacios.
+String normalizar(String? s) {
+  const map = {
+    'Á': 'A', 'É': 'E', 'Í': 'I', 'Ó': 'O', 'Ú': 'U', 'Ü': 'U', 'Ñ': 'N',
+    'á': 'A', 'é': 'E', 'í': 'I', 'ó': 'O', 'ú': 'U', 'ü': 'U', 'ñ': 'N',
+  };
+  final b = StringBuffer();
+  for (final ch in (s ?? '').split('')) {
+    b.write(map[ch] ?? ch);
+  }
+  return b
+      .toString()
+      .toUpperCase()
+      .replaceAll(RegExp(r'[^A-Z0-9]+'), ' ')
+      .trim();
+}
+
+/// Convierte "1,922.00" o "7" en número; devuelve null si no es numérico.
+double? parseNum(String? s) {
+  final t = (s ?? '').trim().replaceAll(',', '');
+  if (t.isEmpty) return null;
+  return double.tryParse(t);
+}
+
+String fmtNum(double n) =>
+    n == n.roundToDouble() ? n.toInt().toString() : n.toStringAsFixed(2);
+
+class ColumnInfo {
+  final int indice;
+  final String nombre;
+  final String? campo;
+  ColumnInfo(this.indice, this.nombre, this.campo);
+  factory ColumnInfo.fromJson(Map<String, dynamic> j) => ColumnInfo(
+      (j['indice'] as num).toInt(), '${j['nombre']}', j['campo'] as String?);
+}
+
+class SheetConfig {
+  final List<String> inspectores;
+  final String estadoLiberado;
+  final String estadoObservado;
+  final List<String> estadosPendientes;
+  final List<String> palabrasFundicion;
+  final List<String> palabrasMetalmecanica;
+  /// v1.5.0 · Horario de avisos ordinarios (lo define el administrador en CONFIG; solo lectura en la app).
+  final HorarioNotif horario;
+
+  SheetConfig({
+    required this.inspectores,
+    required this.estadoLiberado,
+    required this.estadoObservado,
+    required this.estadosPendientes,
+    required this.palabrasFundicion,
+    required this.palabrasMetalmecanica,
+    this.horario = const HorarioNotif(),
+  });
+
+  static List<String> _list(dynamic v) =>
+      (v as List? ?? const []).map((e) => '$e').toList();
+
+  factory SheetConfig.fromJson(Map<String, dynamic> j) => SheetConfig(
+        inspectores: _list(j['inspectores']),
+        estadoLiberado: '${j['estadoLiberado'] ?? 'Liberado'}',
+        estadoObservado: '${j['estadoObservado'] ?? 'Observado'}',
+        estadosPendientes: _list(j['estadosPendientes']),
+        palabrasFundicion: _list(j['palabrasFundicion']),
+        palabrasMetalmecanica: _list(j['palabrasMetalmecanica']),
+        horario: HorarioNotif.fromJson(j['horarioNotificaciones']),
+      );
+}
+
+class HorarioNotif {
+  final String inicio, fin, zona, advertencia;
+  final bool informado;   // false si el backend es anterior a v1.5.0
+  const HorarioNotif({this.inicio = '07:00', this.fin = '18:00', this.zona = 'America/Lima', this.advertencia = '', this.informado = false});
+  factory HorarioNotif.fromJson(dynamic j) {
+    if (j is! Map) return const HorarioNotif();
+    return HorarioNotif(
+      inicio: '${j['inicio'] ?? '07:00'}',
+      fin: '${j['fin'] ?? '18:00'}',
+      zona: '${j['zona'] ?? 'America/Lima'}',
+      advertencia: '${j['advertencia'] ?? ''}',
+      informado: true,
+    );
+  }
+  static int _min(String s) {
+    final m = RegExp(r'^(\d{1,2}):(\d{2})$').firstMatch(s);
+    return m == null ? -1 : int.parse(m.group(1)!) * 60 + int.parse(m.group(2)!);
+  }
+
+  /// ¿Se envían avisos ordinarios en este momento? [lima] = hora local de Lima.
+  bool enHorario(DateTime lima) {
+    final m = lima.hour * 60 + lima.minute;
+    return m >= _min(inicio) && m < _min(fin);
+  }
+
+  /// Próximo inicio del horario (hora de Lima).
+  DateTime proximoInicio(DateTime lima) {
+    final i = _min(inicio);
+    final hoy = DateTime(lima.year, lima.month, lima.day, i ~/ 60, i % 60);
+    return lima.hour * 60 + lima.minute < i ? hoy : hoy.add(const Duration(days: 1));
+  }
+}
+
+class Solicitud {
+  final String? id;
+  final int fila;
+  final String huella;
+  final bool lista;
+  final bool nuevo;
+  final List<String> v;
+  /// Fecha-hora (Lima, 'yyyy-MM-dd HH:mm:ss') en que el sistema detectó la solicitud por primera vez.
+  final String detectado;
+  /// true si la solicitud ya existía cuando se estableció la línea base de producción.
+  final bool lineaBase;
+  /// Última modificación del contenido detectada por el backend (Lima). Vacío si no hubo.
+  final String modificado;
+  late final EstadoQC estado;
+  late final Categoria categoria;
+  late final String textoBusqueda;
+
+  Solicitud({
+    required this.id,
+    required this.fila,
+    required this.huella,
+    required this.lista,
+    required this.nuevo,
+    required this.v,
+    this.detectado = '',
+    this.lineaBase = false,
+    this.modificado = '',
+  });
+}
+
+/// Minutos entre la fecha/hora escrita por PCP (columnas A y B) y la detección del sistema.
+/// null si la hora del Excel no se puede interpretar. Ambas horas son de Lima.
+int? retrasoDeteccion(String fechaExcel, String horaExcel, String detectado) {
+  final f = RegExp(r'^(\d{1,2})[/\-.](\d{1,2})(?:[/\-.](\d{2,4}))?').firstMatch(fechaExcel.trim());
+  final h = RegExp(r'^(\d{1,2})[:.](\d{2})').firstMatch(horaExcel.trim());
+  final d = RegExp(r'^(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2})').firstMatch(detectado.trim());
+  if (f == null || h == null || d == null) return null;
+  final det = DateTime.utc(int.parse(d.group(1)!), int.parse(d.group(2)!), int.parse(d.group(3)!),
+      int.parse(d.group(4)!), int.parse(d.group(5)!));
+  var anio = f.group(3) != null ? int.parse(f.group(3)!) : det.year;
+  if (anio < 100) anio += 2000;
+  var ex = DateTime.utc(anio, int.parse(f.group(2)!), int.parse(f.group(1)!), int.parse(h.group(1)!), int.parse(h.group(2)!));
+  if (f.group(3) == null && ex.difference(det).inDays > 30) {
+    ex = DateTime.utc(anio - 1, ex.month, ex.day, ex.hour, ex.minute);
+  }
+  return det.difference(ex).inMinutes;
+}
+
+String textoRetraso(int? min) {
+  if (min == null) return 'No calculable (hora del Excel no registrada)';
+  if (min < 0) return 'La hora del Excel es posterior a la detección (${-min} min)';
+  if (min < 60) return '$min min';
+  return '${min ~/ 60} h ${min % 60} min';
+}
+
+class SheetData {
+  final String version;
+  final String modo;
+  final String serverTime;
+  final String hojaNombre;
+  final List<ColumnInfo> columnas;
+  final Map<String, int> campos;
+  final List<String> advertencias;
+  final bool escrituraHabilitada;
+  final List<String> faltantesEscritura;
+  final SheetConfig config;
+  int liberacionesHoy;
+  final String? datosVersion;
+  final List<Solicitud> filas;
+
+  SheetData._({
+    required this.version,
+    required this.modo,
+    required this.serverTime,
+    required this.hojaNombre,
+    required this.columnas,
+    required this.campos,
+    required this.advertencias,
+    required this.escrituraHabilitada,
+    required this.faltantesEscritura,
+    required this.config,
+    required this.liberacionesHoy,
+    required this.filas,
+    this.datosVersion,
+  });
+
+  factory SheetData.fromJson(Map<String, dynamic> j) {
+    final campos = <String, int>{};
+    (j['campos'] as Map? ?? {}).forEach((k, v) => campos['$k'] = (v as num).toInt());
+    final cols = (j['columnas'] as List? ?? [])
+        .map((e) => ColumnInfo.fromJson(Map<String, dynamic>.from(e as Map)))
+        .toList();
+    final cfg = SheetConfig.fromJson(
+        Map<String, dynamic>.from(j['config'] as Map? ?? const {}));
+    final hoja = Map<String, dynamic>.from(j['hoja'] as Map? ?? const {});
+    final data = SheetData._(
+      version: '${j['backend'] ?? j['version'] ?? ''}',
+      modo: '${j['modo'] ?? ''}',
+      serverTime: '${j['serverTime'] ?? ''}',
+      hojaNombre: '${hoja['nombre'] ?? ''}',
+      columnas: cols,
+      campos: campos,
+      advertencias: SheetConfig._list(j['advertencias']),
+      escrituraHabilitada: j['escrituraHabilitada'] == true,
+      faltantesEscritura: SheetConfig._list(j['faltantesEscritura']),
+      config: cfg,
+      liberacionesHoy:
+          ((j['resumen'] as Map?)?['liberacionesHoy'] as num?)?.toInt() ?? 0,
+      datosVersion: j['datosVersion'] as String?,
+      filas: (j['filas'] as List? ?? []).map((e) {
+        final m = Map<String, dynamic>.from(e as Map);
+        return Solicitud(
+          id: m['id'] as String?,
+          fila: (m['fila'] as num).toInt(),
+          huella: '${m['huella'] ?? ''}',
+          lista: m['lista'] == true,
+          nuevo: m['nuevo'] == true,
+          v: (m['v'] as List).map((x) => '${x ?? ''}').toList(),
+          detectado: '${m['d'] ?? ''}',
+          lineaBase: m['b'] == true,
+          modificado: '${m['m'] ?? ''}',
+        );
+      }).toList(),
+    );
+    for (final s in data.filas) {
+      s.estado = data._estadoDe(s);
+      s.categoria = data._categoriaDe(s);
+      s.textoBusqueda = normalizar(s.v.join(' '));
+    }
+    return data;
+  }
+
+  /// Valor de un campo lógico (OT, CODIGO, ...). Vacío si la columna no existe.
+  String val(Solicitud s, String campo) {
+    final i = campos[campo];
+    if (i == null || i >= s.v.length) return '';
+    return s.v[i].trim();
+  }
+
+  EstadoQC _estadoDe(Solicitud s) {
+    final e = normalizar(val(s, 'ESTADO'));
+    if (config.estadosPendientes.map(normalizar).contains(e)) {
+      return EstadoQC.pendiente;
+    }
+    if (e == normalizar(config.estadoObservado)) return EstadoQC.observado;
+    if (e == normalizar(config.estadoLiberado)) return EstadoQC.liberado;
+    return EstadoQC.otro;
+  }
+
+  Categoria _categoriaDe(Solicitud s) {
+    final p = normalizar(val(s, 'PROCESO'));
+    if (config.palabrasFundicion.any((k) => k.isNotEmpty && p.contains(normalizar(k)))) {
+      return Categoria.fundicion;
+    }
+    if (config.palabrasMetalmecanica.any((k) => k.isNotEmpty && p.contains(normalizar(k)))) {
+      return Categoria.metalmecanica;
+    }
+    return Categoria.otros;
+  }
+
+  int contar(EstadoQC e) => filas.where((s) => s.estado == e).length;
+  int get nuevas => filas.where((s) => s.nuevo).length;
+}
+
+class HistItem {
+  final Map<String, String> m;
+  HistItem(this.m);
+  String operator [](String k) => m[k] ?? '';
+  factory HistItem.fromJson(Map<String, dynamic> j) =>
+      HistItem(j.map((k, v) => MapEntry(k, '${v ?? ''}')));
+}
+
+/// Resultado de un registro de liberación.
+class LiberacionResult {
+  final bool ok;
+  final String code;
+  final String message;
+  final List<String> escritos;
+  final List<String> omitidos;
+  final String estado;
+  LiberacionResult(this.ok, this.code, this.message, this.escritos, this.omitidos, this.estado);
+}
+
+
+/// Instante (UTC) de una fecha dd/mm[/aaaa] y hora H:MM de Lima. Sin año → [anioRef].
+/// Devuelve (instante, horaValida). null si la fecha no se puede interpretar.
+(DateTime, bool)? instanteDeclarado(String fecha, String hora, int anioRef) {
+  // v1.5.0: fecha estricta (mismo criterio que el backend): vacía o inválida → null, nunca se estima.
+  final f = fechaTexto(fecha, anioRef);
+  if (f == null) return null;
+  final h = RegExp(r'^(\d{1,2})[:.](\d{2})').firstMatch(hora.trim());
+  var hh = 0, mm = 0;
+  var ok = false;
+  if (h != null && int.parse(h.group(1)!) < 24 && int.parse(h.group(2)!) < 60) {
+    hh = int.parse(h.group(1)!);
+    mm = int.parse(h.group(2)!);
+    ok = true;
+  }
+  return (DateTime.utc(f.year, f.month, f.day, hh + 5, mm), ok);
+}
+
+/// Instante (UTC) de un texto Lima 'yyyy-MM-dd HH:mm[:ss]'.
+DateTime? instanteLima(String s) {
+  final d = RegExp(r'^(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2})').firstMatch(s.trim());
+  if (d == null) return null;
+  return DateTime.utc(int.parse(d.group(1)!), int.parse(d.group(2)!), int.parse(d.group(3)!),
+      int.parse(d.group(4)!) + 5, int.parse(d.group(5)!));
+}
+
+/// "3 d 4 h", "5 h 20 min", "12 min".
+String textoDuracion(Duration d) {
+  if (d.isNegative) return 'hora declarada futura';
+  final m = d.inMinutes;
+  if (m < 60) return '$m min';
+  if (m < 24 * 60) return '${m ~/ 60} h ${m % 60} min';
+  return '${m ~/ 1440} d ${(m % 1440) ~/ 60} h';
+}
+
+/// Antigüedad oficial de una solicitud: desde fecha/hora DECLARADAS (col. A y B); si no se
+/// pueden interpretar, desde la detección del sistema. Devuelve (duración, origen) o null.
+(Duration, String)? antiguedad(SheetData d, Solicitud s, DateTime ahoraUtc) {
+  final anio = int.tryParse(d.hojaNombre) ?? ahoraUtc.year;
+  final dec = instanteDeclarado(d.val(s, 'FECHA'), d.val(s, 'HORA_SOL'), anio);
+  if (dec != null) return (ahoraUtc.difference(dec.$1), dec.$2 ? 'desde la hora declarada' : 'desde la fecha declarada (sin hora)');
+  final det = instanteLima(s.detectado);
+  if (det != null) return (ahoraUtc.difference(det), 'desde la detección');
+  return null;
+}
+
+
+/// v1.5.0 · Fecha DECLARADA (col. A) como fecha de calendario; null si está vacía o no se entiende
+/// («Fecha no disponible»: nunca se inventa).
+DateTime? fechaDeclarada(SheetData d, Solicitud s) => fechaTexto(d.val(s, 'FECHA'), int.tryParse(d.hojaNombre) ?? DateTime.now().year);
+
+/// dd/mm[/aa|aaaa] estricto (mismo criterio que el backend). null si no es una fecha válida.
+DateTime? fechaTexto(String txt, int anioRef) {
+  final m = RegExp(r'^(\d{1,2})[/\-.](\d{1,2})(?:[/\-.](\d{2,4}))?$').firstMatch(txt.trim());
+  if (m == null) return null;
+  var a = m.group(3) != null ? int.parse(m.group(3)!) : anioRef;
+  if (a < 100) a += 2000;
+  final mes = int.parse(m.group(2)!), dia = int.parse(m.group(1)!);
+  final f = DateTime(a, mes, dia);
+  if (f.month != mes || f.day != dia) return null;
+  return f;
+}

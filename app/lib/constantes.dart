@@ -1,5 +1,5 @@
 /// Versión de la app (se muestra en Ajustes).
-const kAppVersion = '1.5.0';
+const kAppVersion = '1.5.1';
 
 /// Enlace OFICIAL del Excel de PCP (único archivo oficial). No usar enlaces de respaldos.
 const kExcelOficialId = '1vMPySaCKDNzZVLfpTunzAKmS3QiBFLE9EK0Ux7mWea0';
@@ -12,8 +12,8 @@ const kHoraRealMotivo = 'No hay activadores de auditoría autorizados sobre el E
 
 /// Novedades que se muestran una vez tras actualizar.
 const kNovedades = [
-  'Liberaciones pendientes agrupadas por día (fecha declarada), con conteos, filtros y resaltado de 24, 48 y 72 h.',
-  'Horario de notificaciones 07:00–18:00: fuera de horario se registra y se avisa al iniciar el horario, sin duplicados.',
-  'Backend optimizado: el consumo de cuota de Google baja de forma drástica (revisión por cola y verificación periódica).',
-  'Diagnóstico con consumo de cuota, frecuencia, riesgo, ejecuciones y errores de Firebase.',
+  'Apertura más rápida: la pantalla Inicio aparece de inmediato con los datos guardados en el teléfono.',
+  'Los datos guardados se marcan «sin confirmar», con su fecha y hora, hasta que responde el servidor.',
+  'El resumen de pendientes ya no espera 8 segundos: se actualiza solo cuando llegan los datos.',
+  'Diagnóstico muestra los tiempos de arranque medidos en este celular.',
 ];

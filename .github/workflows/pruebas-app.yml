@@ -1,0 +1,42 @@
+# Pruebas de la app en ramas de desarrollo: análisis estático + pruebas automáticas + medición.
+# NO compila, NO firma y NO publica ningún APK. No usa secretos (ni clave de firma, ni APP_KEY,
+# ni google-services.json) y no se conecta al backend de producción.
+name: Pruebas de la app (sin APK)
+
+on:
+  push:
+    branches-ignore: [main]
+    paths:
+      - 'app/**'
+      - '.github/workflows/pruebas-app.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  pruebas:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: app
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.24.5'
+          channel: stable
+          cache: true
+
+      - run: flutter pub get
+
+      - name: Análisis estático
+        run: flutter analyze --no-fatal-infos
+
+      - name: Pruebas automáticas
+        run: flutter test --reporter expanded
+
+      - name: Medición de arranque (VM de CI, no es un celular)
+        run: flutter test test/arranque_bench_test.dart --reporter expanded | tee medicion.txt; grep "MEDICION|" medicion.txt >> "$GITHUB_STEP_SUMMARY" || true

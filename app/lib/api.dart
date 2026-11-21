@@ -1,7 +1,9 @@
 import 'dart:convert';
+import 'dart:io' show HttpClient;
 
 import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
+import 'package:http/io_client.dart' show IOClient;
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'models.dart';
@@ -50,8 +52,15 @@ class ApiClient {
 
   static const _timeout = Duration(seconds: 45);
 
-  /// Cliente de la consulta de sincronización en curso (se cierra para cancelarla).
+  /// Cliente de la sincronización (se cierra para cancelarla).
+  /// v1.5.1: se REUTILIZA entre consultas para no repetir la conexión segura (TLS) con
+  /// script.google.com y script.googleusercontent.com cada 60 s. Conexiones inactivas > 90 s
+  /// se cierran solas. Ante cualquier error o cancelación se descarta y la próxima consulta
+  /// abre uno nuevo. Las liberaciones siguen usando su propio cliente (sin cambios).
   http.Client? _clienteSync;
+  static const idleSync = Duration(seconds: 90);
+
+  http.Client _clienteParaSync() => _clienteSync ??= IOClient(HttpClient()..idleTimeout = idleSync);
 
   /// Cancela la sincronización en curso (al pasar a segundo plano). No afecta liberaciones.
   void cancelarSincronizacion() {
@@ -76,17 +85,18 @@ class ApiClient {
   /// Consulta incremental (backend v1.3.0+): envía la versión que ya se tiene y recibe solo los cambios.
   /// Si el backend desplegado aún no la conoce, usa la consulta completa clásica.
   Future<Map<String, dynamic>> getCambios(String? base) async {
-    final c = http.Client();
-    _clienteSync = c;
+    final c = _clienteParaSync();
     try {
       final j = await _get({'action': 'cambios', 'base': base ?? ''}, cliente: c);
       if (j['ok'] != true && j['code'] == 'ACCION_DESCONOCIDA') {
         return await _get({'action': 'data'}, cliente: c);
       }
       return j;
-    } finally {
-      c.close();
+    } catch (_) {
+      // Conexión dudosa: no se reutiliza.
       if (identical(_clienteSync, c)) _clienteSync = null;
+      c.close();
+      rethrow;
     }
   }
 

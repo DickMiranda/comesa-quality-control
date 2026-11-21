@@ -7,21 +7,35 @@ import '../theme.dart';
 
 String horaCorta(DateTime d) => '${two(d.hour)}:${two(d.minute)}:${two(d.second)}';
 
+/// v1.5.1: fecha y hora de los datos guardados («20/11 18:05»). Sin registro (caché de
+/// v1.5.0 o anterior) se dice explícitamente: nunca se inventa una hora.
+String fechaHoraDatos(DateTime? d) =>
+    d == null ? 'fecha no registrada' : '${two(d.day)}/${two(d.month)} ${two(d.hour)}:${two(d.minute)}';
+
 /// Texto y color del estado de conexión (sin errores rojos por cortes momentáneos).
+/// v1.5.1: los datos guardados en el teléfono se rotulan «sin confirmar» con su fecha y hora
+/// hasta que el servidor responde; nunca se presentan como recién sincronizados.
 (IconData, Color, String) descripcionEstado(AppState a) {
   final s = a.sync;
   final ult = s.ultimaOk == null ? null : horaCorta(s.ultimaOk!);
+  final guardados = 'Datos guardados del ${fechaHoraDatos(a.datosConfirmadosEn)} · sin confirmar';
   if (s.estado == EstadoConexion.error) return (Icons.error_outline, rojo, 'Requiere atención');
+  if (a.cargandoCache && a.data == null) return (Icons.hourglass_top, Colors.white70, 'Cargando datos guardados…');
   if (s.sincronizando && s.estado != EstadoConexion.sinConexion) {
-    return (Icons.sync, Colors.lightBlueAccent, ult == null ? 'Conectando…' : 'Sincronizando · $ult');
+    if (ult != null) return (Icons.sync, Colors.lightBlueAccent, 'Sincronizando · $ult');
+    return a.data != null
+        ? (Icons.sync, ambar, '$guardados · sincronizando…')
+        : (Icons.sync, Colors.lightBlueAccent, 'Descargando datos…');
   }
   if (s.estado == EstadoConexion.enLinea) return (Icons.cloud_done, verdeComesa, 'En línea · $ult');
   if (s.estado == EstadoConexion.sinConexion) {
     final seg = s.proximoIntento == null ? null : s.proximoIntento!.difference(DateTime.now()).inSeconds;
     final reintento = seg == null ? '' : ' · reintento en ${seg < 1 ? 1 : seg} s';
-    return (Icons.cloud_off, ambar, ult == null ? 'Sin conexión$reintento' : 'Sin conexión · datos de $ult$reintento');
+    if (ult != null) return (Icons.cloud_off, ambar, 'Sin conexión · datos de $ult$reintento');
+    return (Icons.cloud_off, ambar,
+        a.data != null ? 'Sin conexión · ${guardados[0].toLowerCase()}${guardados.substring(1)}$reintento' : 'Sin conexión$reintento');
   }
-  return (Icons.cloud_queue, Colors.white70, a.desdeCache ? 'Datos guardados · conectando…' : 'Conectando…');
+  return a.data != null ? (Icons.cloud_queue, ambar, guardados) : (Icons.cloud_queue, Colors.white70, 'Conectando…');
 }
 
 /// Píldora de estado para cabeceras oscuras (Inicio).
@@ -123,6 +137,13 @@ class AvisoConexion extends StatelessWidget {
         final s = appState.sync;
         if (s.estado == EstadoConexion.error && s.errorCritico != null) {
           return _barra(Icons.error_outline, rojo, 'Problema con el servidor: ${s.errorCritico}');
+        }
+        // v1.5.1: datos del teléfono aún no confirmados por el servidor → aviso SIEMPRE visible
+        // (no depende de la preferencia de avisos): nunca se presentan como actualizados.
+        if (appState.datosSinConfirmar) {
+          final (_, _, texto) = descripcionEstado(appState);
+          return _barra(Icons.history, ambar,
+              '$texto. Las cifras pueden no estar al día hasta que el servidor responda.');
         }
         if (s.estado == EstadoConexion.sinConexion && appState.prefs.avisoErroresSync) {
           final (_, color, texto) = descripcionEstado(appState);

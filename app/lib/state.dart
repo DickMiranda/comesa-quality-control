@@ -1,11 +1,11 @@
 import 'dart:async';
-import 'dart:convert';
 
-import 'package:flutter/foundation.dart' show compute;
 import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'api.dart';
+import 'arranque.dart';
+import 'cache_local.dart';
 import 'models.dart';
 import 'prefs.dart';
 import 'sync.dart';
@@ -18,8 +18,20 @@ String ymd(DateTime d) => '${d.year}-${two(d.month)}-${two(d.day)}';
 String dmy(DateTime d) => '${two(d.day)}/${two(d.month)}/${d.year}';
 
 class AppState extends ChangeNotifier {
+  AppState({CacheLocal? cache}) : cacheLocal = cache ?? CacheLocal();
+
   final AppConfig config = AppConfig();
   late final ApiClient api = ApiClient(config);
+
+  /// v1.5.1: caché de datos en un archivo propio (antes, dentro de SharedPreferences).
+  final CacheLocal cacheLocal;
+
+  /// v1.5.1: medición del arranque en este celular (se ve en Diagnóstico).
+  final MedidorArranque medidor = MedidorArranque();
+
+  /// v1.5.1: avisa SOLO los cambios de apariencia (tema, tamaño de texto, densidad, animaciones).
+  /// La aplicación completa ya no se redibuja con cada sincronización.
+  final ValueNotifier<int> apariencia = ValueNotifier(0);
 
   /// Motor de sincronización: 60 s solo con la app visible, espera progresiva sin Internet,
   /// consultas incrementales y nunca dos consultas simultáneas.
@@ -28,6 +40,9 @@ class AppState extends ChangeNotifier {
     alAplicar: _alAplicar,
     cancelar: api.cancelarSincronizacion,
     alCambiar: notifyListeners,
+    listo: () => _cacheLista.future,
+    alTerminar: (ok, {completo = false, critico = false}) =>
+        unawaited(medidor.marcarSincronizacion(ok: ok, completo: completo, critico: critico)),
   );
 
   /// Preferencias personales de este teléfono (v1.4.0).
@@ -40,12 +55,29 @@ class AppState extends ChangeNotifier {
   bool pushDisponible = false;
   bool pushActivo = true;
 
+  /// v1.5.1: true mientras se lee la caché local (después de mostrar la primera pantalla).
+  bool cargandoCache = true;
+  final Completer<void> _cacheLista = Completer<void>();
+  Future<void> get cacheLista => _cacheLista.future;
+
+  /// v1.5.1: última vez que el servidor confirmó los datos guardados (de una sesión anterior).
+  DateTime? datosConfirmadosEn;
+  DateTime? _confirmacionGuardada;
+
   /// Compatibilidad con las pantallas existentes.
   bool get loading => sync.sincronizando;
   String? get error => sync.errorCritico;          // solo problemas que requieren intervención
   DateTime? get ultimaSync => sync.ultimaOk;
   EstadoConexion get estadoConexion => sync.estado;
 
+  /// v1.5.1: hay datos en pantalla pero el servidor aún no los confirmó en esta sesión.
+  bool get datosSinConfirmar => data != null && sync.ultimaOk == null;
+
+  /// v1.5.1: hora de los datos mostrados (confirmación de esta sesión o la última guardada).
+  DateTime? get horaDatos => sync.ultimaOk ?? datosConfirmadosEn;
+
+  /// Paso 1 (ANTES de la primera pantalla): solo preferencias pequeñas.
+  /// La caché de datos ya no se lee aquí (ver [cargarDatosLocales]).
   Future<void> init() async {
     await config.load();
     await prefs.cargar();
@@ -53,45 +85,71 @@ class AppState extends ChangeNotifier {
     themeMode = ThemeMode.values[p.getInt('theme') ?? 0];
     ultimoInspector = p.getString('ultimo_inspector');
     pushActivo = p.getBool('push_activo') ?? true;
-    final cache = p.getString('cache_data');
-    if (cache != null) {
-      try {
-        final raw = Map<String, dynamic>.from(jsonDecode(cache) as Map);
-        data = SheetData.fromJson(raw);
-        sync.raw = raw;                // la primera consulta ya puede ser incremental
+    datosConfirmadosEn = DateTime.tryParse(p.getString(claveConfirmado) ?? '')?.toLocal();
+  }
+
+  /// Paso 2 (DESPUÉS de la primera pantalla): migra la caché antigua si hace falta, la lee y
+  /// procesa en un isolate, y recién entonces inicia la sincronización (incremental si hay caché).
+  Future<void> cargarDatosLocales() async {
+    try {
+      final p = await SharedPreferences.getInstance();
+      await cacheLocal.migrarSiHaceFalta(p);
+      final c = await cacheLocal.leer();
+      if (c != null && data == null) {
+        data = c.data;
+        sync.raw = c.raw;              // la primera consulta ya puede ser incremental
         desdeCache = true;
-      } catch (_) {/* caché corrupta: se ignora */}
+      }
+    } catch (_) {
+      /* sin caché: se descargan los datos completos */
+    } finally {
+      cargandoCache = false;
+      medidor.marcarCache(hayDatos: data != null);
+      if (!_cacheLista.isCompleted) _cacheLista.complete();
+      notifyListeners();
+      sync.iniciar();
     }
-    notifyListeners();
-    sync.iniciar();
   }
 
   /// Sincroniza ahora (botón, deslizar, notificación, tras una liberación). Sin consultas duplicadas.
   Future<void> refresh({bool silent = false}) => sync.sincronizar();
 
   /// Primer plano (true) / segundo plano (false): en segundo plano no se consulta el backend.
-  void setVisible(bool v) => sync.setVisible(v);
-
-  void _alAplicar(Map<String, dynamic> raw, bool filasCambiaron) {
-    desdeCache = false;
-    if (filasCambiaron || data == null) {
-      data = SheetData.fromJson(raw);
-      unawaited(_guardarCache(raw));
-    } else {
-      data!.liberacionesHoy = ((raw['resumen'] as Map?)?['liberacionesHoy'] as num?)?.toInt() ?? data!.liberacionesHoy;
-    }
+  void setVisible(bool v) {
+    if (v && !sync.visible) medidor.marcarReanudacion();
+    sync.setVisible(v);
   }
 
-  Future<void> _guardarCache(Map<String, dynamic> raw) async {
-    try {
-      final txt = await compute(jsonEncode, raw);
-      if (txt.length < 4 * 1024 * 1024) await (await SharedPreferences.getInstance()).setString('cache_data', txt);
-    } catch (_) {/* la caché es opcional */}
+  Future<void> _alAplicar(Map<String, dynamic> raw, bool filasCambiaron) async {
+    if (filasCambiaron || data == null) {
+      // v1.5.1: las 2 764 solicitudes se construyen fuera del hilo de la interfaz.
+      final nueva = await construirDatos(raw);
+      data = nueva;
+      unawaited(cacheLocal.guardar(raw));
+      _guardarConfirmacion(forzar: true);
+    } else {
+      data!.liberacionesHoy = ((raw['resumen'] as Map?)?['liberacionesHoy'] as num?)?.toInt() ?? data!.liberacionesHoy;
+      _guardarConfirmacion();
+    }
+    desdeCache = false;
+  }
+
+  /// Guarda la hora de confirmación como máximo cada 5 min (o siempre que cambian los datos).
+  /// Criterio conservador: la hora guardada nunca es más reciente que la confirmación real.
+  void _guardarConfirmacion({bool forzar = false}) {
+    final ahora = DateTime.now();
+    final prev = _confirmacionGuardada;
+    if (!forzar && prev != null && ahora.difference(prev).inMinutes < 5) return;
+    _confirmacionGuardada = ahora;
+    unawaited(SharedPreferences.getInstance()
+        .then((p) => p.setString(claveConfirmado, ahora.toUtc().toIso8601String()))
+        .catchError((_) => false));
   }
 
   Future<void> setTheme(ThemeMode m) async {
     themeMode = m;
     (await SharedPreferences.getInstance()).setInt('theme', m.index);
+    apariencia.value++;
     notifyListeners();
   }
 
@@ -103,6 +161,7 @@ class AppState extends ChangeNotifier {
   /// Guarda preferencias y redibuja (tema, tamaño de texto, densidad…).
   Future<void> guardarPrefs() async {
     await prefs.guardar();
+    apariencia.value++;
     notifyListeners();
   }
 
@@ -115,6 +174,7 @@ class AppState extends ChangeNotifier {
   @override
   void dispose() {
     sync.detener();
+    apariencia.dispose();
     super.dispose();
   }
 }
