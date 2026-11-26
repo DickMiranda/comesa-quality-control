@@ -306,6 +306,20 @@ void main() {
     });
   });
 
+  group('P8 · Fotografías eliminadas en Telegram', () {
+    test('La galería no muestra miniaturas antiguas: estado por foto, caché con vigencia y olvido de la foto eliminada', () {
+      final s = File('lib/screens/evidencias.dart').readAsStringSync();
+      expect(s.contains("code == 'FOTO_ELIMINADA'"), isTrue);
+      expect(s.contains('await olvidar(idFoto)'), isTrue, reason: 'borra la copia local (memoria y disco)');
+      expect(s.contains('static const vigencia = Duration(minutes: 15)'), isTrue, reason: 'la copia local no se usa indefinidamente');
+      expect(s.contains('lastModified()) < vigencia'), isTrue);
+      expect(s.contains("'Evidencia no disponible'"), isTrue, reason: 'aviso visible');
+      expect(s.contains('Las demás fotografías del registro se conservan'), isTrue);
+      expect(s.contains('fotoDisponible(fotos[i]) ? _Foto('), isTrue, reason: 'no se pide la imagen de una foto ELIMINADA');
+      expect(s.contains('fotoDisponible(widget.fotos[i])'), isTrue, reason: 'también en el visor a pantalla completa');
+    });
+  });
+
   group('P7 · Seguridad: el APK operativo no tiene funciones administrativas ni muestra credenciales', () {
     test('Sin centro de respaldos/restauración, sin conexión técnica ni edición de la lista de inspectores', () {
       expect(File('lib/screens/respaldos.dart').existsSync(), isFalse);

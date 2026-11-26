@@ -2914,7 +2914,8 @@ function escribirObs_(ctx, fila, texto, recId, res) {
   if (FIELD_ALIASES.OBS.indexOf(hdr) < 0) throw qcErr_('COLUMNA_CAMBIO', 'El encabezado de la columna OBS cambió durante la operación. No se escribió.');
   var rg = ctx.sheet.getRange(fila, col + 1);
   if (rg.getFormula()) { res.omitidos.push('OBS (tiene fórmula, no se sobrescribe)'); return; }
-  aplicarEnlaceCelda_(rg, texto, enl.urls);
+  if (!enl.urls.length) return writeQcCell_(ctx, 'OBS', fila, texto, res);   // todas las fotos eliminadas: sin enlace
+  aplicarEnlaceCelda_(rg, texto, enl.urls, enl.nums);
   res.escritos.push('OBS');
 }
 
@@ -2949,8 +2950,9 @@ function obsSinEnlace_(s) {
 }
 function tieneLineaEnlace_(s) { return EVID_LINEA_RE.test(String(s == null ? '' : s)); }
 /** v1.8.2 · Formato de la celda con enlace: texto original + «📷 Foto» azul subrayado; centrado vertical, a la izquierda. */
-function aplicarEnlaceCelda_(rg, texto, urls) {
-  rg.setRichTextValue(obsConEnlace_(texto, urls));
+function aplicarEnlaceCelda_(rg, texto, urls, nums) {
+  // v1.8.4 · Sin URLs (todas las fotos eliminadas en Telegram): queda solo la observación original, sin «📷 Foto».
+  rg.setRichTextValue(urls && urls.length ? obsConEnlace_(texto, urls, nums) : SpreadsheetApp.newRichTextValue().setText(obsSinEnlace_(texto)).build());
   rg.setVerticalAlignment('middle');
   rg.setHorizontalAlignment('left');
 }
@@ -2971,12 +2973,14 @@ function ordenFotosPagina_(a, c) {
 function enlacesRegistro_(url, recId) {
   var token = tokenDeRegistro_(recId);
   var todas = leerFotos_().filas.filter(function (f) { return f.ID_REGISTRO === String(recId); }).sort(ordenFotosPagina_);
-  var pos = []; todas.forEach(function (f, i) { if (fotoEnlazable_(f)) pos.push(i + 1); });
-  if (!token || !pos.length) return null;
+  // v1.8.4 · Solo fotos DISPONIBLES: las eliminadas en Telegram no se enlazan (la numeración sigue la de la página).
+  var pos = [], hubo = false;
+  todas.forEach(function (f, i) { if (fotoEnlazable_(f)) { hubo = true; if (f.ESTADO === 'DISPONIBLE' || !f.ESTADO) pos.push(i + 1); } });
+  if (!token || !hubo) return null;
   var urls = [];
   if (pos.length === 1 && pos[0] === 1) urls.push(enlaceRegistro_(url, token));   // una sola foto enlazada y es la 1.ª: enlace simple
   else pos.forEach(function (k) { urls.push(enlaceRegistro_(url, token, k)); });
-  return { token: token, urls: urls,
+  return { token: token, urls: urls, nums: pos,
     obs: todas.some(function (f) { return f.TIPO === 'OBSERVACION'; }), lib: todas.some(function (f) { return f.TIPO === 'LIBERACION' && fotoEnlazable_(f); }) };
 }
 var TOKEN_ENLACE_RE = /^[0-9a-f]{64}$/;
@@ -2991,16 +2995,20 @@ function tokenDeRegistro_(recId) {
   return f ? f.TOKEN_ENLACE : '';
 }
 /** Texto original + línea «📷 Foto» (1 foto) o «📷 Foto 1  📷 Foto 2 …» (varias), cada una con su enlace, azul y subrayada. */
-function textoEnlaces_(texto, n) {
+function textoEnlaces_(texto, n, nums) {
   var base = obsSinEnlace_(texto), partes = [];
-  for (var k = 1; k <= n; k++) partes.push(n === 1 ? EVID_TEXTO : EVID_TEXTO + ' ' + k);
+  // v1.8.4: el número es la posición de la foto en la página («📷 Foto 3» abre la 3.ª aunque la 2.ª se haya eliminado).
+  for (var k = 1; k <= n; k++) {
+    var num = nums && nums[k - 1] ? nums[k - 1] : k;
+    partes.push(n === 1 && num === 1 ? EVID_TEXTO : EVID_TEXTO + ' ' + num);
+  }
   // v1.8.4: el enlace va en la MISMA línea que la observación (antes en una línea nueva, que quedaba oculta o desplazada
   // hacia abajo en filas de altura fija). La observación original se conserva tal cual.
   return { base: base, partes: partes, full: (base ? base + '  ' : '') + partes.join('  ') };
 }
-function obsConEnlace_(texto, urls) {
+function obsConEnlace_(texto, urls, nums) {
   urls = Array.isArray(urls) ? urls : [urls];
-  var t = textoEnlaces_(texto, urls.length), pos = t.full.length - t.partes.join('  ').length;
+  var t = textoEnlaces_(texto, urls.length, nums), pos = t.full.length - t.partes.join('  ').length;
   var estilo = SpreadsheetApp.newTextStyle().setForegroundColor('#1155CC').setUnderline(true).build();
   var b = SpreadsheetApp.newRichTextValue().setText(t.full);
   t.partes.forEach(function (p, k) { b = b.setLinkUrl(pos, pos + p.length, urls[k]).setTextStyle(pos, pos + p.length, estilo); pos += p.length + 2; });
@@ -3358,11 +3366,21 @@ function escribirEnlaceEvidencia_(recId) {
       logAux_('ENLACE_OMITIDO', 'Fila ' + row.fila + ' sin observación ni liberación vigente · registro ' + recId + ' · no se escribe el enlace');
       return 'OMITIDO';
     }
-    var esperado = textoEnlaces_(texto, enl.urls.length).full;
+    if (!enl.urls.length) {
+      // v1.8.4 · Todas las fotos enlazadas fueron eliminadas en Telegram: se quita SOLO la línea «📷 Foto», la
+      // observación original queda intacta (mismo formato de alineación).
+      if (tieneLineaEnlace_(texto)) {
+        aplicarEnlaceCelda_(rg, texto, []);
+        logAux_('ENLACE_RETIRADO', 'Fila ' + row.fila + ' · registro ' + recId + ' · todas sus fotos fueron eliminadas en Telegram');
+      }
+      marcarFotos_(esDelRegistro, 'ENLACE_EXCEL', 'SIN_FOTOS_DISPONIBLES');
+      return 'SIN_FOTOS_DISPONIBLES';
+    }
+    var esperado = textoEnlaces_(texto, enl.urls.length, enl.nums).full;
     var actuales = rt ? (rt.getRuns() || []).map(function (run) { return run.getLinkUrl(); }).filter(String) : [];
     var yaEsta = texto === esperado && actuales.join('|') === enl.urls.join('|');
     if (!yaEsta) {
-      aplicarEnlaceCelda_(rg, texto, enl.urls);
+      aplicarEnlaceCelda_(rg, texto, enl.urls, enl.nums);
       logAux_('ENLACE_EVIDENCIA', 'Fila ' + row.fila + ' · OT ' + txt_(row.display[F.OT]) + ' · COD ' + txt_(row.display[F.CODIGO]) + ' · registro ' + recId);
     }
     marcarFotos_(esDelRegistro, 'ENLACE_EXCEL', 'ESCRITO');
@@ -3425,17 +3443,90 @@ function apiFotoEvidencia_(p) {
   var id = String(p.idFoto || ''), mini = String(p.tam || '') === 'mini';
   var f = leerFotos_().filas.filter(function (x) { return x.ID_FOTO === id; })[0];
   if (!f || (p.idRegistro && f.ID_REGISTRO !== String(p.idRegistro))) throw qcErr_('FOTO_NO_ENCONTRADA', 'Fotografía no encontrada.');
+  // v1.8.4 · Una foto marcada ELIMINADA / NO_DISPONIBLE no se vuelve a pedir a Telegram ni se sirve desde la caché.
+  if (f.ESTADO === 'ELIMINADA') throw qcErr_('FOTO_ELIMINADA', 'Esta fotografía fue eliminada del grupo de Telegram.');
+  if (f.ESTADO === 'NO_DISPONIBLE') throw qcErr_('FOTO_NO_DISPONIBLE', 'La fotografía ya no se puede recuperar desde Telegram.');
+  // Comprobación al consultar (como máximo una vez cada VERIF_FOTO_S por foto): Telegram no avisa al bot de los borrados.
+  if (verificarFotoSiToca_(f) === 'ELIMINADA') throw qcErr_('FOTO_ELIMINADA', 'Esta fotografía fue eliminada del grupo de Telegram.');
   var ck = 'FOTO_' + (mini ? 'M_' : 'G_') + id, cache = null;
   try { cache = CacheService.getScriptCache().get(ck); } catch (e) { /* opcional */ }
   if (cache) return { ok: true, idFoto: id, mime: 'image/jpeg', b64: cache, cache: true };
   var d = tgDescargar_(mini ? (f.FILE_ID_MINI || f.FILE_ID) : f.FILE_ID);
   if (!d.ok) {
-    if (d.codigo === 400 || d.codigo === 404) marcarFotos_(function (x) { return x.ID_FOTO === id; }, 'ESTADO', 'NO_DISPONIBLE');
+    if (d.codigo === 400 || d.codigo === 404) marcarFotoNoDisponible_(f, 'NO_DISPONIBLE', 'getFile/descarga ' + d.codigo);
     throw qcErr_('FOTO_NO_DISPONIBLE', 'La fotografía no está disponible en Telegram (' + d.codigo + ').');
   }
   var b64 = Utilities.base64Encode(d.bytes);
   if (b64.length < 95000) { try { CacheService.getScriptCache().put(ck, b64, TG.CACHE_MINI_S); } catch (e2) { /* opcional */ } }
   return { ok: true, idFoto: id, mime: 'image/jpeg', b64: b64, bytes: d.bytes.length };
+}
+
+/* ----------------------------- v1.8.4 · Fotografías eliminadas en Telegram ----------------------------- */
+/*
+ * La Bot API NO notifica al bot cuando un administrador borra un mensaje de un grupo (solo existe
+ * «deleted_business_messages» para cuentas de empresa conectadas). Por eso la sincronización NO es instantánea:
+ *   · al consultar una foto (app o página web) se comprueba si su mensaje sigue existiendo (máx. 1 vez cada 15 min);
+ *   · una revisión periódica comprueba un lote de fotos cada hora, en rotación.
+ * Comprobación sin efectos visibles: editMessageReplyMarkup sin teclado sobre el mensaje del propio bot. Si el mensaje
+ * existe, Telegram responde «message is not modified» (o lo acepta sin cambios); si fue borrado, responde
+ * «message to edit not found». SOLO esa respuesta marca ELIMINADA; cualquier otra deja el estado como estaba.
+ * Nunca se borran filas del índice FOTOS ni registros del Excel; las demás fotos del registro no cambian.
+ */
+var VERIF_FOTO_S = 900, VERIF_LOTE = 20, VERIF_CADA_MS = 3600000;
+var TG_MSG_BORRADO_RE = /message to edit not found|MESSAGE_ID_INVALID|message not found/i;
+
+/** 'DISPONIBLE' | 'ELIMINADA' | 'DESCONOCIDO' (sin conclusión: no se cambia nada). */
+function comprobarMensajeFoto_(f) {
+  if (!f.CHAT_ID || !f.MESSAGE_ID || !prop_('TELEGRAM_BOT_TOKEN')) return 'DESCONOCIDO';
+  var r = tgLlamar_('editMessageReplyMarkup', { chat_id: String(f.CHAT_ID), message_id: String(f.MESSAGE_ID) });
+  if (!r) return 'DESCONOCIDO';
+  if (r.ok) return 'DISPONIBLE';
+  if (r.parameters && r.parameters.migrate_to_chat_id) return 'DESCONOCIDO';     // grupo migrado: no se concluye
+  var desc = String(r.description || '');
+  if (r.error_code === 400 && TG_MSG_BORRADO_RE.test(desc)) return 'ELIMINADA';
+  if (r.error_code === 400 && /not modified|can't be edited|there is no reply markup/i.test(desc)) return 'DISPONIBLE';
+  return 'DESCONOCIDO';
+}
+
+/** Comprueba la foto si no se comprobó en los últimos VERIF_FOTO_S segundos. Marca ELIMINADA si corresponde. */
+function verificarFotoSiToca_(f) {
+  var k = 'VERIF_' + f.ID_FOTO, c = null;
+  try { c = CacheService.getScriptCache(); if (c.get(k)) return 'DISPONIBLE'; } catch (e) { c = null; }
+  var res = comprobarMensajeFoto_(f);
+  if (res === 'ELIMINADA') marcarFotoNoDisponible_(f, 'ELIMINADA', 'mensaje ' + f.MESSAGE_ID + ' borrado del grupo');
+  else if (res === 'DISPONIBLE' && c) { try { c.put(k, '1', VERIF_FOTO_S); } catch (e2) { /* opcional */ } }
+  return res;
+}
+
+/**
+ * Marca UNA foto como ELIMINADA o NO_DISPONIBLE (solo su fila del índice), borra su copia en caché y, si tenía enlace
+ * en la columna U, pide reescribir el enlace del registro sin esa foto (las demás fotos se conservan).
+ */
+function marcarFotoNoDisponible_(f, estado, motivo) {
+  if (f.ESTADO === estado) return;
+  marcarFotos_(function (x) { return x.ID_FOTO === f.ID_FOTO; }, 'ESTADO', estado);
+  try { CacheService.getScriptCache().removeAll(['FOTO_M_' + f.ID_FOTO, 'FOTO_G_' + f.ID_FOTO, 'VERIF_' + f.ID_FOTO]); } catch (e) { /* opcional */ }
+  if (fotoEnlazable_(f) && f.ENLACE_EXCEL === 'ESCRITO')
+    marcarFotos_(function (x) { return x.ID_REGISTRO === f.ID_REGISTRO && fotoEnlazable_(x) && x.ENLACE_EXCEL === 'ESCRITO'; }, 'ENLACE_EXCEL', 'PENDIENTE');
+  logAux_('EVIDENCIA_' + estado, f.TIPO + ' · COD ' + f.CODIGO + ' · OT ' + f.OT + ' · foto ' + f.ORDEN + ' · ' + motivo + ' · registro ' + f.ID_REGISTRO);
+}
+
+/** Revisión periódica: hasta VERIF_LOTE fotos DISPONIBLES por hora, en rotación (cursor en Propiedades). */
+function revisarFotosEliminadas_() {
+  var ult = Number(prop_('EVID_VERIF_ULT') || 0);
+  if (Date.now() - ult < VERIF_CADA_MS) return null;
+  setProp_('EVID_VERIF_ULT', String(Date.now()));
+  var disp = leerFotos_().filas.filter(function (f) { return f.ESTADO === 'DISPONIBLE'; });
+  if (!disp.length) return { revisadas: 0, eliminadas: 0 };
+  var cursor = Number(prop_('EVID_VERIF_CURSOR') || 0) % disp.length, n = 0, elim = 0;
+  for (var i = 0; i < Math.min(VERIF_LOTE, disp.length); i++) {
+    var f = disp[(cursor + i) % disp.length], r = comprobarMensajeFoto_(f);
+    n++;
+    if (r === 'ELIMINADA') { marcarFotoNoDisponible_(f, 'ELIMINADA', 'revisión periódica'); elim++; }
+  }
+  setProp_('EVID_VERIF_CURSOR', String((cursor + n) % disp.length));
+  if (elim) logAux_('REVISION_EVIDENCIAS', n + ' foto(s) revisada(s); ' + elim + ' eliminada(s) en Telegram');
+  return { revisadas: n, eliminadas: elim };
 }
 
 /* ----------------------------- Servicio de la página web de evidencias ----------------------------- */
@@ -3522,6 +3613,7 @@ function tareasEvidencias_(cfg, si) {
     try { logAux_('MIGRACION_ENLACES', migrarEnlaces182_()); setProp_('MIGRA_ENLACES_182', 'OK'); }
     catch (em) { logAux_('ERROR', 'Migración de enlaces 1.8.2: ' + String(em && em.message || em)); }
   }
+  try { revisarFotosEliminadas_(); } catch (er) { logAux_('ERROR', 'Revisión de fotos eliminadas: ' + String(er && er.message || er)); }
   if (prop_('EVIDENCIAS_URL')) {
     var pend = {};
     leerFotos_().filas.forEach(function (f) { if (fotoEnlazable_(f) && f.ENLACE_EXCEL === 'PENDIENTE') pend[f.ID_REGISTRO] = true; });

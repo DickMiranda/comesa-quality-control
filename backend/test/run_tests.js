@@ -160,9 +160,9 @@ function driveMock(url, o) {
 }
 
 /* Telegram Bot API simulada: dos chats (supergrupo y grupo básico), errores programables, historial de envíos. */
-let TG_SENT = [], TG_FAIL = [], TG_CHATS = {}, TG_MSG = 1000, TG_FILES = {}, TG_TOKEN = '123456:SECRETO-DE-PRUEBA';
+let TG_SENT = [], TG_FAIL = [], TG_CHATS = {}, TG_MSG = 1000, TG_FILES = {}, TG_TOKEN = '123456:SECRETO-DE-PRUEBA', TG_MSGS = new Set(), TG_BORRADOS = new Set(), TG_EDIT = [];
 function tgReset() {
-  TG_SENT = []; TG_FAIL = []; TG_MSG = 1000; TG_FILES = {};
+  TG_SENT = []; TG_FAIL = []; TG_MSG = 1000; TG_FILES = {}; TG_MSGS = new Set(); TG_BORRADOS = new Set(); TG_EDIT = [];
   TG_CHATS = { '-1003286835867': { type: 'supergroup', title: 'Calidad Comesa 2026' }, '-5411486368': { type: 'group', title: 'EVIDENCIAS DE OBSERVACIONES – COMESA' } };
 }
 function telegramMock(url, o) {
@@ -182,9 +182,16 @@ function telegramMock(url, o) {
   if (chat.migrado) return resp(400, { ok: false, error_code: 400, description: 'Bad Request: group chat was upgraded to a supergroup chat', parameters: { migrate_to_chat_id: chat.migrado } });
   const foto = (blob) => { const id = 'F' + (++TG_MSG); TG_FILES['photos/' + id + 'G'] = blob.bytes; TG_FILES['photos/' + id + 'M'] = blob.bytes.slice(0, 50);
     return [{ file_id: id + 'm90', width: 90, height: 60 }, { file_id: id + 'M', width: 320, height: 240 }, { file_id: id + 'G', width: 1280, height: 960 }]; };
-  if (metodo === 'sendPhoto') { const msg = { message_id: ++TG_MSG, chat: { id: p.chat_id }, caption: p.caption, photo: foto(p.photo) }; TG_SENT.push({ metodo, chat: String(p.chat_id), caption: p.caption, n: 1, blobs: [p.photo] }); return resp(200, { ok: true, result: msg }); }
+  // Como Telegram: editar sin cambios un mensaje propio que existe → 400 «message is not modified» (nada cambia);
+  // si un administrador lo borró → 400 «message to edit not found». (getFile del archivo sigue funcionando igual.)
+  if (metodo === 'editMessageReplyMarkup') { const k = String(p.chat_id) + '|' + String(p.message_id); TG_EDIT.push(k);
+    return TG_MSGS.has(k) && !TG_BORRADOS.has(k)
+      ? resp(400, { ok: false, error_code: 400, description: 'Bad Request: message is not modified: specified new message content and reply markup are exactly the same as a current content and reply markup of the message' })
+      : resp(400, { ok: false, error_code: 400, description: 'Bad Request: message to edit not found' }); }
+  if (metodo === 'sendPhoto') { const msg = { message_id: ++TG_MSG, chat: { id: p.chat_id }, caption: p.caption, photo: foto(p.photo) }; TG_MSGS.add(String(p.chat_id) + '|' + msg.message_id); TG_SENT.push({ metodo, chat: String(p.chat_id), caption: p.caption, n: 1, blobs: [p.photo] }); return resp(200, { ok: true, result: msg }); }
   if (metodo === 'sendMediaGroup') {
     const media = JSON.parse(p.media); const msgs = media.map((it, i) => ({ message_id: ++TG_MSG, chat: { id: p.chat_id }, caption: it.caption, photo: foto(p[it.media.replace('attach://', '')]) }));
+    msgs.forEach(m => TG_MSGS.add(String(p.chat_id) + '|' + m.message_id));
     TG_SENT.push({ metodo, chat: String(p.chat_id), caption: media[0].caption, n: media.length, blobs: media.map(it => p[it.media.replace('attach://', '')]) });
     return resp(200, { ok: true, result: msgs });
   }
@@ -219,7 +226,7 @@ function makeContext(opts) {
     PropertiesService: { getScriptProperties: () => ({ getProperty: k => (k in PROPS ? PROPS[k] : null), setProperty: (k, v) => { PROPS[k] = String(v); }, deleteProperty: k => { delete PROPS[k]; }, setProperties: o => { Object.keys(o).forEach(k => { PROPS[k] = String(o[k]); }); }, getKeys: () => Object.keys(PROPS) }) },
     LockService: { getScriptLock: () => ({ tryLock: () => true, releaseLock: () => {} }), getUserLock: () => ({ tryLock: () => true, releaseLock: () => {} }) },
     CacheService: { getScriptCache: () => ({
-      get: k => (k in CACHE ? CACHE[k] : null), put: (k, v) => { CACHE[k] = String(v); }, remove: k => { delete CACHE[k]; },
+      get: k => (k in CACHE ? CACHE[k] : null), put: (k, v) => { CACHE[k] = String(v); }, remove: k => { delete CACHE[k]; }, removeAll: ks => { ks.forEach(k => { delete CACHE[k]; }); },
       putAll: o => { Object.keys(o).forEach(k => { if (String(o[k]).length > 100000) throw new Error('valor > 100KB'); CACHE[k] = String(o[k]); }); },
       getAll: ks => { const r = {}; ks.forEach(k => { if (k in CACHE) r[k] = CACHE[k]; }); return r; } }) },
     Utilities: {
@@ -1398,6 +1405,82 @@ console.log('\n[22] v1.8 · Evidencias fotográficas: Telegram (dos destinos), �
   }
 
   {
+    // v1.8.4 · PRIORIDAD 8: fotografías eliminadas en Telegram (Telegram NO avisa al bot: se comprueba al consultar y cada hora)
+    const G8 = fresh();
+    PROPS.EVIDENCIAS_URL = 'https://script.google.com/macros/s/AKfyEVID8/exec';
+    const c8 = liberar(G8, 2722, 0, 1, 'Rebaba');
+    const r8 = post(G8, { action: 'subirEvidencias', idOperacion: c8.r.idOperacion, id: c8.row.id, tipo: 'OBSERVACION', fotos: [jpg(1), jpg(2), jpg(3)] });
+    const F8 = c8.d.campos, cel8 = sheet2026().cell(2722, F8.OBS + 1), cobs8 = sheet2026().cell(2722, F8.CANT_OBS + 1).s;
+    const filas8 = () => fotosIdx().filter(x => x[C('ID_REGISTRO')] === c8.row.id);
+    const est8 = () => filas8().map(x => x[C('ESTADO')]).join(',');
+    const clave = x => x[C('CHAT_ID')] + '|' + x[C('MESSAGE_ID')];
+    const [f1, f2, f3] = filas8(), tk8 = f1[C('TOKEN_ENLACE')], U8 = PROPS.EVIDENCIAS_URL + '?t=' + tk8;
+    ok(r8.ok && cel8.s === 'Rebaba  📷 Foto 1  📷 Foto 2  📷 Foto 3' && filas8().length === 3, 'P8 · Precondición: observación con 3 fotos y 3 enlaces en la columna U');
+
+    let e0 = TG_EDIT.length;
+    const a1 = post(G8, { action: 'fotoEvidencia', idFoto: f1[C('ID_FOTO')], tam: 'mini' });
+    ok(a1.ok && TG_EDIT.length === e0 + 1 && TG_EDIT[e0] === clave(f1) && est8() === 'DISPONIBLE,DISPONIBLE,DISPONIBLE',
+      'P8 · Al consultar una foto se comprueba su mensaje (editMessageReplyMarkup sin cambios → «not modified» = existe): sigue DISPONIBLE');
+    post(G8, { action: 'fotoEvidencia', idFoto: f1[C('ID_FOTO')], tam: 'grande' });
+    ok(TG_EDIT.length === e0 + 1, 'P8 · La misma foto no se vuelve a comprobar durante 15 min (no satura Telegram)');
+
+    // Respuestas no concluyentes NO cambian el estado (ni falsos «eliminada»)
+    TG_FAIL.push({ code: 400, desc: 'Bad Request: chat not found' }, { code: 403, desc: 'Forbidden: bot was kicked from the group chat' }, { code: 500, desc: 'Internal' }, { code: 500, desc: 'Internal' }, { code: 500, desc: 'Internal' });
+    const obj = { ID_FOTO: 'x', CHAT_ID: f3[C('CHAT_ID')], MESSAGE_ID: f3[C('MESSAGE_ID')] };
+    ok(G8.comprobarMensajeFoto_(obj) === 'DESCONOCIDO' && G8.comprobarMensajeFoto_(obj) === 'DESCONOCIDO' && G8.comprobarMensajeFoto_(obj) === 'DESCONOCIDO' && est8() === 'DISPONIBLE,DISPONIBLE,DISPONIBLE',
+      'P8 · «chat not found», bot expulsado o error 5xx → sin conclusión: no se marca nada');
+    TG_FAIL.length = 0;
+
+    // Un administrador borra la foto 2 del grupo
+    TG_BORRADOS.add(clave(f2));
+    let w8 = origWrites().length;
+    const a2 = post(G8, { action: 'fotoEvidencia', idFoto: f2[C('ID_FOTO')], tam: 'grande' });
+    ok(!a2.ok && a2.code === 'FOTO_ELIMINADA' && !a2.b64 && est8() === 'DISPONIBLE,ELIMINADA,DISPONIBLE' && filas8().length === 3,
+      'P8 · Foto borrada en Telegram → la consulta responde FOTO_ELIMINADA (sin imagen) y SOLO esa fila pasa a ELIMINADA; las otras 2 se conservan');
+    ok(origWrites().length === w8, 'P8 · Detectar el borrado no toca el Excel PCP (el registro de observación se conserva)');
+    const LOG8 = FILES[PROPS.AUX_ID].getSheetByName('LOG').g.map(r => r.map(x => x && x.s).join('|')).join('\n');
+    ok(/EVIDENCIA_ELIMINADA/.test(LOG8), 'P8 · El cambio queda en el LOG');
+    e0 = TG_EDIT.length;
+    const a2b = post(G8, { action: 'fotoEvidencia', idFoto: f2[C('ID_FOTO')], tam: 'mini' });
+    ok(!a2b.ok && a2b.code === 'FOTO_ELIMINADA' && TG_EDIT.length === e0, 'P8 · Una foto ELIMINADA ya no se pide a Telegram ni se sirve desde la caché');
+
+    // Página web: lista con estado y aviso; la imagen eliminada no se entrega
+    const wr8 = web(G8, { action: 'webRegistro', t: tk8 });
+    const wf8 = web(G8, { action: 'webFoto', t: tk8, idFoto: f2[C('ID_FOTO')], tam: 'grande' });
+    const wf1 = web(G8, { action: 'webFoto', t: tk8, idFoto: f3[C('ID_FOTO')], tam: 'grande' });
+    ok(wr8.ok && wr8.fotos.length === 3 && wr8.fotos.map(x => x.estado).join(',') === 'DISPONIBLE,ELIMINADA,DISPONIBLE' &&
+       !wf8.ok && wf8.code === 'FOTO_ELIMINADA' && !wf8.b64 && wf1.ok && wf1.b64,
+      'P8 · Página: la foto eliminada figura como ELIMINADA (para el aviso) y no se entrega; las demás se ven');
+
+    // Galería de la app: el índice informa el estado por foto
+    const g8 = post(G8, { action: 'evidencias', q: c8.row.v[F8.CODIGO], tipo: 'OBSERVACION' });
+    ok(g8.ok && g8.items[0].fotos.map(x => x.estado).join(',') === 'DISPONIBLE,ELIMINADA,DISPONIBLE', 'P8 · Galería del APK: estado por foto (no se muestra como disponible)');
+
+    // Enlaces del Excel: se reescriben sin la foto eliminada (los números siguen los de la página)
+    w8 = origWrites().length;
+    G8.reiniciarMemo_(); G8.tareasEvidencias_(G8.getConfig_(), () => false);
+    ok(cel8.s === 'Rebaba  📷 Foto 1  📷 Foto 3' && cel8.rt.links.map(l => l.u).join(' ') === U8 + '&f=1 ' + U8 + '&f=3' &&
+       origWrites().slice(w8).every(w => w.r === 2722 && w.c === F8.OBS + 1),
+      'P8 · Columna U: «Rebaba  📷 Foto 1  📷 Foto 3» (sin enlace a la eliminada); solo se escribe esa celda; la observación se conserva');
+
+    // Revisión periódica (una vez por hora, en rotación)
+    TG_BORRADOS.add(clave(f1));
+    PROPS.EVID_VERIF_ULT = '0';
+    const rv = G8.revisarFotosEliminadas_();
+    ok(rv && rv.eliminadas === 1 && est8() === 'ELIMINADA,ELIMINADA,DISPONIBLE', 'P8 · Revisión periódica: detecta la foto 1 borrada sin que nadie la abra');
+    ok(G8.revisarFotosEliminadas_() === null, 'P8 · La revisión periódica corre como máximo una vez por hora');
+    G8.reiniciarMemo_(); G8.tareasEvidencias_(G8.getConfig_(), () => false);
+    ok(cel8.s === 'Rebaba  📷 Foto 3' && cel8.rt.links.length === 1 && cel8.rt.links[0].u === U8 + '&f=3', 'P8 · Queda solo el enlace a la foto que sigue disponible');
+
+    // Todas eliminadas: se quita solo la línea de enlaces; nada se borra
+    TG_BORRADOS.add(clave(f3)); PROPS.EVID_VERIF_ULT = '0';
+    G8.revisarFotosEliminadas_();
+    G8.reiniciarMemo_(); G8.tareasEvidencias_(G8.getConfig_(), () => false);
+    ok(cel8.s === 'Rebaba' && !(cel8.rt && cel8.rt.links && cel8.rt.links.length) && sheet2026().cell(2722, F8.CANT_OBS + 1).s === cobs8 &&
+       filas8().length === 3 && filas8().every(x => x[C('ENLACE_EXCEL')] === 'SIN_FOTOS_DISPONIBLES'),
+      'P8 · Todas eliminadas → la celda vuelve a «Rebaba» (sin «📷 Foto»); CANT_OBS y el registro intactos; las 3 filas de FOTOS se conservan');
+  }
+  {
     // v1.8.2 · Prioridad de ubicación: UBICACIÓN → ÁREA → PROCESO → NO ESPECIFICADO.
     const U = (u, p, a) => G.ubicacionEfectiva_(u, p, a);
     const casos = [[['Montaje - molinos', 'Acabados', ''], 'Montaje - molinos'], [['', 'Acabados', ''], 'Acabados Fundición'],
@@ -1992,7 +2075,7 @@ ok(/QC_WRITABLE\.indexOf\(f\) < 0/.test(cuerpo('escribirBloqueCalidad_')) && /po
    /formulas\[j\]/.test(cuerpo('escribirBloqueCalidad_')) && /COLUMNA_CAMBIO/.test(cuerpo('escribirBloqueCalidad_')),
   'escribirBloqueCalidad_: lista blanca por campo, bloque sin columnas ajenas (si no, celda por celda), conserva fórmulas y reverifica encabezados');
 const rich = CODE.split('\n').map((l, i) => [i + 1, l]).filter(([, l]) => /\.setRichTextValue\(/.test(l)).map(([n]) => fnDe(n));
-ok(rich.length && rich.every(f => ['aplicarEnlaceCelda_'].includes(f)) && CODE.split('aplicarEnlaceCelda_(').length - 1 === 3 && /FIELD_ALIASES\.OBS/.test(cuerpo('escribirObs_')) && /FIELD_ALIASES\.OBS/.test(cuerpo('escribirEnlaceEvidencia_')) &&
+ok(rich.length && rich.every(f => ['aplicarEnlaceCelda_'].includes(f)) && CODE.split('aplicarEnlaceCelda_(').length - 1 === 4 && /FIELD_ALIASES\.OBS/.test(cuerpo('escribirObs_')) && /FIELD_ALIASES\.OBS/.test(cuerpo('escribirEnlaceEvidencia_')) &&
    /aplicarEnlaceCelda_\(/.test(cuerpo('escribirObs_')) && /aplicarEnlaceCelda_\(/.test(cuerpo('escribirEnlaceEvidencia_')),
   'Texto enriquecido (hipervínculo) solo en la celda OBS, desde escribirObs_ / escribirEnlaceEvidencia_, con verificación del encabezado');
 

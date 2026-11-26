@@ -32,7 +32,7 @@ def png(w, h, color):
     b = io.BytesIO(); im.save(b, 'JPEG', quality=80)
     return base64.b64encode(b.getvalue()).decode()
 
-def construir_html():
+def construir_html(estados=None, eliminadas_en_telegram=()):
     s = open(PAGINA, encoding='utf8').read()
     s = s.replace('<?!= JSON.stringify(t) ?>', json.dumps(TOKEN)).replace('<?!= JSON.stringify(f) ?>', '0')
     assert '<?' not in s, 'quedan scriptlets sin sustituir'
@@ -42,16 +42,19 @@ def construir_html():
                 'registro': {'codigo': '1113-102', 'ot': '0569-2026', 'proceso': 'Acabados', 'ubicacion': 'Acabados Fundición',
                              'observacion': 'Prueba', 'estado': 'Observado', 'fecha': '2026-11-26T13:48:36', 'inspector': 'QA',
                              'subidoPor': 'QA', 'descripcion': '', 'enExcel': True},
-                'fotos': [{'id': 'f%d' % i, 'tipo': 'OBSERVACION', 'orden': i + 1, 'fecha': '2026-11-26T13:48:36', 'estado': 'DISPONIBLE'} for i in range(3)]}
+                'fotos': [{'id': 'f%d' % i, 'tipo': 'OBSERVACION', 'orden': i + 1, 'fecha': '2026-11-26T13:48:36',
+                           'estado': (estados or ['DISPONIBLE'] * 3)[i]} for i in range(3)]}
     simulador = """<script>
-  window.__FOTOS = %s; window.__REG = %s;
+  window.__FOTOS = %s; window.__REG = %s; window.__ELIM = %s; window.__PEDIDAS = [];
   window.google = { script: { get run() {
     var ok = null, ko = null, r = {
       withSuccessHandler: function (f) { ok = f; return r; }, withFailureHandler: function (f) { ko = f; return r; },
       obtenerRegistro: function (t) { setTimeout(function () { ok(t === %s ? window.__REG : { ok: false, code: 'ENLACE_NO_VALIDO' }); }, 20); },
-      obtenerFoto: function (t, id, tam) { setTimeout(function () { var f = window.__FOTOS[id]; ok(f ? { ok: true, mime: 'image/jpeg', b64: f[tam] } : { ok: false }); }, 30); }
+      obtenerFoto: function (t, id, tam) { window.__PEDIDAS.push(id + ':' + tam); setTimeout(function () {
+        if (window.__ELIM.indexOf(id) >= 0) return ok({ ok: false, code: 'FOTO_ELIMINADA', message: 'Esta fotografía fue eliminada del grupo de Telegram.' });
+        var f = window.__FOTOS[id]; ok(f ? { ok: true, mime: 'image/jpeg', b64: f[tam] } : { ok: false }); }, 30); }
     }; return r; } } };
-</script>""" % (json.dumps(fotos), json.dumps(registro), json.dumps(TOKEN))
+</script>""" % (json.dumps(fotos), json.dumps(registro), json.dumps(list(eliminadas_en_telegram)), json.dumps(TOKEN))
     return s.replace('<script>', simulador + '\n<script>', 1)
 
 # --- utilidades dentro de la página ---
@@ -259,6 +262,32 @@ def main():
         t3 = page.evaluate(JS_ESTADO, '#marco img')
         ok(escala(t3) < escala(t2), 'Pellizco (juntar dos dedos) → reduce el zoom (%.0f %%)' % (escala(t3) * 100))
         ok(not errores, 'Sin errores de JavaScript en modo táctil')
+        ctx.close()
+
+        # v1.8.4 · P8: fotografías eliminadas en Telegram
+        ctx = nav.new_context(viewport={'width': 1366, 'height': 860})
+        page = ctx.new_page(); errores = []
+        page.on('pageerror', lambda e: errores.append(str(e)))
+        page.set_content(construir_html(estados=['ELIMINADA', 'DISPONIBLE', 'DISPONIBLE'], eliminadas_en_telegram=['f2']))
+        page.wait_for_selector('#marco .aviso-foto', timeout=5000)
+        page.wait_for_timeout(600)
+        ok('eliminada del grupo de Telegram' in page.text_content('#marco') and page.query_selector('#marco img') is None,
+           'P8 · Foto ya marcada ELIMINADA → aviso «Evidencia no disponible», sin imagen')
+        ok('no-disp' in page.get_attribute('#mini0', 'class') and page.evaluate("getComputedStyle(document.getElementById('mini0')).backgroundImage.indexOf('data:') < 0"),
+           'P8 · Su miniatura no muestra la imagen antigua (rótulo «No disponible»)')
+        ok(not any(x.startswith('f0:') for x in page.evaluate('window.__PEDIDAS')), 'P8 · La foto eliminada no se vuelve a pedir')
+        ok('1 de 3 fotografía(s) ya no están disponibles' in page.text_content('body'), 'P8 · Aviso general en la página')
+        page.click('#sig'); esperar_grande(page)
+        ok(page.text_content('#contador') == '2 de 3' and page.evaluate("document.querySelector('#marco img').naturalWidth") == 1800,
+           'P8 · Las demás fotos del registro se siguen viendo')
+        page.click('#sig')
+        page.wait_for_selector('#marco .aviso-foto', timeout=5000)
+        page.wait_for_timeout(200)
+        ok('eliminada del grupo de Telegram' in page.text_content('#marco') and 'no-disp' in page.get_attribute('#mini2', 'class'),
+           'P8 · Foto borrada que el backend detecta al consultarla → aviso y miniatura «No disponible»')
+        page.click('#ant'); esperar_grande(page)
+        ok(page.text_content('#contador') == '2 de 3', 'P8 · La navegación sigue funcionando')
+        ok(not errores, 'P8 · Sin errores de JavaScript')
         ctx.close(); nav.close()
 
     print('\nRESULTADO: ' + ('todas las comprobaciones OK' if not fallos else '%d fallo(s)' % fallos))

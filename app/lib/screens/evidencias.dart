@@ -7,6 +7,7 @@ import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import 'package:path_provider/path_provider.dart';
 
+import '../api.dart' show ApiException;
 import '../evidencias.dart';
 import '../main.dart';
 import '../theme.dart';
@@ -15,18 +16,36 @@ import '../theme.dart';
 class CacheFotos {
   CacheFotos._();
   static final instancia = CacheFotos._();
-  final _mem = <String, Uint8List>{}; // orden de inserción (LinkedHashMap): sirve como LRU
+  final _mem = <String, (Uint8List, DateTime)>{}; // orden de inserción (LinkedHashMap): sirve como LRU
   final _enCurso = <String, Future<Uint8List>>{};
   Directory? _dir;
+  /// v1.8.4 · Vigencia de una copia local: pasado este tiempo se vuelve a pedir al backend, que comprueba si la foto
+  /// sigue en Telegram (así una foto eliminada no se sigue mostrando con una miniatura antigua).
+  static const vigencia = Duration(minutes: 15);
+  /// Fotos que el backend informó como ELIMINADA / NO_DISPONIBLE en esta sesión.
+  final noDisponibles = <String>{};
 
   Future<Uint8List> obtener(String idFoto, {required bool mini}) {
+    if (noDisponibles.contains(idFoto)) return Future.error(const FotoNoDisponible(true));
     final k = '${idFoto}_${mini ? 'm' : 'g'}';
     final m = _mem.remove(k);
-    if (m != null) {
+    if (m != null && DateTime.now().difference(m.$2) < vigencia) {
       _mem[k] = m;
-      return Future.value(m);
+      return Future.value(m.$1);
     }
     return _enCurso[k] ??= _cargar(k, idFoto, mini).whenComplete(() => _enCurso.remove(k));
+  }
+
+  /// Borra de memoria y del disco las copias de una foto eliminada en Telegram.
+  Future<void> olvidar(String idFoto) async {
+    noDisponibles.add(idFoto);
+    for (final t in ['m', 'g']) {
+      _mem.remove('${idFoto}_$t');
+      try {
+        final f = _dir == null ? null : File('${_dir!.path}/${idFoto}_$t.jpg');
+        if (f != null && await f.exists()) await f.delete();
+      } catch (_) {}
+    }
   }
 
   Future<Uint8List> _cargar(String k, String idFoto, bool mini) async {
@@ -34,12 +53,21 @@ class CacheFotos {
       _dir ??= await Directory('${(await getTemporaryDirectory()).path}/evid_cache').create(recursive: true);
     } catch (_) {/* sin disco: solo memoria */}
     final f = _dir == null ? null : File('${_dir!.path}/$k.jpg');
-    if (f != null && await f.exists()) {
+    if (f != null && await f.exists() && DateTime.now().difference(await f.lastModified()) < vigencia) {
       final b = await f.readAsBytes();
       _guardarMem(k, b);
       return b;
     }
-    final b = await appState.api.getFotoEvidencia(idFoto, mini: mini);
+    final Uint8List b;
+    try {
+      b = await appState.api.getFotoEvidencia(idFoto, mini: mini);
+    } on ApiException catch (e) {
+      if (e.code == 'FOTO_ELIMINADA' || e.code == 'FOTO_NO_DISPONIBLE') {
+        await olvidar(idFoto);
+        throw FotoNoDisponible(e.code == 'FOTO_ELIMINADA');
+      }
+      rethrow;
+    }
     _guardarMem(k, b);
     if (f != null) {
       try {
@@ -50,11 +78,24 @@ class CacheFotos {
   }
 
   void _guardarMem(String k, Uint8List b) {
-    _mem[k] = b;
+    _mem[k] = (b, DateTime.now());
     while (_mem.length > 80) {
       _mem.remove(_mem.keys.first);
     }
   }
+}
+
+/// v1.8.4 · La fotografía fue eliminada del grupo de Telegram ([eliminada]) o ya no se puede recuperar.
+class FotoNoDisponible implements Exception {
+  final bool eliminada;
+  const FotoNoDisponible(this.eliminada);
+  String get mensaje => eliminada ? 'Eliminada en Telegram' : 'Ya no se puede recuperar';
+}
+
+/// Estado de una foto según el índice del backend (DISPONIBLE, ELIMINADA, NO_DISPONIBLE).
+bool fotoDisponible(Map<String, dynamic> f) {
+  final e = '${f['estado'] ?? ''}';
+  return (e.isEmpty || e == 'DISPONIBLE') && !CacheFotos.instancia.noDisponibles.contains('${f['id']}');
 }
 
 class EvidenciasScreen extends StatefulWidget {
@@ -254,6 +295,12 @@ class _HistorialSubidas extends StatefulWidget {
   State<_HistorialSubidas> createState() => _HistorialSubidasState();
 }
 
+String _fotosTexto(Map<String, dynamic> it) {
+  final f = (it['fotos'] as List? ?? const []).map((e) => Map<String, dynamic>.from(e as Map)).toList();
+  final d = f.where(fotoDisponible).length;
+  return d == f.length ? '${f.length} foto(s)' : '$d de ${f.length} foto(s) disponibles (resto eliminado en Telegram)';
+}
+
 class _HistorialSubidasState extends State<_HistorialSubidas> with AutomaticKeepAliveClientMixin {
   List<Map<String, dynamic>> _equipo = [];
   bool _cargando = false;
@@ -305,7 +352,7 @@ class _HistorialSubidasState extends State<_HistorialSubidas> with AutomaticKeep
                   color: it['tipo'] == tipoLiberacion ? verdeComesa : rojoIntenso),
               title: Text('COD ${it['codigo']} · OT ${it['ot']}', style: const TextStyle(fontWeight: FontWeight.w700)),
               subtitle: Text('${'${it['fecha']}'.replaceFirst('T', ' ')} · ${'${it['subidoPor']}'.isNotEmpty ? it['subidoPor'] : it['inspector']}\n'
-                  '${(it['fotos'] as List? ?? const []).length} foto(s) · ${it['tipo'] == tipoLiberacion ? 'Liberación' : 'Observación'}'),
+                  '${_fotosTexto(it)} · ${it['tipo'] == tipoLiberacion ? 'Liberación' : 'Observación'}'),
               isThreeLine: true,
               trailing: const Text('ENVIADA', style: TextStyle(color: verdeComesa, fontWeight: FontWeight.w800, fontSize: 12)),
               onTap: () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => VisorEvidencia(
@@ -339,7 +386,8 @@ class _TarjetaEvidencia extends StatelessWidget {
             ),
             const SizedBox(width: 8),
             Expanded(child: Text(fecha.length > 16 ? fecha.substring(0, 16) : fecha, style: const TextStyle(fontSize: 12))),
-            Text('${fotos.length} foto(s)', style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600)),
+            Text(fotos.every(fotoDisponible) ? '${fotos.length} foto(s)' : '${fotos.where(fotoDisponible).length} de ${fotos.length} disponible(s)',
+                style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: fotos.every(fotoDisponible) ? null : tonoLegible(context, rojoIntenso))),
           ]),
           const SizedBox(height: 6),
           TextoOtCod(ot: '${item['ot']}', cod: '${item['codigo']}', tamano: 15),
@@ -357,7 +405,9 @@ class _TarjetaEvidencia extends StatelessWidget {
               separatorBuilder: (_, __) => const SizedBox(width: 8),
               itemBuilder: (_, i) => GestureDetector(
                 onTap: () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => VisorEvidencia(item: item, fotos: fotos, inicial: i))),
-                child: ClipRRect(borderRadius: BorderRadius.circular(8), child: _Foto(id: '${fotos[i]['id']}', mini: true, lado: 84)),
+                child: ClipRRect(borderRadius: BorderRadius.circular(8),
+                    child: fotoDisponible(fotos[i]) ? _Foto(id: '${fotos[i]['id']}', mini: true, lado: 84)
+                        : _NoDisponible(mini: true, lado: 84, eliminada: fotos[i]['estado'] == 'ELIMINADA')),
               ),
             ),
           ),
@@ -384,7 +434,9 @@ class _Foto extends StatelessWidget {
             height: lado,
             color: mini ? Colors.black12 : Colors.transparent,
             alignment: Alignment.center,
-            child: s.hasError
+            child: s.error is FotoNoDisponible
+                ? _NoDisponible(mini: mini, lado: lado, eliminada: (s.error as FotoNoDisponible).eliminada)
+                : s.hasError
                 ? Column(mainAxisSize: MainAxisSize.min, children: [
                     Icon(Icons.broken_image_outlined, color: mini ? null : Colors.white70),
                     if (!mini) const Text('Fotografía no disponible', style: TextStyle(color: Colors.white70)),
@@ -392,6 +444,36 @@ class _Foto extends StatelessWidget {
                 : SizedBox(width: 22, height: 22, child: CircularProgressIndicator(strokeWidth: 2, color: mini ? null : Colors.white)),
           );
         },
+      );
+}
+
+/// v1.8.4 · Aviso en lugar de la foto: nunca se muestra una miniatura antigua de una foto eliminada.
+class _NoDisponible extends StatelessWidget {
+  final bool mini, eliminada;
+  final double? lado;
+  const _NoDisponible({required this.mini, required this.eliminada, this.lado});
+  @override
+  Widget build(BuildContext context) => Container(
+        width: lado,
+        height: lado,
+        color: mini ? rojoIntenso.withOpacity(.10) : Colors.transparent,
+        alignment: Alignment.center,
+        padding: const EdgeInsets.all(6),
+        child: Column(mainAxisSize: MainAxisSize.min, children: [
+          Icon(Icons.hide_image_outlined, color: mini ? tonoLegible(context, rojoIntenso) : Colors.white70, size: mini ? 22 : 48),
+          Text(mini ? 'No disponible' : 'Evidencia no disponible',
+              textAlign: TextAlign.center,
+              style: TextStyle(fontSize: mini ? 10.5 : 17, fontWeight: FontWeight.w800, color: mini ? tonoLegible(context, rojoIntenso) : Colors.white)),
+          if (!mini)
+            Padding(
+              padding: const EdgeInsets.only(top: 6),
+              child: Text(
+                  '${eliminada ? 'Esta fotografía fue eliminada del grupo de Telegram.' : 'Esta fotografía ya no se puede recuperar desde Telegram.'}\n'
+                  'Las demás fotografías del registro se conservan.',
+                  textAlign: TextAlign.center,
+                  style: const TextStyle(color: Colors.white70)),
+            ),
+        ]),
       );
 }
 
@@ -432,7 +514,9 @@ class _VisorEvidenciaState extends State<VisorEvidencia> {
             onPageChanged: (i) => setState(() => _i = i),
             itemBuilder: (_, i) => InteractiveViewer(
               maxScale: 6,
-              child: Center(child: _Foto(id: '${widget.fotos[i]['id']}', mini: false)),
+              child: Center(child: fotoDisponible(widget.fotos[i])
+                  ? _Foto(id: '${widget.fotos[i]['id']}', mini: false)
+                  : _NoDisponible(mini: false, eliminada: widget.fotos[i]['estado'] == 'ELIMINADA')),
             ),
           ),
         ),
