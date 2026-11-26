@@ -634,7 +634,7 @@ class _AnalisisPendientes extends StatelessWidget {
               for (final e in [('Hoy', c['hoy'], verdeComesa), ('Ayer', c['ayer'], ambar), ('Anteriores', c['anteriores'], Colors.deepOrange),
                 ('> 48 h', c['mas48'], Colors.deepOrange), ('> 72 h', c['mas72'], rojo), ('Fecha no disponible', c['sinFecha'], Colors.blueGrey)])
                 Chip(
-                  avatar: CircleAvatar(backgroundColor: e.$3, child: Text('${e.$2 ?? 0}', style: const TextStyle(color: Colors.white, fontSize: 11, fontWeight: FontWeight.w800))),
+                  avatar: CircleAvatar(backgroundColor: e.$3, child: Text('${e.$2 ?? 0}', style: TextStyle(color: sobre(e.$3), fontSize: 11, fontWeight: FontWeight.w800))),
                   label: Text(e.$1),
                 ),
             ]),
@@ -644,7 +644,7 @@ class _AnalisisPendientes extends StatelessWidget {
             ExpansionTile(
               tilePadding: EdgeInsets.zero,
               leading: CircleAvatar(radius: 14, backgroundColor: t.$3, child: Text('${lista.where((x) => x['tramo'] == t.$1).length}',
-                  style: const TextStyle(color: Colors.white, fontSize: 12, fontWeight: FontWeight.w800))),
+                  style: TextStyle(color: sobre(t.$3), fontSize: 12, fontWeight: FontWeight.w800))),
               title: Text(t.$2, style: const TextStyle(fontWeight: FontWeight.w700)),
               children: [
                 for (final x in lista.where((x) => x['tramo'] == t.$1))

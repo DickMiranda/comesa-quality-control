@@ -85,6 +85,11 @@ ThemeData buildTheme(Brightness b, {String tema = 'comesa'}) {
   );
 }
 
+/// v1.8 · Color de texto o icono LEGIBLE sobre [fondo]: blanco sobre fondos oscuros y azul muy oscuro sobre
+/// fondos claros (ámbar, celeste…). Evita textos blancos invisibles en el tema claro.
+Color sobre(Color fondo) =>
+    ThemeData.estimateBrightnessForColor(fondo) == Brightness.dark ? Colors.white : const Color(0xFF0B1A2E);
+
 Color colorEstado(EstadoQC e) => switch (e) {
       EstadoQC.pendiente => ambar,
       EstadoQC.liberado => verdeComesa,

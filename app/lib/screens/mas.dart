@@ -10,6 +10,7 @@ import '../state.dart';
 import '../theme.dart';
 import 'ajustes.dart';
 import 'diagnostico.dart';
+import 'evidencias.dart';
 import 'historial.dart';
 import 'notificaciones.dart';
 import 'respaldos.dart';
@@ -55,6 +56,8 @@ class MasScreen extends StatelessWidget {
           final p = appState.prefs;
           return ListView(padding: const EdgeInsets.only(top: 6, bottom: 24), children: [
             grupo('TRABAJO', [
+              item(Icons.photo_library_outlined, 'Evidencias fotográficas',
+                  'Galería de liberaciones y observaciones · fotos pendientes de envío', () => _push(context, const EvidenciasScreen())),
               item(Icons.history, 'Historial de liberaciones', 'Registradas desde la app, con su resultado', () => _push(context, const HistorialScreen())),
               item(Icons.star_outline, 'OT en seguimiento', '${p.otSeguimiento.length} OT marcadas en este teléfono', () {
                 final ots = p.otSeguimiento;

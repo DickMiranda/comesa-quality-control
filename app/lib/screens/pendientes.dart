@@ -354,7 +354,7 @@ class _GrupoCard extends StatelessWidget {
         shape: const Border(),
         leading: CircleAvatar(
           backgroundColor: col,
-          child: Text('${g.items.length}', style: const TextStyle(color: Colors.white, fontWeight: FontWeight.w900)),
+          child: Text('${g.items.length}', style: TextStyle(color: sobre(col), fontWeight: FontWeight.w900)),
         ),
         title: Text(g.etiqueta, style: const TextStyle(fontWeight: FontWeight.w800)),
         subtitle: Text(g.tipo == 'SIN_FECHA'

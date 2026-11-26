@@ -133,7 +133,7 @@ class ApiClient {
   }
 
   /// Apps Script responde a POST con una redirección 302; el resultado se lee con GET.
-  Future<Map<String, dynamic>> _post(Map<String, dynamic> body, {http.Client? cliente}) async {
+  Future<Map<String, dynamic>> _post(Map<String, dynamic> body, {http.Client? cliente, Duration timeout = _timeout}) async {
     if (!cfg.configurado) {
       throw ApiException('SIN_CONFIG', 'Configure la URL del backend en Ajustes.');
     }
@@ -143,11 +143,11 @@ class ApiClient {
         ..followRedirects = false
         ..headers['Content-Type'] = 'text/plain; charset=utf-8'
         ..body = jsonEncode({...body, 'key': cfg.key, 'app': kAppVersion, 'ins': cfg.instalacion});
-      var resp = await http.Response.fromStream(await client.send(req).timeout(_timeout));
+      var resp = await http.Response.fromStream(await client.send(req).timeout(timeout));
       if (resp.statusCode >= 300 && resp.statusCode < 400) {
         final loc = resp.headers['location'];
         if (loc == null) throw ApiException('RED', 'Respuesta de redirección sin destino.');
-        resp = await client.get(Uri.parse(loc)).timeout(_timeout);
+        resp = await client.get(Uri.parse(loc)).timeout(timeout);
       }
       return _parse(resp);
     } finally {
@@ -266,6 +266,34 @@ class ApiClient {
     final j = await _get({'action': 'ping'});
     _check(j);
     return (j, t.elapsedMilliseconds);
+  }
+
+  /// v1.8 · Sube las fotografías (JPG en base64) de UNA operación ya registrada. El backend las envía al grupo
+  /// de Telegram que corresponde al tipo y las indexa. Idempotente por idOperacion + tipo. Devuelve el JSON
+  /// sin lanzar excepción (la cola decide si reintenta según el código).
+  Future<Map<String, dynamic>> subirEvidencias({
+    required String idOperacion,
+    required String idRegistro,
+    required String tipo,
+    required List<String> fotosBase64,
+  }) =>
+      _post({'action': 'subirEvidencias', 'idOperacion': idOperacion, 'id': idRegistro, 'tipo': tipo, 'fotos': fotosBase64},
+          timeout: const Duration(seconds: 150));
+
+  /// v1.8 · Galería: índice de evidencias con filtros y paginación (sin imágenes).
+  Future<Map<String, dynamic>> getEvidencias(Map<String, String> filtros) async {
+    final f = Map<String, String>.from(filtros)..removeWhere((k, v) => v.trim().isEmpty);
+    final j = await _post({'action': 'evidencias', ...f});
+    _check(j);
+    return j;
+  }
+
+  /// v1.8 · Una fotografía (miniatura o grande), recuperada de Telegram por el backend.
+  Future<Uint8List> getFotoEvidencia(String idFoto, {bool mini = false}) async {
+    final j = await _post({'action': 'fotoEvidencia', 'idFoto': idFoto, 'tam': mini ? 'mini' : 'grande'},
+        timeout: const Duration(seconds: 60));
+    _check(j);
+    return base64Decode('${j['b64']}');
   }
 
   Future<List<String>> setInspectores(List<String> nombres) async {

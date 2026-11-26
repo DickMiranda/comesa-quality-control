@@ -294,8 +294,8 @@ class SolicitudCard extends StatelessWidget {
                 Container(
                   margin: const EdgeInsets.only(right: 6),
                   padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                  decoration: BoxDecoration(color: Colors.lightBlue, borderRadius: BorderRadius.circular(6)),
-                  child: const Text('NUEVO', style: TextStyle(color: Colors.white, fontSize: 10, fontWeight: FontWeight.w800)),
+                  decoration: BoxDecoration(color: const Color(0xFF0277BD), borderRadius: BorderRadius.circular(6)),
+                  child: Text('NUEVO', style: TextStyle(color: sobre(const Color(0xFF0277BD)), fontSize: 10, fontWeight: FontWeight.w800)),
                 ),
               EstadoChip(s.estado, d.val(s, 'ESTADO')),
             ]),
