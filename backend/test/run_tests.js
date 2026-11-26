@@ -1186,6 +1186,24 @@ console.log('\n[22] v1.8 · Evidencias fotográficas: Telegram (dos destinos), �
   ok(rr.ok && celda.s === 'Inclusiones NM\n📷 Foto 1  📷 Foto 2' && celda.rt.links[0].u === URL_EV + '?t=' + tokB + '&f=1',
     'Cambio de nota → nueva observación + el MISMO enlace del registro');
 
+  // v1.8.3 · PCP retira la observación de la fila (CANT_OBS y OBS vacías) → el enlace NO se vuelve a escribir
+  {
+    const shF = FILES[PROPS.AUX_ID].getSheetByName('FOTOS'), cE = C('ENLACE_EXCEL'), cR = C('ID_REGISTRO');
+    const filasB = shF.g.slice(1).filter(r => r[0] && r[0].v && String(r[cR].v) === b.row.id);
+    const cObs = sh.cell(2722, F.CANT_OBS + 1), snap = [celda, cObs].map(x => JSON.parse(JSON.stringify(x)));
+    [celda, cObs].forEach(x => { x.v = null; x.s = ''; delete x.rt; delete x.va; delete x.ha; });
+    filasB.forEach(r => { r[cE].v = 'PENDIENTE'; r[cE].s = 'PENDIENTE'; });          // como tras la migración v1.8.2
+    const w1 = origWrites().length;
+    G.reiniciarMemo_(); G.tareasEvidencias_(G.getConfig_(), () => false);
+    ok(origWrites().slice(w1).filter(w => w.c === F.OBS + 1).length === 0 && celda.s === '' && !celda.rt && celda.va === undefined && celda.ha === undefined &&
+       fotosIdx().filter(x => x[cR] === b.row.id).every(x => x[cE] === 'OMITIDO'),
+      'v1.8.3 · Fila cuya observación fue retirada (CANT_OBS/OBS vacías) → no se reescribe «📷 Foto», la celda queda intacta y el índice queda OMITIDO');
+    G.tareasEvidencias_(G.getConfig_(), () => false);
+    ok(origWrites().slice(w1).filter(w => w.c === F.OBS + 1).length === 0, 'v1.8.3 · OMITIDO no se reintenta en la siguiente pasada');
+    [celda, cObs].forEach((x, k) => { Object.keys(x).forEach(key => delete x[key]); Object.assign(x, snap[k]); });
+    filasB.forEach(r => { r[cE].v = 'ESCRITO'; r[cE].s = 'ESCRITO'; });
+  }
+
   // PCP ordena/mueve filas: el enlace viaja con la celda y el ID sigue resolviendo el registro correcto
   const tmp = sh.g[2721]; sh.g[2721] = sh.g[2719]; sh.g[2719] = tmp;   // filas 2722 ↔ 2720
   d = get(G, { action: 'data' }); const movida = d.filas.find(f => f.id === b.row.id);

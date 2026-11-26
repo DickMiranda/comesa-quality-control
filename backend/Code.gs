@@ -16,7 +16,7 @@
  */
 
 var QC = {
-  VERSION: '1.8.2',
+  VERSION: '1.8.3',
   TZ: 'America/Lima',
   TOPIC: 'nuevas_solicitudes',
   CANAL_ANDROID: 'nuevas_solicitudes',
@@ -3324,6 +3324,14 @@ function escribirEnlaceEvidencia_(recId) {
     var enl = enlacesRegistro_(url, recId);
     if (!enl) return 'PENDIENTE';
     var rt = rg.getRichTextValue(), texto = rt ? rt.getText() : rg.getDisplayValue();
+    // v1.8.3: si PCP/Calidad ya retiró la observación de la fila (CANT_OBS vacía o 0 y sin texto en OBS),
+    // NO se vuelve a escribir el enlace: la celda se deja tal cual y la foto queda marcada OMITIDO.
+    var cantObsTxt = F.CANT_OBS == null ? '' : String(row.display[F.CANT_OBS] == null ? '' : row.display[F.CANT_OBS]).trim();
+    if (!obsSinEnlace_(texto) && (!cantObsTxt || !(toNum_(cantObsTxt) > 0))) {
+      marcarFotos_(esDelRegistro, 'ENLACE_EXCEL', 'OMITIDO');
+      logAux_('ENLACE_OMITIDO', 'Fila ' + row.fila + ' sin observación vigente (CANT_OBS/OBS vacías) · registro ' + recId + ' · no se escribe el enlace');
+      return 'OMITIDO';
+    }
     var esperado = textoEnlaces_(texto, enl.urls.length).full;
     var actuales = rt ? (rt.getRuns() || []).map(function (run) { return run.getLinkUrl(); }).filter(String) : [];
     var yaEsta = texto === esperado && actuales.join('|') === enl.urls.join('|');
