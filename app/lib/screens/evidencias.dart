@@ -252,6 +252,7 @@ class _TarjetaEvidencia extends StatelessWidget {
           if (!esLib && '${item['observacion']}'.isNotEmpty)
             Text('Observación: ${item['observacion']}', style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600)),
           if ('${item['inspector']}'.isNotEmpty) Text('Registrado por: ${item['inspector']}', style: const TextStyle(fontSize: 12)),
+          if ('${item['subidoPor'] ?? ''}'.isNotEmpty) Text('Fotos subidas por: ${item['subidoPor']}', style: const TextStyle(fontSize: 12)),
           const SizedBox(height: 8),
           SizedBox(
             height: 84,
@@ -361,62 +362,76 @@ class _VisorEvidenciaState extends State<VisorEvidencia> {
   }
 }
 
-/// Estado de la cola de envío de este teléfono (pendientes, con error, enviados recientes).
+/// Estado de la cola de envío de este teléfono: PENDIENTE, ENVIANDO, ENVIADA o ERROR por lote.
 class _ColaEnvio extends StatelessWidget {
   const _ColaEnvio();
+
+  static String _seg(double? s) => s == null ? '—' : '${s.toStringAsFixed(1).replaceAll('.', ',')} s';
+
+  static (IconData, Color?) _icono(LoteEvidencia l) => switch (l.etiqueta) {
+        'ENVIADA' => (Icons.cloud_done_outlined, verdeComesa),
+        'ENVIANDO' => (Icons.cloud_upload_outlined, ambar),
+        'ERROR' => (Icons.error_outline, rojo),
+        _ => (Icons.schedule, null),
+      };
+
   @override
   Widget build(BuildContext context) => ListenableBuilder(
         listenable: colaEvidencias,
         builder: (context, _) {
-          final visibles = colaEvidencias.lotes.where((l) => l.estado != 'ENVIADO').toList();
-          final enviados = colaEvidencias.lotes.where((l) => l.estado == 'ENVIADO').length;
-          if (visibles.isEmpty && enviados == 0) return const SizedBox.shrink();
+          final todos = colaEvidencias.lotes.reversed.toList();
+          if (todos.isEmpty) return const SizedBox.shrink();
+          final porEnviar = colaEvidencias.fotosPendientes;
           return Card(
             margin: const EdgeInsets.fromLTRB(12, 10, 12, 0),
             child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
               ListTile(
-                leading: Icon(visibles.isEmpty ? Icons.cloud_done_outlined : Icons.cloud_upload_outlined,
-                    color: visibles.isEmpty ? verdeComesa : ambar),
-                title: Text(visibles.isEmpty
-                    ? 'Todas las fotos de este teléfono fueron enviadas'
-                    : '${colaEvidencias.fotosPendientes} foto(s) pendientes de envío'),
-                subtitle: Text('Enviados (últimos 7 días): $enviados lote(s)'),
+                leading: Icon(porEnviar == 0 ? Icons.cloud_done_outlined : Icons.cloud_upload_outlined,
+                    color: porEnviar == 0 ? verdeComesa : ambar),
+                title: Text(porEnviar == 0 ? 'Sin fotografías pendientes en este teléfono' : '$porEnviar foto(s) por enviar'),
+                subtitle: const Text('El envío continúa aunque minimice o cierre la app (últimos 7 días)'),
                 trailing: colaEvidencias.procesando
                     ? const SizedBox(width: 22, height: 22, child: CircularProgressIndicator(strokeWidth: 2))
-                    : (visibles.isEmpty
-                        ? null
-                        : TextButton(onPressed: () => colaEvidencias.procesar(forzar: true), child: const Text('ENVIAR AHORA'))),
+                    : (porEnviar == 0 ? null : TextButton(onPressed: () => colaEvidencias.procesar(forzar: true), child: const Text('ENVIAR AHORA'))),
               ),
-              for (final l in visibles)
+              for (final l in todos.take(15))
                 ListTile(
                   dense: true,
-                  leading: Icon(l.estado == 'ERROR' ? Icons.error_outline : Icons.schedule, color: l.estado == 'ERROR' ? rojo : null),
+                  leading: Icon(_icono(l).$1, color: _icono(l).$2),
                   title: Text('${l.tipo == tipoLiberacion ? 'Liberación' : 'Observación'} · COD ${l.codigo} · OT ${l.ot} · ${l.rutas.length} foto(s)'),
-                  subtitle: Text(l.ultimoError.isEmpty ? 'En cola' : l.ultimoError, maxLines: 3, overflow: TextOverflow.ellipsis),
-                  trailing: PopupMenuButton<String>(
-                    onSelected: (v) async {
-                      if (v == 'r') {
-                        await colaEvidencias.reintentar(l.id);
-                      } else {
-                        final ok = await showDialog<bool>(
-                          context: context,
-                          builder: (c) => AlertDialog(
-                            title: const Text('Descartar fotos'),
-                            content: const Text('Las fotos de este lote se borrarán del teléfono sin enviarse. El registro en el Excel no cambia.'),
-                            actions: [
-                              TextButton(onPressed: () => Navigator.pop(c, false), child: const Text('CANCELAR')),
-                              TextButton(onPressed: () => Navigator.pop(c, true), child: const Text('DESCARTAR')),
-                            ],
-                          ),
-                        );
-                        if (ok == true) await colaEvidencias.descartar(l.id);
-                      }
-                    },
-                    itemBuilder: (_) => const [
-                      PopupMenuItem(value: 'r', child: Text('Reintentar ahora')),
-                      PopupMenuItem(value: 'd', child: Text('Descartar…')),
-                    ],
-                  ),
+                  subtitle: Text(
+                      l.etiqueta == 'ENVIADA'
+                          ? 'ENVIADA · inicio ${_seg(l.segundosHastaInicio)} · confirmada por Telegram ${_seg(l.segundosHastaConfirmacion)} después de guardar'
+                              '${l.ultimoError.isEmpty ? '' : ' · ${l.ultimoError}'}'
+                          : '${l.etiqueta}${l.ultimoError.isEmpty ? '' : ' · ${l.ultimoError}'}',
+                      maxLines: 3,
+                      overflow: TextOverflow.ellipsis),
+                  trailing: l.etiqueta == 'ENVIADA' || l.etiqueta == 'ENVIANDO'
+                      ? null
+                      : PopupMenuButton<String>(
+                          onSelected: (v) async {
+                            if (v == 'r') {
+                              await colaEvidencias.reintentar(l.id);
+                            } else {
+                              final ok = await showDialog<bool>(
+                                context: context,
+                                builder: (c) => AlertDialog(
+                                  title: const Text('Descartar fotos'),
+                                  content: const Text('Las fotos de este lote se borrarán del teléfono sin enviarse. El registro en el Excel no cambia.'),
+                                  actions: [
+                                    TextButton(onPressed: () => Navigator.pop(c, false), child: const Text('CANCELAR')),
+                                    TextButton(onPressed: () => Navigator.pop(c, true), child: const Text('DESCARTAR')),
+                                  ],
+                                ),
+                              );
+                              if (ok == true) await colaEvidencias.descartar(l.id);
+                            }
+                          },
+                          itemBuilder: (_) => const [
+                            PopupMenuItem(value: 'r', child: Text('Reintentar ahora')),
+                            PopupMenuItem(value: 'd', child: Text('Descartar…')),
+                          ],
+                        ),
                 ),
             ]),
           );

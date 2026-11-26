@@ -101,15 +101,19 @@ jobs:
           echo "DEP=$DEP" >> "$GITHUB_ENV"
           echo "URL_EVID=https://script.google.com/macros/s/$DEP/exec" >> "$GITHUB_ENV"
 
-      - name: Verificar que la página NO es pública (exige iniciar sesión con Google)
+      - name: Verificar acceso anónimo (sin inicio de sesión) y rechazo de enlaces no válidos
         run: |
-          code=$(curl -s -o /dev/null -w '%{http_code} %{redirect_url}' "$URL_EVID?r=PRUEBA")
+          # v1.8.2: la página abre SIN cuenta de Google; solo muestra evidencias con un token válido.
+          code=$(curl -s -o /dev/null -w '%{http_code} %{redirect_url}' "$URL_EVID?t=0000000000000000000000000000000000000000000000000000000000000000")
           echo "Respuesta anónima: $code"
           case "$code" in
-            302*accounts.google.com*|302*ServiceLogin*) echo "OK: sin sesión, Google redirige al inicio de sesión." ;;
-            *) echo "::warning::Respuesta anónima inesperada ($code). Revise la configuración de acceso del Web App." ;;
+            *accounts.google.com*|*ServiceLogin*) echo "::error::La página sigue pidiendo iniciar sesión con Google."; exit 1 ;;
           esac
-
+          body=$(curl -sL "$URL_EVID?t=0000000000000000000000000000000000000000000000000000000000000000")
+          if printf '%s' "$body" | grep -qi "autoriz\|authoriz"; then
+            echo "::warning::Google indica que falta autorizar el proyecto: el propietario debe ejecutar autorizar() una vez en el editor."
+          fi
+          printf '%s' "$body" | grep -q "COMESA" && echo "OK: la página responde de forma anónima." || echo "::warning::No se pudo leer la página anónima."
       - name: Registrar la URL en el backend
         env:
           BACKEND_URL: ${{ secrets.BACKEND_URL }}

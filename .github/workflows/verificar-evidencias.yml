@@ -1,0 +1,110 @@
+# v1.8.2 · PRUEBA REAL de la página de evidencias desplegada, como un visitante ANÓNIMO:
+# Chrome sin sesión de Google (contexto de incógnito, sin cookies) abre el enlace con un token válido y comprueba que
+# se ven los datos y las fotografías reales. Luego prueba token alterado, vacío, por ID (?r=) y la petición de una
+# foto de OTRO registro con el token del primero. Solo lectura: no escribe en el Excel ni en la base auxiliar.
+# Los tokens se enmascaran en el registro.
+name: Verificar página de evidencias (visitante anónimo)
+
+on:
+  workflow_dispatch:
+    inputs:
+      url:
+        description: 'URL /exec de la página de evidencias'
+        type: string
+        default: 'https://script.google.com/macros/s/AKfycbwWqlQtDQTVtXb0bOAgnoBtCUfpjO4yEC04-ZbOtyEvYl3cG7p85B3gIQVdgRz0s80M/exec'
+      token:
+        description: 'Token (64 hex) de un registro con fotos'
+        type: string
+        required: true
+      foto_ajena:
+        description: 'ID_FOTO de OTRO registro (para comprobar que no se entrega)'
+        type: string
+        required: true
+
+jobs:
+  verificar:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Enmascarar datos
+        run: |
+          echo "::add-mask::${{ inputs.token }}"
+          echo "::add-mask::${{ inputs.foto_ajena }}"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+      - name: Instalar Chrome sin sesión (Playwright)
+        run: |
+          mkdir v && cd v && npm init -y >/dev/null && npm i playwright@1.49.1 >/dev/null && npx playwright install --with-deps chromium >/dev/null
+      - name: Visitante anónimo
+        env:
+          URL: ${{ inputs.url }}
+          TOKEN: ${{ inputs.token }}
+          FOTO_AJENA: ${{ inputs.foto_ajena }}
+        run: |
+          cd v && cat > prueba.js <<'JS'
+          const { chromium } = require('playwright');
+          const URL = process.env.URL, T = process.env.TOKEN, AJENA = process.env.FOTO_AJENA;
+          let fallos = 0;
+          const ok = (c, m) => { console.log((c ? '✔ ' : '✘ ') + m); if (!c) fallos++; };
+          const marco = async (page) => {
+            for (let i = 0; i < 60; i++) {
+              for (const f of page.frames()) {
+                try { if (await f.evaluate(() => !!document.getElementById('contenido'))) return f; } catch (e) {}
+              }
+              await page.waitForTimeout(1000);
+            }
+            return null;
+          };
+          (async () => {
+            const browser = await chromium.launch();
+            const ctx = await browser.newContext();               // incógnito: sin cookies ni cuenta de Google
+            const page = await ctx.newPage();
+            const t0 = Date.now();
+            const resp = await page.goto(URL + '?t=' + T, { waitUntil: 'domcontentloaded', timeout: 60000 });
+            ok(!/accounts\.google\.com|ServiceLogin/.test(page.url()), 'Sin inicio de sesión: no redirige a la cuenta de Google (' + resp.status() + ')');
+            const f = await marco(page);
+            ok(!!f, 'La página de evidencias carga para un visitante anónimo');
+            if (f) {
+              let datos = null;
+              for (let i = 0; i < 90 && !datos; i++) {
+                datos = await f.evaluate(() => {
+                  const img = document.querySelector('#marco img');
+                  if (!img || !img.src.startsWith('data:image') || img.style.filter) return null;
+                  return { cod: (document.querySelector('.codigo') || {}).textContent, ot: (document.querySelector('.ot') || {}).textContent,
+                    ubic: [...document.querySelectorAll('dt')].map(x => x.textContent + ': ' + x.nextElementSibling.textContent).join(' | '),
+                    obs: (document.querySelector('.obs span') || {}).textContent, fotos: document.querySelectorAll('.mini').length,
+                    bytes: img.src.length, contador: (document.getElementById('contador') || {}).textContent };
+                });
+                if (!datos) await page.waitForTimeout(1000);
+              }
+              ok(!!datos, 'Muestra la fotografía real (imagen recuperada de Telegram) en ' + ((Date.now() - t0) / 1000).toFixed(1) + ' s');
+              if (datos) console.log('   COD ' + datos.cod + ' · ' + datos.ot + ' · ' + datos.ubic + ' · observación: «' + datos.obs + '» · ' + datos.fotos + ' foto(s) · ' + datos.contador + ' · imagen ' + Math.round(datos.bytes * 0.75 / 1024) + ' KB');
+              const ajena = await f.evaluate((a) => new Promise(res => google.script.run.withSuccessHandler(res).withFailureHandler(e => res({ ok: false, code: 'FALLO' })).obtenerFoto('', a, 'grande')), AJENA).catch(e => ({ ok: false, code: 'EXC' }));
+              const ajena2 = await f.evaluate(([t, a]) => new Promise(res => google.script.run.withSuccessHandler(res).withFailureHandler(e => res({ ok: false, code: 'FALLO' })).obtenerFoto(t, a, 'grande')), [T, AJENA]).catch(e => ({ ok: false, code: 'EXC' }));
+              ok(!ajena2.ok && !ajena2.b64, 'Foto de OTRO registro pedida con este token → rechazada (' + ajena2.code + ')');
+              ok(!ajena.ok && !ajena.b64, 'Foto de OTRO registro sin token → rechazada (' + ajena.code + ')');
+            }
+            const malos = [['token alterado', T.slice(0, 63) + (T.endsWith('0') ? '1' : '0')], ['token vacío', ''], ['token recortado', T.slice(0, 40)]];
+            for (const [n, t] of malos) {
+              const p2 = await ctx.newPage();
+              await p2.goto(URL + '?t=' + t, { waitUntil: 'domcontentloaded', timeout: 60000 });
+              const g = await marco(p2);
+              let txt = '';
+              for (let i = 0; i < 40 && g; i++) { txt = await g.evaluate(() => document.body.innerText); if (/Enlace no válido|no corresponde/.test(txt)) break; await p2.waitForTimeout(1000); }
+              const img = g ? await g.evaluate(() => !!document.querySelector('#marco img')) : false;
+              ok(/Enlace no válido/.test(txt) && !img && !/C[ÓO]DIGO/.test(txt), n + ' → «Enlace no válido», sin datos ni fotos');
+              await p2.close();
+            }
+            const p3 = await ctx.newPage();
+            await p3.goto(URL + '?r=cualquier-id', { waitUntil: 'domcontentloaded', timeout: 60000 });
+            const g3 = await marco(p3); let t3 = '';
+            for (let i = 0; i < 20 && g3; i++) { t3 = await g3.evaluate(() => document.body.innerText); if (/Enlace no válido/.test(t3)) break; await p3.waitForTimeout(1000); }
+            ok(/Enlace no válido/.test(t3), 'Acceso por ID de registro (?r=) → «Enlace no válido»');
+            const html = await page.content();
+            ok(!/api\.telegram\.org|bot\d+:/.test(html), 'El HTML entregado no contiene la URL ni el token de Telegram');
+            await browser.close();
+            console.log(fallos ? '\nRESULTADO: ' + fallos + ' fallo(s)' : '\nRESULTADO: todas las comprobaciones OK');
+            process.exit(fallos ? 1 : 0);
+          })();
+          JS
+          node prueba.js

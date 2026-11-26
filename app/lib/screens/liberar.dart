@@ -7,6 +7,7 @@ import 'package:path_provider/path_provider.dart';
 
 import '../cambios_pcp.dart';
 import '../evidencias.dart';
+import '../evidencias_segundo_plano.dart';
 import '../widgets/selector_fotos.dart';
 import '../verificacion_liberacion.dart';
 import 'detalle.dart' show AvisoModificacionPcp;
@@ -120,31 +121,9 @@ class _LiberarScreenState extends State<LiberarScreen> {
           obtenerDatosFrescos: () => appState.obtenerDatosFrescos(),
           datosActuales: () => appState.data,
         ),
-        confirmar: () async {
-          if (!mounted) return false;
-          final ok = await showDialog<bool>(
-            context: context,
-            builder: (ctx) => AlertDialog(
-              title: const Text('Confirmar registro'),
-              content: Text('OT ${d.val(s, 'OT')} · ${d.val(s, 'CODIGO')}\n\n'
-                  'Liberada: ${fmtNum(lib)}   Observada: ${fmtNum(obs)}\n'
-                  'Fecha: ${dmy(_fecha)}  Hora: ${two(_hora.hour)}:${two(_hora.minute)}\n'
-                  'Inspector: $_inspector\n'
-                  '${_fotosLib.length + _fotosObs.length > 0 ? 'Fotografías: ${_fotosLib.length} de liberación, ${_fotosObs.length} de observación (se envían después de guardar)\n' : ''}\n'
-                  'Datos de la solicitud verificados con el servidor hace un momento: sin cambios.\n'
-                  'Se escribirá en el Excel original.'),
-              actions: [
-                TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('CANCELAR')),
-                FilledButton(
-                  style: FilledButton.styleFrom(minimumSize: const Size(120, 44)),
-                  onPressed: () => Navigator.pop(ctx, true),
-                  child: const Text('GUARDAR'),
-                ),
-              ],
-            ),
-          );
-          return ok == true;
-        },
+        // v1.8.2 · Un solo toque: GUARDAR registra directamente. Las validaciones del formulario, la verificación con
+        // datos frescos del servidor y los controles del backend (duplicados, concurrencia, integridad) se mantienen.
+        confirmar: () async => mounted,
         enviar: () async {
           await appState.setUltimoInspector(_inspector!);
           return enviarCon(null);
@@ -165,23 +144,32 @@ class _LiberarScreenState extends State<LiberarScreen> {
         },
         enviarRecuperacion: (id) => enviarCon(id),
       );
-      if (r.envios > 0) await appState.refresh(silent: true);
+      // v1.8.2 · Las fotos pasan a la cola EN CUANTO el backend confirma el registro, antes de recargar la lista
+      // (la recarga completa tardaba varios segundos y retrasaba el inicio del envío).
+      var nFotos = 0;
+      final esc = r.respuesta;
+      if (esc != null &&
+          (r.desenlace == DesenlaceLiberacion.registrada ||
+              r.desenlace == DesenlaceLiberacion.registradaConAlerta ||
+              r.desenlace == DesenlaceLiberacion.recuperada)) {
+        nFotos = await _encolarFotos(esc.idOperacion);
+      }
+      if (r.envios > 0) unawaited(appState.refresh(silent: true));
       if (!mounted) return;
-      await _mostrarDesenlace(r);
+      await _mostrarDesenlace(r, nFotos);
     } finally {
       if (mounted) setState(() => _guardando = false);
     }
   }
 
   /// Muestra el resultado y, si los datos cambiaron, cierra el formulario y vuelve al detalle actualizado.
-  Future<void> _mostrarDesenlace(ResultadoFlujo r) async {
+  Future<void> _mostrarDesenlace(ResultadoFlujo r, int nFotos) async {
     switch (r.desenlace) {
       case DesenlaceLiberacion.cancelada:
         return;
       case DesenlaceLiberacion.registrada:
         final x = r.respuesta!;
         // v1.8 · Confirmación BREVE (sin ventana): el registro ya está verificado y escrito en el Excel.
-        final nFotos = await _encolarFotos(x.idOperacion);
         if (!mounted) return;
         ScaffoldMessenger.of(context).showSnackBar(SnackBar(
           backgroundColor: verdeComesa,
@@ -191,7 +179,7 @@ class _LiberarScreenState extends State<LiberarScreen> {
             const SizedBox(width: 10),
             Expanded(
               child: Text('Registrada: ${x.estado}${x.omitidos.isEmpty ? '' : ' (${x.omitidos.length} nota/s)'}'
-                  '${nFotos > 0 ? ' · $nFotos foto(s) enviándose' : ''}',
+                  '${nFotos > 0 ? ' · $nFotos foto(s) en envío (continúa aunque cierre la app)' : ''}',
                   style: const TextStyle(color: Colors.white, fontWeight: FontWeight.w700)),
             ),
           ]),
@@ -199,7 +187,6 @@ class _LiberarScreenState extends State<LiberarScreen> {
         Navigator.of(context).pop();
       case DesenlaceLiberacion.registradaConAlerta:
         final x = r.respuesta!;
-        await _encolarFotos(x.idOperacion);   // quedó escrita: sus fotos también se envían
         await _alerta('Registrada con alerta: revise con PCP',
             '${x.message}\n\n(Código: ${x.code})\n\nLa liberación quedó escrita en el Excel. PCP modificó datos de esta solicitud '
                 'en el mismo momento; el sistema lo registró y envió una alerta, sin revertir nada.',
@@ -255,7 +242,6 @@ class _LiberarScreenState extends State<LiberarScreen> {
             false);
       case DesenlaceLiberacion.recuperada:
         final x = r.respuesta!;
-        await _encolarFotos(x.idOperacion);
         await _alerta('Operación completada',
             '${x.message}\n\nLa liberación interrumpida quedó completada y enlazada a esta operación '
                 '(${x.idOperacion.length > 8 ? x.idOperacion.substring(0, 8) : x.idOperacion}).',
@@ -282,8 +268,13 @@ class _LiberarScreenState extends State<LiberarScreen> {
           await f.writeAsBytes(fotos[i], flush: true);
           rutas.add(f.path);
         }
-        await colaEvidencias.encolar(LoteEvidencia(
-            idOperacion: idOperacion, idRegistro: s.id!, tipo: tipo, codigo: d.val(s, 'CODIGO'), ot: d.val(s, 'OT'), rutas: rutas));
+        final lote = LoteEvidencia(
+            idOperacion: idOperacion, idRegistro: s.id!, tipo: tipo, codigo: d.val(s, 'CODIGO'), ot: d.val(s, 'OT'), rutas: rutas,
+            // Quién adjunta: el inspector activo del teléfono (Ajustes); si no hay, el que registra en el formulario.
+            subidoPor: appState.prefs.inspectorActivo ?? _inspector ?? '');
+        await colaEvidencias.encolar(lote);
+        // v1.8.2: tarea de Android que sigue aunque se minimice o cierre la app (sin otra confirmación).
+        unawaited(PlanificadorEvidencias.programar(lote.id));
         n += rutas.length;
       }
       unawaited(colaEvidencias.procesar(forzar: true));
