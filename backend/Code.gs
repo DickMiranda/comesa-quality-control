@@ -79,7 +79,8 @@ var FIELD_ALIASES = {
   HORA_LIB: ['HORA LIBERADA', 'HORA LIBERADO', 'HORA DE LIBERACION'],
   LIB_POR: ['LIBERADO POR'],
   OBS: ['OBSERVACION', 'OBSERVACIONES'],
-  UBICACION: ['UBICACION']
+  UBICACION: ['UBICACION'],
+  AREA: ['AREA']          // v1.8.2: solo lectura, si PCP agrega una columna ÁREA
 };
 
 /** LISTA BLANCA: únicos campos que el backend puede escribir en el original. */
@@ -2905,15 +2906,15 @@ function escribirBloqueCalidad_(ctx, fila, valores, formatos, res) {
 
 /** OBS (columna U): conserva el hipervínculo de evidencias si el registro ya lo tiene. */
 function escribirObs_(ctx, fila, texto, recId, res) {
-  var url = prop_('EVIDENCIAS_URL'), token = url ? registroConEnlace_(recId) : '';
-  if (!url || !token) return writeQcCell_(ctx, 'OBS', fila, texto, res);
+  var url = prop_('EVIDENCIAS_URL'), enl = url && registroConEnlace_(recId) ? enlacesRegistro_(url, recId) : null;
+  if (!enl) return writeQcCell_(ctx, 'OBS', fila, texto, res);
   var col = ctx.fields.OBS;
   if (col == null) throw qcErr_('COLUMNA_NO_RECONOCIDA', 'No se encontró la columna para OBS');
   var hdr = norm_(ctx.sheet.getRange(ctx.headerRow, col + 1).getDisplayValue());
   if (FIELD_ALIASES.OBS.indexOf(hdr) < 0) throw qcErr_('COLUMNA_CAMBIO', 'El encabezado de la columna OBS cambió durante la operación. No se escribió.');
   var rg = ctx.sheet.getRange(fila, col + 1);
   if (rg.getFormula()) { res.omitidos.push('OBS (tiene fórmula, no se sobrescribe)'); return; }
-  aplicarEnlaceCelda_(rg, texto, enlaceRegistro_(url, token));
+  aplicarEnlaceCelda_(rg, texto, enl.urls);
   res.escritos.push('OBS');
 }
 
@@ -2928,7 +2929,8 @@ function escribirObs_(ctx, fila, texto, recId, res) {
  * ================================================================= */
 
 var EVID_TEXTO = '📷 Foto';   // v1.8.2: texto del enlace en la columna OBSERVACIÓN (antes «📷 VER EVIDENCIA FOTOGRÁFICA»)
-var EVID_LINEA_RE = /\n?📷 (Foto|VER EVIDENCIA FOTOGRÁFICA)\s*$/;
+// Línea de enlaces al final de la celda: «📷 Foto», «📷 Foto 1  📷 Foto 2 …» o el texto anterior de v1.8.1.
+var EVID_LINEA_RE = /\n?📷 (VER EVIDENCIA FOTOGRÁFICA|Foto(?: \d+)?(?:\s+📷 Foto \d+)*)\s*$/;
 var FOTOS_COLS = ['ID_FOTO', 'ID_REGISTRO', 'ID_OPERACION', 'TIPO', 'CODIGO', 'OT', 'UBICACION', 'PROCESO', 'OBSERVACION',
   'FECHA', 'INSPECTOR', 'CHAT_ID', 'MESSAGE_ID', 'FILE_ID', 'FILE_ID_MINI', 'ORDEN', 'ESTADO', 'ENLACE_EXCEL', 'DETALLE',
   'TOKEN_ENLACE',     // v1.8.2: token del enlace de la página (por registro)
@@ -2947,8 +2949,8 @@ function obsSinEnlace_(s) {
 }
 function tieneLineaEnlace_(s) { return EVID_LINEA_RE.test(String(s == null ? '' : s)); }
 /** v1.8.2 · Formato de la celda con enlace: texto original + «📷 Foto» azul subrayado; centrado vertical, a la izquierda. */
-function aplicarEnlaceCelda_(rg, texto, url) {
-  rg.setRichTextValue(obsConEnlace_(texto, url));
+function aplicarEnlaceCelda_(rg, texto, urls) {
+  rg.setRichTextValue(obsConEnlace_(texto, urls));
   rg.setVerticalAlignment('middle');
   rg.setHorizontalAlignment('left');
 }
@@ -2957,7 +2959,17 @@ function aplicarEnlaceCelda_(rg, texto, url) {
  * fila, nada derivado de credenciales). Quien no tiene el enlace no puede adivinarlo; cambiar la URL no lleva a otro
  * registro. La página no pide iniciar sesión: el enlace ES la autorización.
  */
-function enlaceRegistro_(url, token) { return url + (url.indexOf('?') >= 0 ? '&' : '?') + 't=' + token; }
+function enlaceRegistro_(url, token, foto) { return url + (url.indexOf('?') >= 0 ? '&' : '?') + 't=' + token + (foto ? '&f=' + foto : ''); }
+/** Enlaces del registro: uno por foto de OBSERVACIÓN (en el orden de la página), o uno solo si hay una foto. */
+function enlacesRegistro_(url, recId) {
+  var token = tokenDeRegistro_(recId);
+  var n = leerFotos_().filas.filter(function (f) { return f.ID_REGISTRO === String(recId) && f.TIPO === 'OBSERVACION'; }).length;
+  if (!token || !n) return null;
+  var urls = [];
+  if (n === 1) urls.push(enlaceRegistro_(url, token));
+  else for (var k = 1; k <= n; k++) urls.push(enlaceRegistro_(url, token, k));
+  return { token: token, urls: urls };
+}
 var TOKEN_ENLACE_RE = /^[0-9a-f]{64}$/;
 function nuevoTokenEnlace_() {
   // Dos UUID v4 (generador aleatorio seguro de Apps Script) + resumen SHA-256 → 64 hex, imposible de predecir.
@@ -2969,15 +2981,40 @@ function tokenDeRegistro_(recId) {
   var f = leerFotos_().filas.filter(function (x) { return x.ID_REGISTRO === String(recId) && TOKEN_ENLACE_RE.test(x.TOKEN_ENLACE); })[0];
   return f ? f.TOKEN_ENLACE : '';
 }
-function obsConEnlace_(texto, url) {
-  var base = obsSinEnlace_(texto), full = (base ? base + '\n' : '') + EVID_TEXTO, ini = full.length - EVID_TEXTO.length;
+/** Texto original + línea «📷 Foto» (1 foto) o «📷 Foto 1  📷 Foto 2 …» (varias), cada una con su enlace, azul y subrayada. */
+function textoEnlaces_(texto, n) {
+  var base = obsSinEnlace_(texto), partes = [];
+  for (var k = 1; k <= n; k++) partes.push(n === 1 ? EVID_TEXTO : EVID_TEXTO + ' ' + k);
+  return { base: base, partes: partes, full: (base ? base + '\n' : '') + partes.join('  ') };
+}
+function obsConEnlace_(texto, urls) {
+  urls = Array.isArray(urls) ? urls : [urls];
+  var t = textoEnlaces_(texto, urls.length), pos = t.full.length - t.partes.join('  ').length;
   var estilo = SpreadsheetApp.newTextStyle().setForegroundColor('#1155CC').setUnderline(true).build();
-  return SpreadsheetApp.newRichTextValue().setText(full).setLinkUrl(ini, full.length, url).setTextStyle(ini, full.length, estilo).build();
+  var b = SpreadsheetApp.newRichTextValue().setText(t.full);
+  t.partes.forEach(function (p, k) { b = b.setLinkUrl(pos, pos + p.length, urls[k]).setTextStyle(pos, pos + p.length, estilo); pos += p.length + 2; });
+  return b.build();
 }
 /** v1.8.2 · Ubicación a mostrar: UBICACIÓN; si está vacía, PROCESO; si ambos están vacíos, NO ESPECIFICADO. */
-function ubicacionEfectiva_(ubicacion, proceso) {
+/**
+ * v1.8.2 · Ubicación a mostrar, en este orden: UBICACIÓN; si está vacía, ÁREA (columna ÁREA si existe; si no, el área
+ * que la app deduce de PROCESO con el catálogo v1.7, p. ej. «Acabados» → «Acabados Fundición»); si tampoco hay área,
+ * PROCESO tal cual; si los tres están vacíos, NO ESPECIFICADO. Nunca «—» ni vacío.
+ */
+function ubicacionEfectiva_(ubicacion, proceso, areaColumna) {
   var u = String(ubicacion == null ? '' : ubicacion).trim(), p = String(proceso == null ? '' : proceso).trim();
-  return u || p || 'NO ESPECIFICADO';
+  var a = String(areaColumna == null ? '' : areaColumna).trim() || areaDeProceso_(p);
+  return u || a || p || 'NO ESPECIFICADO';
+}
+/** Catálogo de áreas de la app (procesos.dart, v1.7): mismo criterio de coincidencia exacta normalizada. */
+var CATALOGO_AREAS = { 'ACABADOS': 'Acabados Fundición', 'ACABADO': 'Acabados Fundición', 'ACABADOS FUNDICION': 'Acabados Fundición',
+  'ACABADO FUNDICION': 'Acabados Fundición', 'MODELERIA': 'Modelería', 'MONTAJE': 'Montaje', 'MAESTRANZA': 'Maestranza',
+  'MESTRANZA': 'Maestranza', 'TORNERIA': 'Tornería', 'MECANIZADO': 'Mecanizado', 'TERCEROS': 'Terceros', 'ALMACEN': 'Almacén' };
+function areaDeProceso_(proceso) {
+  var t = String(proceso == null ? '' : proceso), i = t.indexOf(':');
+  var n = norm_(i >= 0 ? t.slice(0, i) : t);
+  if (CATALOGO_AREAS[n]) return CATALOGO_AREAS[n];
+  return n.indexOf('TERCEROS ') === 0 ? 'Terceros' : '';
 }
 /** v1.8.2 · Quién adjuntó las fotos: solo un inspector de la lista configurada; si no, «No identificado» (nunca se inventa). */
 function subidoPorValido_(nombre) {
@@ -2997,7 +3034,7 @@ function textoTelegram_(tipo, op, datos, subidoPor) {
   var cab = 'OBSERVACIÓN DE CALIDAD' +
     '\nCOD: ' + op.codigo +
     '\nOT: ' + op.ot +
-    '\nUBICACIÓN: ' + ubicacionEfectiva_(datos.ubicacion, datos.proceso) +
+    '\nUBICACIÓN: ' + ubicacionEfectiva_(datos.ubicacion, datos.proceso, datos.area) +
     '\nPROCESO: ' + (String(datos.proceso || '').trim() || 'NO ESPECIFICADO') +
     '\nDETALLE: ';
   var pie = '\nInspector responsable: ' + inspector + '\nFotos adjuntadas por: ' + subidoPor;
@@ -3173,7 +3210,7 @@ function datosRegistro_(recId) {
   if (!row) return { activo: false };
   var F = ctx.fields, v = function (f) { return F[f] == null ? '' : String(row.display[F[f]] == null ? '' : row.display[F[f]]).trim(); };
   return { activo: rec.ESTADO_REG === 'ACTIVO', fila: row.fila, codigo: v('CODIGO'), ot: v('OT'), proceso: v('PROCESO'),
-    ubicacion: v('UBICACION'), observacion: v('OBS'), estado: v('ESTADO'), fechaLib: v('FECHA_LIB'), horaLib: v('HORA_LIB'),
+    ubicacion: v('UBICACION'), area: v('AREA'), observacion: v('OBS'), estado: v('ESTADO'), fechaLib: v('FECHA_LIB'), horaLib: v('HORA_LIB'),
     libPor: v('LIB_POR'), descripcion: v('DESCRIPCION'), cantidad: v('CANT'), cantLib: v('CANT_LIB'), cantObs: v('CANT_OBS') };
 }
 
@@ -3226,7 +3263,7 @@ function apiSubirEvidencias_(b) {
     var datos = null;
     try { datos = datosRegistro_(op.id); } catch (ed) { logAux_('ERROR', 'Evidencia ' + idOp.slice(0, 8) + ': no se pudieron leer los datos actuales: ' + ed); }
     datos = datos || {};
-    var ubic = ubicacionEfectiva_(datos.ubicacion, datos.proceso), subidoPor = subidoPorValido_(b.subidoPor);
+    var ubic = ubicacionEfectiva_(datos.ubicacion, datos.proceso, datos.area), subidoPor = subidoPorValido_(b.subidoPor);
     var texto = textoTelegram_(tipo, op, datos, subidoPor);
     var env;
     try { env = tgEnviarFotos_(tipo, blobs, texto); }
@@ -3284,12 +3321,14 @@ function escribirEnlaceEvidencia_(recId) {
     if (FIELD_ALIASES.OBS.indexOf(hdr) < 0) return 'PENDIENTE';
     var rg = ctx.sheet.getRange(row.fila, F.OBS + 1);
     if (rg.getFormula()) { marcarFotos_(esDelRegistro, 'ENLACE_EXCEL', 'CELDA_CON_FORMULA'); return 'CELDA_CON_FORMULA'; }
-    var token = tokenDeRegistro_(recId);
-    if (!token) return 'PENDIENTE';
-    var link = enlaceRegistro_(url, token), rt = rg.getRichTextValue(), texto = rt ? rt.getText() : rg.getDisplayValue();
-    var yaEsta = texto.indexOf(EVID_TEXTO) >= 0 && tieneLineaEnlace_(texto) && rt && (rt.getRuns() || []).some(function (run) { return run.getLinkUrl() === link; });
+    var enl = enlacesRegistro_(url, recId);
+    if (!enl) return 'PENDIENTE';
+    var rt = rg.getRichTextValue(), texto = rt ? rt.getText() : rg.getDisplayValue();
+    var esperado = textoEnlaces_(texto, enl.urls.length).full;
+    var actuales = rt ? (rt.getRuns() || []).map(function (run) { return run.getLinkUrl(); }).filter(String) : [];
+    var yaEsta = texto === esperado && actuales.join('|') === enl.urls.join('|');
     if (!yaEsta) {
-      aplicarEnlaceCelda_(rg, texto, link);
+      aplicarEnlaceCelda_(rg, texto, enl.urls);
       logAux_('ENLACE_EVIDENCIA', 'Fila ' + row.fila + ' · OT ' + txt_(row.display[F.OT]) + ' · COD ' + txt_(row.display[F.CODIGO]) + ' · registro ' + recId);
     }
     marcarFotos_(esDelRegistro, 'ENLACE_EXCEL', 'ESCRITO');
@@ -3403,7 +3442,7 @@ function rutaWebEvidencias_(b) {
   // Sin el ID interno del registro ni datos de otros registros: solo lo que se muestra en la página.
   return { ok: true, encontrado: true,
     registro: { codigo: datos.codigo || f0.CODIGO || '', ot: datos.ot || f0.OT || '', proceso: datos.proceso || f0.PROCESO || '',
-      ubicacion: datos.fila ? ubicacionEfectiva_(datos.ubicacion, datos.proceso) : ubicacionEfectiva_(f0.UBICACION, f0.PROCESO),
+      ubicacion: datos.fila ? ubicacionEfectiva_(datos.ubicacion, datos.proceso, datos.area) : ubicacionEfectiva_(f0.UBICACION, f0.PROCESO),
       observacion: datos.observacion || f0.OBSERVACION || '', estado: datos.estado || '',
       fecha: f0.FECHA || '', fechaLib: datos.fechaLib || '', horaLib: datos.horaLib || '', inspector: datos.libPor || f0.INSPECTOR || '',
       subidoPor: f0.SUBIDO_POR || '', descripcion: datos.descripcion || '', enExcel: datos.activo === true },
@@ -3422,6 +3461,10 @@ function tareasEvidencias_(cfg, si) {
     logAux_('PRUEBA_TELEGRAM', JSON.stringify(dt));
     setConfig_('PROBAR_TELEGRAM', 'HECHO ' + nowIso_() + ' → ' + (dt.configurado ? (dt.bot + ' | LIB: ' + dt.grupoLiberaciones + ' | OBS: ' + dt.grupoObservaciones) : 'falta TELEGRAM_BOT_TOKEN'));
   }
+  if (prop_('EVIDENCIAS_URL') && prop_('MIGRA_ENLACES_182') !== 'OK') {
+    try { logAux_('MIGRACION_ENLACES', migrarEnlaces182_()); setProp_('MIGRA_ENLACES_182', 'OK'); }
+    catch (em) { logAux_('ERROR', 'Migración de enlaces 1.8.2: ' + String(em && em.message || em)); }
+  }
   if (prop_('EVIDENCIAS_URL')) {
     var pend = {};
     leerFotos_().filas.forEach(function (f) { if (f.TIPO === 'OBSERVACION' && f.ENLACE_EXCEL === 'PENDIENTE') pend[f.ID_REGISTRO] = true; });
@@ -3436,6 +3479,26 @@ function tareasEvidencias_(cfg, si) {
     catch (ep) { logAux_('ERROR', 'Protección de columnas de Calidad: ' + String(ep && ep.message || ep)); }
   }
   try { verificarConservacion_(Date.now()); } catch (ec) { logAux_('ERROR', 'verificarConservacion_: ' + String(ec && ec.message || ec)); }
+}
+
+/**
+ * v1.8.2 · Una sola vez: asigna a cada registro con fotos su token de enlace (las fotos de v1.8.1 no lo tenían) y deja
+ * PENDIENTES sus enlaces de la columna OBS, para reescribirlos con el nuevo formato (token + «📷 Foto»). Solo toca la
+ * base auxiliar; la celda OBS la reescribe después escribirEnlaceEvidencia_ conservando la observación original.
+ */
+function migrarEnlaces182_() {
+  var sh = auxSheet_('FOTOS');
+  if (sh.getLastColumn() < FOTOS_COLS.length) ensureAuxSheets_(aux_());
+  var L = leerFotos_(), cTok = FOTOS_COLS.indexOf('TOKEN_ENLACE') + 1, cEnl = FOTOS_COLS.indexOf('ENLACE_EXCEL') + 1, tokens = {}, n = 0, m = 0;
+  L.filas.forEach(function (f) { if (TOKEN_ENLACE_RE.test(f.TOKEN_ENLACE)) tokens[f.ID_REGISTRO] = f.TOKEN_ENLACE; });
+  L.filas.forEach(function (f) {
+    if (!TOKEN_ENLACE_RE.test(f.TOKEN_ENLACE)) {
+      var t = tokens[f.ID_REGISTRO] || (tokens[f.ID_REGISTRO] = nuevoTokenEnlace_());
+      L.sh.getRange(f._n, cTok).setNumberFormat('@').setValue(t); n++;
+    }
+    if (f.TIPO === 'OBSERVACION' && f.ENLACE_EXCEL === 'ESCRITO') { L.sh.getRange(f._n, cEnl).setValue('PENDIENTE'); m++; }
+  });
+  return n + ' foto(s) con token asignado; ' + m + ' enlace(s) de la columna OBS por reescribir al formato «📷 Foto»';
 }
 
 /**

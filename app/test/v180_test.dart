@@ -115,6 +115,21 @@ void main() {
       expect(b.llamadas.length, 3);
     });
 
+    test('Medición: segundos desde GUARDAR hasta el inicio del envío y hasta la confirmación', () async {
+      final b = Banco();
+      final c = b.cola();
+      final l0 = b.lote('m1', tipoObservacion, 1);
+      final guardado = b.reloj;
+      await c.encolar(LoteEvidencia(idOperacion: l0.idOperacion, idRegistro: l0.idRegistro, tipo: l0.tipo, codigo: l0.codigo, ot: l0.ot,
+          rutas: l0.rutas, subidoPor: l0.subidoPor, creado: guardado));
+      b.reloj = guardado.add(const Duration(milliseconds: 300));
+      await c.procesar(forzar: true);
+      final l = c.lotes.single;
+      expect(l.segundosHastaInicio, closeTo(0.3, 0.001));
+      expect(l.segundosHastaConfirmacion, closeTo(0.3, 0.001));
+      expect(kReservaCaduca, const Duration(seconds: 75));
+    });
+
     test('Espera máxima de 30 minutos', () {
       final c = Banco().cola();
       expect([1, 2, 3, 4, 5, 6, 9].map((i) => c.esperaTrasIntento(i).inMinutes), [1, 2, 4, 8, 16, 30, 30]);
@@ -173,8 +188,19 @@ void main() {
       expect(cuerpo.contains('showDialog'), isFalse, reason: 'sin diálogo para subir fotos');
       expect(cuerpo.contains('colaEvidencias.procesar(forzar: true)'), isTrue, reason: 'subida inmediata en segundo plano');
       expect(cuerpo.contains('subidoPor: appState.prefs.inspectorActivo ?? _inspector'), isTrue);
-      expect(RegExp(r'_encolarFotos\(x\.idOperacion\)').allMatches(src).length, 3, reason: 'registrada, con alerta y recuperada');
       expect(src.contains('VERIFICANDO Y GUARDANDO'), isFalse);
+      // v1.8.2 · Un solo toque: sin «Confirmar registro» y las fotos se encolan ANTES de recargar la lista.
+      expect(src.contains('Confirmar registro'), isFalse);
+      expect(src.contains('confirmar: () async => mounted'), isTrue);
+      final iCola = src.indexOf('nFotos = await _encolarFotos(esc.idOperacion)'), iRec = src.indexOf('unawaited(appState.refresh(silent: true))');
+      expect(iCola > 0 && iRec > iCola, isTrue, reason: 'la cola arranca antes de la recarga completa');
+      for (final d in ['registrada', 'registradaConAlerta', 'recuperada']) {
+        expect(src.contains('r.desenlace == DesenlaceLiberacion.$d'), isTrue);
+      }
+      // No queda ningún otro diálogo de confirmación en las pantallas de registro.
+      for (final f in Directory('lib/screens').listSync().whereType<File>()) {
+        expect(f.readAsStringSync().contains("Text('Confirmar registro')"), isFalse, reason: f.path);
+      }
     });
   });
 
@@ -214,7 +240,7 @@ void main() {
       final fondo1 = await ejecutarSubidaSegundoPlano(cola: b.cola(), avisar: (_) async {});
       expect(fondo1, isFalse);
       expect(b.llamadas, isEmpty);
-      // Pasados 3 min la reserva se considera abandonada: se envía. El backend ya tenía las fotos → «duplicado».
+      // Pasada la caducidad (75 s) la reserva se considera abandonada: se envía. El backend ya tenía las fotos → «duplicado».
       b.reloj = b.reloj.add(const Duration(minutes: 4));
       b.respuestas.add({'ok': true, 'duplicado': true});
       final avisos = <LoteEvidencia>[];

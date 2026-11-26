@@ -366,6 +366,8 @@ class _VisorEvidenciaState extends State<VisorEvidencia> {
 class _ColaEnvio extends StatelessWidget {
   const _ColaEnvio();
 
+  static String _seg(double? s) => s == null ? '—' : '${s.toStringAsFixed(1).replaceAll('.', ',')} s';
+
   static (IconData, Color?) _icono(LoteEvidencia l) => switch (l.etiqueta) {
         'ENVIADA' => (Icons.cloud_done_outlined, verdeComesa),
         'ENVIANDO' => (Icons.cloud_upload_outlined, ambar),
@@ -399,7 +401,8 @@ class _ColaEnvio extends StatelessWidget {
                   title: Text('${l.tipo == tipoLiberacion ? 'Liberación' : 'Observación'} · COD ${l.codigo} · OT ${l.ot} · ${l.rutas.length} foto(s)'),
                   subtitle: Text(
                       l.etiqueta == 'ENVIADA'
-                          ? 'ENVIADA${l.ultimoError.isEmpty ? '' : ' · ${l.ultimoError}'}'
+                          ? 'ENVIADA · inicio ${_seg(l.segundosHastaInicio)} · confirmada por Telegram ${_seg(l.segundosHastaConfirmacion)} después de guardar'
+                              '${l.ultimoError.isEmpty ? '' : ' · ${l.ultimoError}'}'
                           : '${l.etiqueta}${l.ultimoError.isEmpty ? '' : ' · ${l.ultimoError}'}',
                       maxLines: 3,
                       overflow: TextOverflow.ellipsis),

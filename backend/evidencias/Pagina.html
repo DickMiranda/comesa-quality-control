@@ -88,6 +88,7 @@
 
 <script>
   var T = <?!= JSON.stringify(t) ?>;   // token del enlace (64 hex) o vacío
+  var F0 = <?!= JSON.stringify(f) ?>;  // número de foto del enlace («📷 Foto 2» → 2); 0 = la primera
   var DATOS = null, FOTOS = [], ACTUAL = 0, GRANDES = {}, MINIS = {};
 
   function esc(s) { return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]; }); }
@@ -140,7 +141,7 @@
     var mh = '';
     FOTOS.forEach(function (f, i) { mh += '<div class="mini" id="mini' + i + '" onclick="ver(' + i + ')" title="Fotografía ' + (i + 1) + '"><span>' + (i + 1) + '</span></div>'; });
     $('miniaturas').innerHTML = mh;
-    ver(0);
+    ver(F0 > 0 && F0 <= FOTOS.length ? F0 - 1 : 0);
     cargarMiniaturas();
   }
 

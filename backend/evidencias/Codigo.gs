@@ -17,6 +17,8 @@ function doGet(e) {
   var t = String((e && e.parameter && e.parameter.t) || '');
   var tpl = HtmlService.createTemplateFromFile('Pagina');
   tpl.t = TOKEN_RE.test(t) ? t : '';
+  var f = parseInt(String((e && e.parameter && e.parameter.f) || ''), 10);   // «📷 Foto 2» abre la 2.ª fotografía
+  tpl.f = f >= 1 && f <= 200 ? f : 0;
   return tpl.evaluate()
     .setTitle('COMESA – EVIDENCIA DE OBSERVACIÓN')
     .addMetaTag('viewport', 'width=device-width, initial-scale=1')

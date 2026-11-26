@@ -9,7 +9,7 @@
 //    galería, para reintentar o descartar a mano. Nunca se borran fotos sin confirmarse el envío.
 //  · v1.8.2 · La cola la procesan DOS ejecutores que comparten el mismo almacenamiento: la app abierta y una tarea
 //    de Android WorkManager (sigue aunque la app se minimice o se cierre). Para no enviar dos veces, cada lote se
-//    «reserva» (ENVIANDO, con hora) antes de enviarse; una reserva de más de 3 min se considera abandonada (la app se
+//    «reserva» (ENVIANDO, con hora) antes de enviarse; una reserva de más de 75 s se considera abandonada (la app se
 //    cerró a mitad) y se retoma. Además, el backend nunca reenvía una operación ya indexada («duplicado»).
 import 'dart:async';
 import 'dart:convert';
@@ -40,7 +40,7 @@ bool esJpeg(List<int> b) => b.length > 3 && b[0] == 0xFF && b[1] == 0xD8 && b[2]
 const tipoLiberacion = 'LIBERACION', tipoObservacion = 'OBSERVACION';
 
 /// Una reserva (ENVIANDO) más antigua que esto es de un ejecutor que se detuvo (app cerrada): se retoma.
-const kReservaCaduca = Duration(minutes: 3);
+const kReservaCaduca = Duration(seconds: 75); // un envío normal tarda segundos; si la app murió, se retoma pronto
 
 class LoteEvidencia {
   final String idOperacion, idRegistro, tipo, codigo, ot;
@@ -52,6 +52,8 @@ class LoteEvidencia {
   int intentos;
   String ultimoError;
   DateTime? proximoIntento, enviado, enviandoDesde;
+  /// v1.8.2 · Medición: primer inicio del envío y confirmación (respecto de [creado] = momento de GUARDAR).
+  DateTime? inicioEnvio;
   int actualizado; // ms epoch del último cambio (para fusionar lo escrito por la app y por la tarea de fondo)
 
   LoteEvidencia({
@@ -69,6 +71,7 @@ class LoteEvidencia {
     this.proximoIntento,
     this.enviado,
     this.enviandoDesde,
+    this.inicioEnvio,
     this.actualizado = 0,
   }) : creado = creado ?? DateTime.now();
 
@@ -80,6 +83,10 @@ class LoteEvidencia {
   bool get pendiente => estado == 'PENDIENTE' || estado == 'ENVIANDO';
   bool get visible => estado != 'DESCARTADO';
 
+  /// Segundos desde GUARDAR hasta el inicio del envío y hasta la confirmación de Telegram (null si aún no ocurre).
+  double? get segundosHastaInicio => inicioEnvio == null ? null : inicioEnvio!.difference(creado).inMilliseconds / 1000;
+  double? get segundosHastaConfirmacion => enviado == null ? null : enviado!.difference(creado).inMilliseconds / 1000;
+
   /// Estado para mostrar: PENDIENTE, ENVIANDO, ENVIADA o ERROR.
   String get etiqueta => switch (estado) { 'ENVIADO' => 'ENVIADA', 'ENVIANDO' => 'ENVIANDO', 'ERROR' => 'ERROR', _ => 'PENDIENTE' };
 
@@ -87,7 +94,7 @@ class LoteEvidencia {
         'idOperacion': idOperacion, 'idRegistro': idRegistro, 'tipo': tipo, 'codigo': codigo, 'ot': ot, 'rutas': rutas, 'subidoPor': subidoPor,
         'creado': creado.toIso8601String(), 'estado': estado, 'intentos': intentos, 'ultimoError': ultimoError,
         'proximoIntento': proximoIntento?.toIso8601String(), 'enviado': enviado?.toIso8601String(),
-        'enviandoDesde': enviandoDesde?.toIso8601String(), 'actualizado': actualizado,
+        'enviandoDesde': enviandoDesde?.toIso8601String(), 'inicioEnvio': inicioEnvio?.toIso8601String(), 'actualizado': actualizado,
       };
 
   factory LoteEvidencia.fromJson(Map<String, dynamic> j) => LoteEvidencia(
@@ -98,7 +105,7 @@ class LoteEvidencia {
         creado: DateTime.tryParse('${j['creado']}'), estado: '${j['estado'] ?? 'PENDIENTE'}',
         intentos: (j['intentos'] as num?)?.toInt() ?? 0, ultimoError: '${j['ultimoError'] ?? ''}',
         proximoIntento: DateTime.tryParse('${j['proximoIntento']}'), enviado: DateTime.tryParse('${j['enviado']}'),
-        enviandoDesde: DateTime.tryParse('${j['enviandoDesde']}'), actualizado: (j['actualizado'] as num?)?.toInt() ?? 0,
+        enviandoDesde: DateTime.tryParse('${j['enviandoDesde']}'), inicioEnvio: DateTime.tryParse('${j['inicioEnvio']}'), actualizado: (j['actualizado'] as num?)?.toInt() ?? 0,
       );
 }
 
@@ -229,7 +236,8 @@ class ColaEvidencias extends ChangeNotifier {
         if (!forzar && l.proximoIntento != null && l.proximoIntento!.isAfter(ahora())) continue;
         l
           ..estado = 'ENVIANDO'
-          ..enviandoDesde = ahora();
+          ..enviandoDesde = ahora()
+          ..inicioEnvio ??= ahora();
         _toca(l);
         await _persistir();
         Map<String, dynamic>? r;

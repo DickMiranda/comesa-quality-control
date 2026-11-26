@@ -1160,14 +1160,16 @@ console.log('\n[22] v1.8 · Evidencias fotográficas: Telegram (dos destinos), �
     'v1.8.2 · Cada registro recibe un token aleatorio propio de 256 bits (64 hex); todas sus fotos comparten el mismo');
   ok(![b.row.id, a.row.id, PROPS.APP_KEY, TG_TOKEN, svcDe()].some(x => tokB.includes(String(x).toLowerCase()) || String(x).includes(tokB)) && !tokB.includes(String(b.row.fila)),
     'El token no contiene ni deriva visiblemente del ID del registro, la fila, la clave de la app, la clave de servicio ni el token del bot');
-  ok(celda.s === 'Sin pieza\n📷 Foto' && linkUrl === URL_EV + '?t=' + tokB && !linkUrl.includes(b.row.id) &&
-     celda.rt.links[0].a === 'Sin pieza\n'.length && celda.rt.styles[0].st.underline === true && celda.rt.styles[0].st.color === '#1155CC',
-    'Columna U: «Sin pieza» se conserva y debajo «📷 Foto» en azul subrayado, enlazado por el TOKEN del registro (sin ID, código ni fila en la URL)');
+  ok(celda.s === 'Sin pieza\n📷 Foto 1  📷 Foto 2' && linkUrl === URL_EV + '?t=' + tokB + '&f=1' && celda.rt.links[1].u === URL_EV + '?t=' + tokB + '&f=2' &&
+     !linkUrl.includes(b.row.id) && celda.rt.links[0].a === 'Sin pieza\n'.length && celda.rt.links.length === 2 &&
+     celda.rt.styles.every(x => x.st.underline === true && x.st.color === '#1155CC'),
+    'Columna U: «Sin pieza» se conserva y debajo «📷 Foto 1  📷 Foto 2» (2 fotos, un enlace por foto) en azul subrayado, por el TOKEN del registro (sin ID ni fila en la URL)');
   const wsEnl = origWrites().slice(w0);
   ok(wsEnl.length === 3 && wsEnl.map(w => w.m).join() === 'setRichTextValue,setVerticalAlignment,setHorizontalAlignment' &&
      wsEnl.every(w => w.c === F.OBS + 1 && w.r === 2722 && w.nr === 1 && w.nc === 1) && fotosIdx().filter(x => x[C('TIPO')] === 'OBSERVACION').every(x => x[C('ENLACE_EXCEL')] === 'ESCRITO'),
     'El enlace escribe SOLO la celda OBS de esa fila (texto + alineación) y el índice queda ESCRITO');
-  ok(celda.va === 'middle' && celda.ha === 'left' && celda.rt.links[0].a === celda.s.length - '📷 Foto'.length && celda.rt.links[0].b === celda.s.length &&
+  ok(celda.va === 'middle' && celda.ha === 'left' && celda.s.slice(celda.rt.links[0].a, celda.rt.links[0].b) === '📷 Foto 1' &&
+     celda.s.slice(celda.rt.links[1].a, celda.rt.links[1].b) === '📷 Foto 2' && celda.rt.links[1].b === celda.s.length &&
      sh.cell(2722, F.OBS).va === undefined && sh.cell(2722, F.OBS + 2).va === undefined,
     'v1.8.2 · Texto «📷 Foto» azul y subrayado (solo esas palabras enlazadas), centrado vertical y alineado a la izquierda; celdas vecinas sin cambios');
   assertOnlyWhitelist('Evidencias');
@@ -1178,17 +1180,17 @@ console.log('\n[22] v1.8 · Evidencias fotográficas: Telegram (dos destinos), �
 
   // Nueva liberación del mismo registro: el enlace se conserva
   let rr = post(G, liberarBody(d, rowB, 1, 1, { observacion: 'Sin pieza' }));
-  ok(rr.ok && celda.s === 'Sin pieza\n📷 Foto' && celda.rt && celda.rt.links.length === 1, 'Liberación posterior con la misma nota → la celda OBS (y su enlace) no se toca');
+  ok(rr.ok && celda.s === 'Sin pieza\n📷 Foto 1  📷 Foto 2' && celda.rt && celda.rt.links.length === 2, 'Liberación posterior con la misma nota → la celda OBS (y su enlace) no se toca');
   d = get(G, { action: 'data' }); rowB = d.filas.find(f => f.id === b.row.id);
   rr = post(G, liberarBody(d, rowB, 1, 1, { observacion: 'Inclusiones NM' }));
-  ok(rr.ok && celda.s === 'Inclusiones NM\n📷 Foto' && celda.rt.links[0].u === URL_EV + '?t=' + tokB,
+  ok(rr.ok && celda.s === 'Inclusiones NM\n📷 Foto 1  📷 Foto 2' && celda.rt.links[0].u === URL_EV + '?t=' + tokB + '&f=1',
     'Cambio de nota → nueva observación + el MISMO enlace del registro');
 
   // PCP ordena/mueve filas: el enlace viaja con la celda y el ID sigue resolviendo el registro correcto
   const tmp = sh.g[2721]; sh.g[2721] = sh.g[2719]; sh.g[2719] = tmp;   // filas 2722 ↔ 2720
   d = get(G, { action: 'data' }); const movida = d.filas.find(f => f.id === b.row.id);
   rw = web(G, { action: 'webRegistro', t: tokB });
-  ok(movida && movida.fila === 2720 && sh.cell(2720, F.OBS + 1).s.endsWith('📷 Foto') && rw.ok && rw.encontrado &&
+  ok(movida && movida.fila === 2720 && sh.cell(2720, F.OBS + 1).s.endsWith('📷 Foto 1  📷 Foto 2') && rw.ok && rw.encontrado &&
      rw.registro.codigo === b.row.v[F.CODIGO] && rw.registro.ot === b.row.v[F.OT] && rw.registro.observacion === 'Inclusiones NM' && rw.fotos.length === 2,
     'PCP mueve la fila (2722 → 2720): el enlace se mueve con la celda y la página muestra el registro correcto (COD, OT, observación, 2 fotos)');
   ok(rw.registro.proceso !== undefined && rw.registro.ubicacion !== undefined && rw.fotos.every(f => f.tipo === 'OBSERVACION'),
@@ -1252,6 +1254,13 @@ console.log('\n[22] v1.8 · Evidencias fotográficas: Telegram (dos destinos), �
     pctx.doGet({ parameter: { r: b.row.id } }); const t2 = tplT;
     pctx.doGet({ parameter: { t: tokB.toUpperCase() } }); const t3 = tplT;
     pctx.doGet({ parameter: { t: '</script><script>alert(1)</script>' } }); const t4 = tplT;
+    let tplF = null; const origEval = pctx.HtmlService.createTemplateFromFile;
+    pctx.HtmlService.createTemplateFromFile = () => { const tpl = { evaluate() { tplT = tpl.t; tplF = tpl.f; const o = { setTitle: () => o, addMetaTag: () => o }; return o; } }; return tpl; };
+    pctx.doGet({ parameter: { t: tokB, f: '2' } }); const f2 = tplF;
+    pctx.doGet({ parameter: { t: tokB, f: '2;alert(1)' } }); const f3 = tplF;
+    pctx.doGet({ parameter: { t: tokB, f: '-1' } }); const f4 = tplF;
+    pctx.HtmlService.createTemplateFromFile = origEval;
+    ok(f2 === 2 && f3 === 2 && f4 === 0, 'Página: «📷 Foto 2» abre la 2.ª fotografía (parámetro f entero validado)');
     ok(t1 === tokB && t2 === '' && t3 === '' && t4 === '', 'Página: abre con ?t=<token> válido; ?r=<ID>, token alterado o con código inyectado → página «Enlace no válido»');
     const pr = pctx.obtenerRegistro(tokB);
     const pf = pctx.obtenerFoto(tokB, idF, 'grande'), pfm = pctx.obtenerFoto(tokB, idF, 'mini');
@@ -1266,7 +1275,7 @@ console.log('\n[22] v1.8 · Evidencias fotográficas: Telegram (dos destinos), �
       'Funciones invocables desde el navegador: solo ' + publicas.join(', ') + ' (todas de lectura con token; autorizar = ping)');
     ok(PMAN.webapp.access === 'ANYONE_ANONYMOUS' && PMAN.webapp.executeAs === 'USER_DEPLOYING' && JSON.stringify(PMAN.oauthScopes) === JSON.stringify(['https://www.googleapis.com/auth/script.external_request']) &&
        !/Session\./.test(PCODE), 'Manifiesto: acceso anónimo (sin inicio de sesión ni selección de cuenta), un solo permiso (conexión externa), sin leer la identidad del visitante');
-    ok(!/api\.telegram\.org|TELEGRAM_BOT_TOKEN|APP_KEY/.test(PCODE + PHTML) && /referrer/.test(PCODE) && !/<\?!=(?!\s*JSON\.stringify\(t\))/.test(PHTML),
+    ok(!/api\.telegram\.org|TELEGRAM_BOT_TOKEN|APP_KEY/.test(PCODE + PHTML) && /referrer/.test(PCODE) && !/<\?!=(?!\s*JSON\.stringify\((t|f)\))/.test(PHTML),
       'Página: sin URL ni token de Telegram ni clave de la app; política no-referrer; única salida sin escapar = JSON del token validado');
   }
 
@@ -1294,18 +1303,19 @@ console.log('\n[22] v1.8 · Evidencias fotográficas: Telegram (dos destinos), �
     const rl = post(G6, { action: 'subirEvidencias', idOperacion: o6.r.idOperacion, id: o6.row.id, tipo: 'LIBERACION', fotos: [jpg(2)], subidoPor: 'Paul Perez' });
     const capO = (TG_SENT.find(t => t.chat === OBSCHAT) || {}).caption || '', capL = (TG_SENT.find(t => t.chat === LIBCHAT) || {}).caption || '';
     const proc = sinUbic.v[F6.PROCESO];
-    ok(ro.ok && rl.ok && capO.includes('\nUBICACIÓN: ' + proc + '\n') && !capO.includes('UBICACIÓN: —') && !capO.includes('NO ESPECIFICADO'),
-      'UBICACIÓN vacía → se usa PROCESO («' + proc + '») en Telegram; nunca «UBICACIÓN: —»');
+    const areaEsp = G6.areaDeProceso_(proc) || proc;   // catálogo de áreas de la app (v1.7)
+    ok(ro.ok && rl.ok && areaEsp !== proc && capO.includes('\nUBICACIÓN: ' + areaEsp + '\n') && capO.includes('\nPROCESO: ' + proc + '\n') && !capO.includes('UBICACIÓN: —'),
+      'UBICACIÓN vacía → se usa el ÁREA («' + areaEsp + '», deducida de PROCESO «' + proc + '» como en la app); nunca «UBICACIÓN: —»');
     ok(capO.includes('\nDETALLE: Desviación dimensional\n') && capO.includes('\nInspector responsable: Levi Dominguez\n') && capO.endsWith('\nFotos adjuntadas por: Paul Perez') &&
        capL === 'COD ' + sinUbic.v[F6.CODIGO] + ' OT: ' + sinUbic.v[F6.OT] + ' 1 UND\nLiberado por: Levi Dominguez\nFotos adjuntadas por: Paul Perez',
       'Responsables reales: registro/liberación = inspector del registro (Levi Dominguez); fotos = inspector activo del teléfono (Paul Perez); sin confundirlos');
     const fx6 = fotosIdx();
-    ok(fx6.length === 2 && fx6.every(x => x[C('UBICACION')] === proc && x[C('SUBIDO_POR')] === 'Paul Perez' && x[C('INSPECTOR')] === 'Levi Dominguez'),
-      'Hoja FOTOS: UBICACION = PROCESO cuando falta ubicación; INSPECTOR (registro) y SUBIDO_POR (fotos) por separado');
+    ok(fx6.length === 2 && fx6.every(x => x[C('UBICACION')] === areaEsp && x[C('SUBIDO_POR')] === 'Paul Perez' && x[C('INSPECTOR')] === 'Levi Dominguez'),
+      'Hoja FOTOS: UBICACION = ÁREA cuando falta ubicación; INSPECTOR (registro) y SUBIDO_POR (fotos) por separado');
     PROPS.EVIDENCIAS_URL = 'https://script.google.com/macros/s/AKfyX/exec';
     const tk6 = fx6[0][C('TOKEN_ENLACE')], w6 = web(G6, { action: 'webRegistro', t: tk6 });
-    ok(w6.ok && w6.registro.ubicacion === proc && w6.registro.subidoPor === 'Paul Perez' && w6.registro.inspector === 'Levi Dominguez',
-      'Página: ubicación = PROCESO y responsables correctos');
+    ok(w6.ok && w6.registro.ubicacion === areaEsp && w6.registro.subidoPor === 'Paul Perez' && w6.registro.inspector === 'Levi Dominguez',
+      'Página: ubicación = ÁREA y responsables correctos');
     // Ambos vacíos → NO ESPECIFICADO
     const otra = d6.filas.find(f => f.id && f.lista && f.id !== sinUbic.id && !f.v[F6.CANT_LIB] && !f.v[F6.CANT_OBS] && Number(f.v[F6.CANT]) >= 1 &&
       !String(f.v[F6.UBICACION] || '').trim());
@@ -1330,6 +1340,44 @@ console.log('\n[22] v1.8 · Evidencias fotográficas: Telegram (dos destinos), �
     ok(r9.ok && cap9.includes('\nDETALLE: ' + largo + '\nInspector responsable: Victor Terry\n') && cap9.length <= 1024 &&
        ['COD: ', 'OT: ', 'UBICACIÓN: ', 'PROCESO: ', 'DETALLE: ', 'Inspector responsable: ', 'Fotos adjuntadas por: '].every(k => cap9.includes(k)),
       'Observación: COD, OT, ubicación, proceso, DETALLE exacto de 500 caracteres (tildes, signos, saltos), inspector y autor de fotos; ≤ 1 024 caracteres');
+  }
+
+  {
+    // v1.8.2 · Prioridad de ubicación: UBICACIÓN → ÁREA → PROCESO → NO ESPECIFICADO.
+    const U = (u, p, a) => G.ubicacionEfectiva_(u, p, a);
+    const casos = [[['Montaje - molinos', 'Acabados', ''], 'Montaje - molinos'], [['', 'Acabados', ''], 'Acabados Fundición'],
+      [['', 'Acabados - Fundición', ''], 'Acabados Fundición'], [['', 'Montaje: liberar 3pm', ''], 'Montaje'], [['', 'Acabados', 'Nave 2'], 'Nave 2'],
+      [['', 'Despacho', ''], 'Despacho'], [['  ', '  ', ''], 'NO ESPECIFICADO'], [['', '', ''], 'NO ESPECIFICADO']];
+    ok(casos.every(([a, e]) => U(a[0], a[1], a[2]) === e),
+      'Ubicación: UBICACIÓN; si vacía, ÁREA (columna ÁREA o el área de la app según PROCESO); si no, PROCESO; si nada, NO ESPECIFICADO (' + casos.length + ' casos)');
+  }
+  {
+    // v1.8.2 · Registro con UNA foto → «📷 Foto» (sin número); migración de los enlaces creados por v1.8.1.
+    const G7 = fresh();
+    PROPS.EVIDENCIAS_URL = 'https://script.google.com/macros/s/AKfyEVID/exec';
+    const d7 = get(G7, { action: 'data' }), F7 = d7.campos;
+    const c7 = liberar(G7, 2722, 0, 1, 'prueba');
+    post(G7, { action: 'subirEvidencias', idOperacion: c7.r.idOperacion, id: c7.row.id, tipo: 'OBSERVACION', fotos: [jpg(1)], subidoPor: 'Dick Miranda' });
+    const cel = sheet2026().cell(2722, F7.OBS + 1), tk = fotosIdx()[0][C('TOKEN_ENLACE')];
+    ok(cel.s === 'prueba\n📷 Foto' && cel.rt.links.length === 1 && cel.rt.links[0].u === PROPS.EVIDENCIAS_URL + '?t=' + tk,
+      'Una sola foto → «📷 Foto» con un enlace (sin número)');
+    // Estado como el de producción v1.8.1: fila FOTOS sin token, enlace viejo ?r=<ID> con el texto largo.
+    const fs7 = FILES[PROPS.AUX_ID].getSheetByName('FOTOS');
+    [20, 21].forEach(c => { fs7.g.forEach(r => { if (r[c - 1]) { r[c - 1].v = null; r[c - 1].s = ''; } }); });
+    const viejo = PROPS.EVIDENCIAS_URL + '?r=' + c7.row.id;
+    cel.rt = { text: 'prueba\n📷 VER EVIDENCIA FOTOGRÁFICA', links: [{ a: 7, b: 35, u: viejo }], styles: [], getText() { return this.text; }, getRuns() { return [{ getLinkUrl: () => viejo }]; } };
+    cel.s = cel.v = 'prueba\n📷 VER EVIDENCIA FOTOGRÁFICA';
+    const w7 = origWrites().length;
+    delete PROPS.MIGRA_ENLACES_182; G7.reiniciarMemo_(); G7.tareasEvidencias_(G7.getConfig_(), () => false);
+    const tk2 = fotosIdx()[0][C('TOKEN_ENLACE')];
+    ok(/^[0-9a-f]{64}$/.test(tk2) && cel.s === 'prueba\n📷 Foto' && cel.rt.links[0].u === PROPS.EVIDENCIAS_URL + '?t=' + tk2 && cel.va === 'middle' && cel.ha === 'left' &&
+       origWrites().slice(w7).every(w => w.c === F7.OBS + 1 && w.r === 2722) && PROPS.MIGRA_ENLACES_182 === 'OK' && logs2(null, 'MIGRACION_ENLACES') === 1,
+      'Migración v1.8.1 → v1.8.2: token asignado y la celda pasa de «📷 VER EVIDENCIA FOTOGRÁFICA» (?r=ID) a «📷 Foto» (?t=token), conservando «prueba»; solo esa celda');
+    const svc7 = crypto.createHmac('sha256', PROPS.APP_KEY).update('COMESA-EVIDENCIAS-WEB-v1').digest('hex');
+    const viejoRes = JSON.parse(G7.doPost({ postData: { contents: JSON.stringify({ svc: svc7, action: 'webRegistro', r: c7.row.id }) } }).s);
+    ok(viejoRes.code === 'ENLACE_NO_VALIDO', 'El enlace antiguo por ID (?r=) deja de dar acceso');
+    const w8 = origWrites().length; G7.tareasEvidencias_(G7.getConfig_(), () => false);
+    ok(origWrites().length === w8, 'La migración se ejecuta una sola vez y no vuelve a tocar el Excel');
   }
 
   {
@@ -1868,6 +1916,7 @@ const DESTINO = {
   ensurePesoFormula_: 'ORIGINAL (solo replica la fórmula de PESO LIBERADO en celda vacía)',
   escribirBloqueCalidad_: 'ORIGINAL (v1.8: bloque N–T de UNA fila, solo si todas sus columnas están en la lista blanca; conserva fórmulas)',
   guardarFotos_: 'base auxiliar (índice FOTOS)', marcarFotos_: 'base auxiliar (índice FOTOS)',
+  migrarEnlaces182_: 'base auxiliar (índice FOTOS: token y estado del enlace)',
   ensureAuxSheets_: 'base auxiliar', saveRegistry_: 'base auxiliar', appendHistorial_: 'base auxiliar',
   apiSetInspectores_: 'base auxiliar', setConfig_: 'base auxiliar',
   actualizarHistorial_: 'base auxiliar (cierra la fila EN_CURSO de una operación)',
