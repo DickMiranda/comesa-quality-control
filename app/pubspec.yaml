@@ -1,7 +1,7 @@
 name: comesa_qc
 description: "COMESA QUALITY CONTROL - Visor y registro de liberaciones de Control de Calidad."
 publish_to: 'none'
-version: 1.8.0+1
+version: 1.8.2+1
 
 environment:
   sdk: '>=3.4.0 <4.0.0'
