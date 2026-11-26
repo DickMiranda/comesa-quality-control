@@ -38,6 +38,14 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      # v1.8.4 · Pruebas reales del visor (zoom, desplazamiento, navegación) en Chrome ANTES de publicar.
+      # Si alguna falla, el flujo se detiene y no se despliega nada.
+      - name: Pruebas del visor de fotografías (Chrome, sin conexión a producción)
+        run: |
+          pip install --quiet playwright==1.49.1 pillow
+          python3 -m playwright install --with-deps chromium > /dev/null
+          python3 backend/test/visor_evidencias_test.py
+
       - name: Validar secretos y generar la configuración
         env:
           CLASPRC_JSON: ${{ secrets.CLASPRC_JSON }}
