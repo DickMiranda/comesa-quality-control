@@ -418,7 +418,7 @@ class _GerencialScreenState extends State<GerencialScreen> {
             crossAxisCount: cols,
             shrinkWrap: true,
             physics: const NeverScrollableScrollPhysics(),
-            childAspectRatio: appState.prefs.compacto ? 2.3 : 1.85,
+            childAspectRatio: appState.prefs.compacto ? 2.0 : 1.6,
             children: [
               for (final key in visibles)
                 _KpiCard(kpis[key]!.$1, kpis[key]!.$2, kpis[key]!.$3, kpis[key]!.$4, () => _info(kpis[key]!.$1, kpis[key]!.$5)),
@@ -535,10 +535,12 @@ class _KpiCard extends StatelessWidget {
                 const Spacer(),
                 const Icon(Icons.info_outline, size: 14, color: Colors.grey),
               ]),
-              FittedBox(
-                fit: BoxFit.scaleDown,
-                alignment: Alignment.centerLeft,
-                child: Text(valor, style: Theme.of(context).textTheme.headlineSmall?.copyWith(fontWeight: FontWeight.w800, letterSpacing: -.3)),
+              Expanded(
+                child: FittedBox(
+                  fit: BoxFit.scaleDown,
+                  alignment: Alignment.bottomLeft,
+                  child: Text(valor, style: Theme.of(context).textTheme.headlineSmall?.copyWith(fontWeight: FontWeight.w800, letterSpacing: -.3)),
+                ),
               ),
               Text(titulo, style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w600, color: Theme.of(context).colorScheme.onSurfaceVariant),
                   maxLines: 2, overflow: TextOverflow.ellipsis),
