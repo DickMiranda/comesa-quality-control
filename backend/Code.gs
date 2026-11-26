@@ -16,7 +16,7 @@
  */
 
 var QC = {
-  VERSION: '1.8.0',
+  VERSION: '1.8.1',
   TZ: 'America/Lima',
   TOPIC: 'nuevas_solicitudes',
   CANAL_ANDROID: 'nuevas_solicitudes',
@@ -3390,29 +3390,40 @@ function asegurarProteccionCalidad_(activar) {
 function verificarConservacion_(ahoraMs) {
   if (ahoraMs - Number(prop_('CONSERV_ULT') || 0) < 2 * 3600000) return [];
   setProp_('CONSERV_ULT', String(ahoraMs));
-  var sh = auxSheet_('HISTORIAL'), last = sh.getLastRow(), n = Math.min(300, last - 1);
-  if (n <= 0) return [];
-  var vals = sh.getRange(last - n + 1, 1, n, HIST_COLS.length).getValues(), I = {};
+  var sh = auxSheet_('HISTORIAL'), last = sh.getLastRow(), I = {};
+  if (last < 2) return [];
   HIST_COLS.forEach(function (k, i) { I[k] = i; });
   var limite = Utilities.formatDate(new Date(ahoraMs - 48 * 3600000), QC.TZ, "yyyy-MM-dd'T'HH:mm:ss");
-  var ultimas = {};
-  vals.forEach(function (r) {
-    if (String(r[I.REGISTRADO_EN]) < limite) return;
-    ultimas[String(r[I.ID])] = r;                     // la última operación de cada solicitud es la vigente
-  });
+  // v1.8.1 · Sin límite fijo de filas: HISTORIAL se escribe en orden cronológico, así que se lee hacia atrás
+  // por bloques (una lectura por bloque, no por fila) hasta llegar a un bloque cuya fila más antigua ya queda
+  // fuera de la ventana de 48 h. Entra TODO lo registrado en la ventana, sean 50 o 5 000 operaciones.
+  var ultimas = {}, fin = last, BLOQUE = QC.CONSERV_BLOQUE || 500;
+  while (fin >= 2) {
+    var ini = Math.max(2, fin - BLOQUE + 1);
+    var vals = sh.getRange(ini, 1, fin - ini + 1, HIST_COLS.length).getValues();
+    for (var i = vals.length - 1; i >= 0; i--) {
+      var r = vals[i];
+      if (String(r[I.REGISTRADO_EN]) < limite) continue;   // fuera de la ventana
+      var id = String(r[I.ID]);
+      if (!ultimas[id]) ultimas[id] = r;                    // leyendo hacia atrás, la primera vista es la vigente
+    }
+    if (String(vals[0][I.REGISTRADO_EN]) < limite) break;   // el bloque ya empieza antes de la ventana
+    fin = ini - 1;
+  }
   var avisadas = {}; try { avisadas = JSON.parse(prop_('CONSERV_AVISADAS') || '{}'); } catch (e) { avisadas = {}; }
   var ids = Object.keys(ultimas).filter(function (id) {
     var r = ultimas[id];
     return ['OK', 'MODIFICADA_DURANTE_ESCRITURA'].indexOf(String(r[I.RESULTADO])) >= 0 && !avisadas[String(r[I.DETALLE]).slice(10, 46)];
   });
   if (!ids.length) return [];
-  var ctx = loadSource_({ soloMostrados: true }), reg = {}, F = ctx.fields, perdidas = [];
+  var ctx = loadSource_({ soloMostrados: true }), reg = {}, F = ctx.fields, perdidas = [], porHuella = {};
   loadRegistry_().forEach(function (r) { reg[String(r.ID)] = r; });
+  ctx.rows.forEach(function (x) { (porHuella[x.huella] = porHuella[x.huella] || []).push(x); });   // índice: sin recorrer la hoja por cada operación
   ids.forEach(function (id) {
     var r = ultimas[id], rec = reg[id], idOp = String(r[I.DETALLE]).slice(10, 46), motivo = '';
     if (!rec || rec.ESTADO_REG !== 'ACTIVO') motivo = 'la solicitud ya no se encuentra en el Excel';
     else {
-      var cands = ctx.rows.filter(function (x) { return x.huella === rec.HUELLA; });
+      var cands = porHuella[rec.HUELLA] || [];
       var row = cands.length === 1 ? cands[0] : cands.filter(function (x) { return x.fila === Number(rec.FILA); })[0];
       if (!row) motivo = 'no se encontró la fila';
       else {

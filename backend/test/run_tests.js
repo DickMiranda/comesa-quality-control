@@ -1306,6 +1306,50 @@ console.log('\n[22] v1.8 · Evidencias fotográficas: Telegram (dos destinos), �
     PROPS.CONSERV_ULT = '0';
     ok(G3.verificarConservacion_(Date.now()).length === 0 && logs2(null, 'LIBERACION_NO_CONSERVADA') === 1, 'La misma pérdida se informa una sola vez');
   }
+
+  // v1.8.1 · Hallazgo de revisión (Codex P2): la conservación revisaba solo las últimas 300 filas de HISTORIAL.
+  // Ahora lee hacia atrás por bloques TODO lo registrado en las 48 h.
+  {
+    const G4 = fresh();
+    const hs = () => FILES[PROPS.AUX_ID].getSheetByName('HISTORIAL');
+    const isoLima = ms => new Date(ms - 5 * 3600000).toISOString().slice(0, 19);
+    // 1) Una operación de hace 72 h con un ID inexistente: FUERA de la ventana, no debe revisarse.
+    hs().appendRow([isoLima(Date.now() - 72 * 3600000), 'ID-VIEJO-INEXISTENTE', '9', 'OT', 'C', '', '1', '1', '0', '2026-11-23', '08:00', 'X', '', 'Liberado', '{}', 'OK',
+      'Operación 00000000-aaaa-bbbb-cccc-000000000001 · antigua']);
+    // 2) Dos liberaciones reales (las más antiguas de la ventana).
+    const A = liberar(G4, 2724, 1, 0, ''), B = liberar(G4, 2722, 1, 0, '');
+    // 3) 1 200 operaciones OK más recientes, todas CONSERVADAS (copian el estado actual de filas reales liberadas).
+    const dd = get(G4, { action: 'data' }), Fd = dd.campos;
+    const liberadas = dd.filas.filter(f => f.id && f.v[Fd.LIB_POR] && f.v[Fd.CANT_LIB] && f.id !== A.row.id && f.id !== B.row.id).slice(0, 120);
+    for (let i = 0; i < 1200; i++) {
+      const f = liberadas[i % liberadas.length];
+      hs().appendRow([isoLima(Date.now() - 60000), f.id, String(f.fila), f.v[Fd.OT], f.v[Fd.CODIGO], '', f.v[Fd.CANT], f.v[Fd.CANT_LIB], f.v[Fd.CANT_OBS],
+        '2026-11-26', '10:00', f.v[Fd.LIB_POR], '', f.v[Fd.ESTADO], '{}', 'OK', 'Operación ' + crypto.randomUUID() + ' · relleno']);
+    }
+    const enVentana = hs().g.slice(1).filter(r => r[0] && String(r[0].v) >= isoLima(Date.now() - 48 * 3600000)).length;
+    ok(enVentana > 300 && liberadas.length >= 50, 'Escenario: ' + enVentana + ' operaciones en las últimas 48 h (> 300), las 2 por verificar son las MÁS ANTIGUAS de la ventana');
+    PROPS.CONSERV_ULT = '0';
+    ok(G4.verificarConservacion_(Date.now()).length === 0 && logs2(null, 'LIBERACION_NO_CONSERVADA') === 0,
+      'Todo conservado → 0 alertas (la operación de hace 72 h con ID inexistente queda fuera de la ventana)');
+    // 4) PCP sobrescribe la liberación A y ELIMINA la fila de B.
+    const w0 = origWrites().length, sh = sheet2026();
+    const ca = sh.cell(2724, Fd.CANT_LIB + 1); ca.v = ''; ca.s = '';
+    const pa = sh.cell(2724, Fd.LIB_POR + 1); pa.v = ''; pa.s = '';
+    sh.g.splice(2722 - 1, 1);                                             // fila de B eliminada por PCP
+    const lecturas = []; const origGV = MockRange.prototype.getValues;
+    MockRange.prototype.getValues = function () { if (this.sh.name === 'HISTORIAL' && this.nc > 1) lecturas.push(this.nr); return origGV.apply(this, arguments); };
+    PROPS.CONSERV_ULT = '0';
+    let perd;
+    try { perd = G4.verificarConservacion_(Date.now()); } finally { MockRange.prototype.getValues = origGV; }
+    ok(perd.length === 2 && perd.includes(A.r.idOperacion) && perd.includes(B.r.idOperacion) && logs2(null, 'LIBERACION_NO_CONSERVADA') === 2,
+      'Con 1 200 operaciones posteriores se detectan AMBAS: liberación sobrescrita (A) y fila eliminada (B) (con el límite de 300 se omitían)');
+    const det = FILES[PROPS.AUX_ID].getSheetByName('LOG').g.filter(r => r[1] && r[1].v === 'LIBERACION_NO_CONSERVADA').map(r => String(r[2].v));
+    ok(det.some(t => t.includes(A.r.idOperacion) && /muestra liberada «»/.test(t)) && det.some(t => t.includes(B.r.idOperacion) && /no se encontró la fila|ya no se encuentra/.test(t)),
+      'El LOG distingue la sobrescrita (valores actuales vacíos) de la eliminada (fila no encontrada)');
+    ok(lecturas.length >= 3 && lecturas.length <= 4 && lecturas.every(n => n <= 500),
+      'Lectura por bloques: ' + lecturas.length + ' lecturas de HISTORIAL de hasta 500 filas (' + lecturas.join(' + ') + '), se detiene al salir de la ventana');
+    ok(origWrites().length === w0, 'La verificación no escribe en el Excel PCP');
+  }
 }
 
 console.log('\n[10] Auditoría estática del código');
