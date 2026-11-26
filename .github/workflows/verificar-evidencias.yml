@@ -64,6 +64,7 @@ jobs:
             ok(!/accounts\.google\.com|ServiceLogin/.test(page.url()), 'Sin inicio de sesión: no redirige a la cuenta de Google (' + resp.status() + ')');
             const f = await marco(page);
             ok(!!f, 'La página de evidencias carga para un visitante anónimo');
+            if (!f) { for (const fr of page.frames()) { let tx = ''; try { tx = (await fr.evaluate(() => document.title + ' || ' + document.body.innerText)).replace(/[0-9a-f]{64}/g, '<token>').slice(0, 700); } catch (e) { tx = 'ERR ' + e.message; } console.log('DIAG marco ' + fr.url().replace(/[0-9a-f]{64}/g, '<token>').slice(0, 160) + ' => ' + tx.replace(/\s+/g, ' ')); } }
             if (f) {
               let datos = null;
               for (let i = 0; i < 90 && !datos; i++) {
