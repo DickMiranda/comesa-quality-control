@@ -2,6 +2,8 @@
 // Se distinguen: preferencias personales (solo este teléfono), configuración general de la app,
 // configuración administrativa (afecta a todo el equipo) y configuración crítica del backend
 // (solo lectura: no se puede cambiar desde la app).
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:url_launcher/url_launcher.dart';
 
@@ -17,8 +19,12 @@ import 'diagnostico.dart';
 import 'notificaciones.dart';
 import 'respaldos.dart';
 
+/// v1.7: sección a mostrar cuando se entra desde el menú Ajustes (null = todas las preferencias).
+enum SeccionAjustes { apariencia, horario, sistema }
+
 class AjustesScreen extends StatefulWidget {
-  const AjustesScreen({super.key});
+  final SeccionAjustes? seccion;
+  const AjustesScreen({super.key, this.seccion});
   @override
   State<AjustesScreen> createState() => _AjustesScreenState();
 }
@@ -160,8 +166,14 @@ class _AjustesScreenState extends State<AjustesScreen> {
         final (icono, color, texto) = descripcionEstado(appState);
         final inspectores = d?.config.inspectores ?? const <String>[];
         return Scaffold(
-          appBar: AppBar(title: const Text('Ajustes')),
+          appBar: AppBar(title: Text(switch (widget.seccion) {
+            SeccionAjustes.apariencia => 'Tema y apariencia',
+            SeccionAjustes.horario => 'Horario de detección',
+            SeccionAjustes.sistema => 'Sistema y administración',
+            null => 'Preferencias de uso',
+          })),
           body: ListView(padding: const EdgeInsets.fromLTRB(4, 8, 4, 24), children: [
+            if (widget.seccion == null) ...[
             // ======================= PREFERENCIAS PERSONALES =======================
             const _Grupo('PREFERENCIAS PERSONALES', 'Se guardan solo en este teléfono. No crean cuentas ni contraseñas.'),
             _Seccion(icono: Icons.person, titulo: 'Mi perfil', ayuda: 'El inspector activo se preselecciona en «Liberado por».', children: [
@@ -198,7 +210,43 @@ class _AjustesScreenState extends State<AjustesScreen> {
                 subtitle: const Text('Ventana con las solicitudes pendientes de liberación al abrir la app.'),
               ),
             ]),
-            _Seccion(icono: Icons.palette, titulo: 'Apariencia y accesibilidad', ayuda: 'Identidad COMESA en tema claro u oscuro.', children: [
+            _Seccion(icono: Icons.insights, titulo: 'Dashboard', ayuda: 'Personaliza la vista; no cambia los cálculos oficiales.', children: [
+              ListTile(
+                leading: const Icon(Icons.star),
+                title: const Text('Indicadores favoritos y orden'),
+                subtitle: Text('${p.kpiFavoritos.length} de ${indicadoresDashboard.length} seleccionados'),
+                trailing: const Icon(Icons.chevron_right),
+                onTap: _editarKpi,
+              ),
+              ListTile(
+                leading: const Icon(Icons.date_range),
+                title: const Text('Período predeterminado'),
+                trailing: DropdownButton<String>(
+                  value: p.periodoPredeterminado,
+                  items: [for (final e in periodos.entries.where((e) => e.key != 'rango')) DropdownMenuItem(value: e.key, child: Text(e.value))],
+                  onChanged: (v) => _guardar(() => p.periodoPredeterminado = v ?? 'mes'),
+                ),
+              ),
+            ]),
+            _Seccion(icono: Icons.notifications_active, titulo: 'Notificaciones', ayuda: 'Firebase Cloud Messaging y avisos nativos de Android.',
+                children: const [PreferenciasNotificacion()]),
+
+            ],
+            if (widget.seccion == null || widget.seccion == SeccionAjustes.apariencia) ...[
+            _Seccion(icono: Icons.palette, titulo: 'Tema y apariencia', ayuda: 'Temas sobrios con identidad COMESA, en claro u oscuro.', children: [
+              for (final e in paletas.entries)
+                RadioListTile<String>(
+                  dense: true,
+                  value: e.key,
+                  groupValue: p.tema,
+                  onChanged: (v) => _guardar(() => p.tema = v ?? 'comesa'),
+                  title: Text(e.value.nombre),
+                  secondary: Row(mainAxisSize: MainAxisSize.min, children: [
+                    for (final c in [e.value.primario, e.value.acento, e.value.fondoOscuro])
+                      Container(width: 16, height: 16, margin: const EdgeInsets.only(left: 3),
+                          decoration: BoxDecoration(color: c, shape: BoxShape.circle, border: Border.all(color: Colors.black12))),
+                  ]),
+                ),
               Padding(
                 padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
                 child: SegmentedButton<ThemeMode>(
@@ -238,28 +286,12 @@ class _AjustesScreenState extends State<AjustesScreen> {
                 title: const Text('Animaciones discretas'),
               ),
             ]),
-            _Seccion(icono: Icons.insights, titulo: 'Dashboard', ayuda: 'Personaliza la vista; no cambia los cálculos oficiales.', children: [
-              ListTile(
-                leading: const Icon(Icons.star),
-                title: const Text('Indicadores favoritos y orden'),
-                subtitle: Text('${p.kpiFavoritos.length} de ${indicadoresDashboard.length} seleccionados'),
-                trailing: const Icon(Icons.chevron_right),
-                onTap: _editarKpi,
-              ),
-              ListTile(
-                leading: const Icon(Icons.date_range),
-                title: const Text('Período predeterminado'),
-                trailing: DropdownButton<String>(
-                  value: p.periodoPredeterminado,
-                  items: [for (final e in periodos.entries.where((e) => e.key != 'rango')) DropdownMenuItem(value: e.key, child: Text(e.value))],
-                  onChanged: (v) => _guardar(() => p.periodoPredeterminado = v ?? 'mes'),
-                ),
-              ),
-            ]),
-            _Seccion(icono: Icons.notifications_active, titulo: 'Notificaciones', ayuda: 'Firebase Cloud Messaging y avisos nativos de Android.',
-                children: const [PreferenciasNotificacion()]),
-            _HorarioNotif(h: d?.config.horario),
-
+            ],
+            if (widget.seccion == null || widget.seccion == SeccionAjustes.horario) ...[
+            _HorarioDeteccionApp(alGuardar: _guardar),
+              _HorarioNotif(h: d?.config.horario),
+            ],
+            if (widget.seccion == null || widget.seccion == SeccionAjustes.sistema) ...[
             // ======================= GENERAL DE LA APLICACIÓN =======================
             const _Grupo('APLICACIÓN', 'Estado de la conexión, documentos y herramientas.'),
             _Seccion(icono: Icons.sync, titulo: 'Sincronización', ayuda: 'Reglas fijas de ahorro de batería: no se modifican desde la app.', children: [
@@ -268,8 +300,8 @@ class _AjustesScreenState extends State<AjustesScreen> {
                 dense: true,
                 leading: const Icon(Icons.timer),
                 title: const Text('Frecuencia actual'),
-                subtitle: const Text('Cada 60 s solo con la app abierta y visible; en segundo plano no consulta (avisos por FCM). '
-                    'Sin Internet reintenta con espera progresiva (5 s → 5 min). Nunca dos consultas a la vez.'),
+                subtitle: const Text('Cada 60 s con la app abierta y visible, dentro del horario de detección; en segundo plano no consulta '
+                    '(avisos por FCM). Sin Internet reintenta con espera progresiva (5 s → 5 min). Nunca dos consultas a la vez.'),
               ),
               ListTile(
                 dense: true,
@@ -416,6 +448,7 @@ class _AjustesScreenState extends State<AjustesScreen> {
                 ),
               ),
             ]),
+            ],
           ]),
         );
       },
@@ -511,6 +544,67 @@ class _HorarioNotif extends StatelessWidget {
           padding: EdgeInsets.fromLTRB(16, 0, 16, 10),
           child: Text('No se apagan las notificaciones de Android ni se cambian los permisos de FCM: el horario solo decide cuándo envía avisos el servidor. '
               'Las alertas de seguridad de respaldos no dependen de este horario.', style: TextStyle(fontSize: 11.5)),
+        ),
+      ],
+    );
+  }
+}
+
+
+/// v1.7 · Horario de detección de ESTE teléfono (hora de Perú). Solo limita las consultas periódicas
+/// de la app; el servidor sigue registrando todas las solicitudes y los avisos de Firebase no dependen
+/// de este ajuste. Al volver al horario (o al abrir la app) se sincroniza y no se pierde nada.
+class _HorarioDeteccionApp extends StatelessWidget {
+  final Future<void> Function(VoidCallback) alGuardar;
+  const _HorarioDeteccionApp({required this.alGuardar});
+
+  Future<void> _elegir(BuildContext context, bool inicio) async {
+    final p = appState.prefs;
+    final m = inicio ? p.horarioInicio : p.horarioFin;
+    final t = await showTimePicker(
+      context: context,
+      initialTime: TimeOfDay(hour: m ~/ 60, minute: m % 60),
+      helpText: inicio ? 'Inicio de detección (hora de Perú)' : 'Fin de detección (hora de Perú)',
+      builder: (c, w) => MediaQuery(data: MediaQuery.of(c).copyWith(alwaysUse24HourFormat: true), child: w!),
+    );
+    if (t == null) return;
+    await alGuardar(() => inicio ? p.horarioInicio = t.hour * 60 + t.minute : p.horarioFin = t.hour * 60 + t.minute);
+    unawaited(appState.refresh(silent: true)); // reprograma la próxima consulta con el horario nuevo
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final p = appState.prefs;
+    final dentro = appState.horarioDeteccion.dentro(ahoraPeru());
+    return _Seccion(
+      icono: Icons.schedule,
+      titulo: 'Horario de detección en este teléfono',
+      ayuda: 'Fuera del horario la app no consulta periódicamente (ahorra batería y datos). Al abrirla, al deslizar para '
+          'actualizar o al recibir un aviso sí consulta, así que no se pierde ninguna solicitud. Android puede retrasar tareas.',
+      children: [
+        SwitchListTile(
+          secondary: const Icon(Icons.power_settings_new),
+          value: p.horarioActivo,
+          onChanged: (v) async {
+            await alGuardar(() => p.horarioActivo = v);
+            unawaited(appState.refresh(silent: true));
+          },
+          title: const Text('Limitar la detección a un horario'),
+          subtitle: Text(p.horarioActivo ? (dentro ? 'Ahora: dentro del horario' : 'Ahora: fuera del horario (en pausa)') : 'Detecta todo el día'),
+        ),
+        ListTile(
+          enabled: p.horarioActivo,
+          leading: const Icon(Icons.wb_sunny_outlined),
+          title: const Text('Inicio'),
+          trailing: Text(fmtMinutos(p.horarioInicio), style: const TextStyle(fontWeight: FontWeight.w800)),
+          onTap: () => _elegir(context, true),
+        ),
+        ListTile(
+          enabled: p.horarioActivo,
+          leading: const Icon(Icons.nights_stay_outlined),
+          title: const Text('Fin'),
+          trailing: Text(fmtMinutos(p.horarioFin), style: const TextStyle(fontWeight: FontWeight.w800)),
+          onTap: () => _elegir(context, false),
         ),
       ],
     );

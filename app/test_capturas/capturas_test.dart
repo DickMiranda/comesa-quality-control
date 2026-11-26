@@ -10,6 +10,11 @@ import 'package:comesa_qc/screens/dashboard.dart';
 import 'package:comesa_qc/screens/detalle.dart';
 import 'package:comesa_qc/screens/liberar.dart';
 import 'package:comesa_qc/screens/pendientes.dart';
+import 'package:comesa_qc/screens/ajustes.dart';
+import 'package:comesa_qc/screens/gerencial.dart';
+import 'package:comesa_qc/screens/mas.dart';
+import 'package:comesa_qc/screens/solicitudes.dart';
+import 'package:comesa_qc/state.dart';
 import 'package:comesa_qc/procesos.dart';
 import 'package:comesa_qc/cambios_pcp.dart';
 import 'package:comesa_qc/verificacion_liberacion.dart';
@@ -76,9 +81,11 @@ void main() {
     SharedPreferences.setMockInitialValues({});
   });
 
-  Future<void> preparar(WidgetTester t, {required bool confirmado}) async {
-    t.view.physicalSize = const Size(1080, 2340);
-    t.view.devicePixelRatio = 2.625;
+  Future<void> preparar(WidgetTester t, {required bool confirmado, Size tamano = const Size(1080, 2340), double ppp = 2.625}) async {
+    t.view.physicalSize = tamano;
+    t.view.devicePixelRatio = ppp;
+    appState.prefs.areasPendientes = null;
+    appState.prefs.areasLiberaciones = null;
     appState.data = datos();
     appState.cargandoCache = false;
     appState.datosConfirmadosEn = DateTime(2026, 11, 20, 18, 5);
@@ -140,25 +147,24 @@ void main() {
     await capturar(t, '5_detalle_historico_linea_base');
   });
 
-  testWidgets('v1.6 · Inicio con pendientes por proceso', (t) async {
+  testWidgets('v1.7 · Inicio sin «Pendientes por proceso»', (t) async {
     await preparar(t, confirmado: true);
-    appState.prefs.procesoSeleccionado = SeleccionProceso.fundicion.name;
     await t.pumpWidget(app(DashboardScreen(onIrSolicitudes: () {})));
-    await capturar(t, '6_v160_inicio_procesos');
+    await capturar(t, '6_v170_inicio');
   });
 
-  testWidgets('v1.6 · Pendientes filtradas por FUNDICIÓN', (t) async {
+  testWidgets('v1.7 · Pendientes filtradas por FUNDICIÓN', (t) async {
     await preparar(t, confirmado: true);
-    appState.prefs.procesoSeleccionado = SeleccionProceso.fundicion.name;
+    appState.prefs.areasPendientes = areasDeSector(Categoria.fundicion);
     await t.pumpWidget(app(const PendientesScreen()));
-    await capturar(t, '7_v160_pendientes_fundicion');
+    await capturar(t, '7_v170_pendientes_fundicion');
   });
 
-  testWidgets('v1.6 · Pendientes SIN CLASIFICAR', (t) async {
+  testWidgets('v1.7 · Pendientes con todas las áreas', (t) async {
     await preparar(t, confirmado: true);
-    appState.prefs.procesoSeleccionado = SeleccionProceso.sinClasificar.name;
+    appState.prefs.areasPendientes = {for (final a in areas) a.clave};
     await t.pumpWidget(app(const PendientesScreen()));
-    await capturar(t, '8_v160_pendientes_sin_clasificar');
+    await capturar(t, '8_v170_pendientes_todas_areas');
   });
 
   testWidgets('v1.6 · Detalle modificado por PCP (inicio)', (t) async {
@@ -191,7 +197,7 @@ void main() {
     await t.pumpWidget(app(LiberarScreen(d: antes, s: fila)));
     appState.data = SheetData.fromJson(raw);
     appState.sync.ultimaOk = DateTime(2026, 11, 21, 10, 36);
-    appState.setProceso(SeleccionProceso.todas); // dispara notifyListeners
+    appState.setAreasPendientes(Set.of(areasElegibles)); // dispara notifyListeners
     await t.pump();
     await capturar(t, '11_v160_liberar_cambio_durante_registro');
   });
@@ -237,5 +243,74 @@ void main() {
       ),
     )));
     await capturar(t, '14_v160_completar_operacion');
+  });
+
+  // ---------------- v1.7 ----------------
+  testWidgets('v1.7 · Ventana de pendientes con filtro de áreas', (t) async {
+    await preparar(t, confirmado: true);
+    await t.pumpWidget(app(Scaffold(body: ResumenPendientesDialog(onVerPendientes: () {}))));
+    await t.tap(find.text('Áreas'));
+    await t.pump();
+    await capturar(t, '15_v170_ventana_pendientes_filtros');
+  });
+
+  testWidgets('v1.7 · Ventana de pendientes · actualizando (datos guardados)', (t) async {
+    await preparar(t, confirmado: false);
+    await t.pumpWidget(app(Scaffold(body: ResumenPendientesDialog(onVerPendientes: () {}))));
+    await capturar(t, '16_v170_ventana_pendientes_actualizando');
+  });
+
+  testWidgets('v1.7 · Liberaciones con filtro de áreas (OT · COD)', (t) async {
+    await preparar(t, confirmado: true);
+    await t.pumpWidget(app(SolicitudesScreen(titulo: 'Liberaciones', inicial: Filtro(), enTab: true)));
+    await capturar(t, '17_v170_liberaciones');
+  });
+
+  testWidgets('v1.7 · Ajustes', (t) async {
+    await preparar(t, confirmado: true);
+    await t.pumpWidget(app(MasScreen(onIr: (_) {})));
+    await capturar(t, '18_v170_ajustes');
+  });
+
+  testWidgets('v1.7 · Horario de detección', (t) async {
+    await preparar(t, confirmado: true);
+    await t.pumpWidget(app(const AjustesScreen(seccion: SeccionAjustes.horario)));
+    await capturar(t, '19_v170_horario_deteccion');
+  });
+
+  testWidgets('v1.7 · Tema y apariencia', (t) async {
+    await preparar(t, confirmado: true);
+    await t.pumpWidget(app(const AjustesScreen(seccion: SeccionAjustes.apariencia)));
+    await capturar(t, '20_v170_temas');
+  });
+
+  testWidgets('v1.7 · Dashboard gerencial ejecutivo', (t) async {
+    await preparar(t, confirmado: true);
+    SharedPreferences.setMockInitialValues({'cache_dashboard': File('test_capturas/dashboard_fixture.json').readAsStringSync()});
+    await t.pumpWidget(app(const GerencialScreen()));
+    await t.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 300)));
+    await t.pump(const Duration(milliseconds: 300));
+    await capturar(t, '21_v170_dashboard_gerencial');
+    SharedPreferences.setMockInitialValues({});
+  });
+
+  testWidgets('v1.7 · Pantalla pequeña (360 × 640 dp): Pendientes', (t) async {
+    await preparar(t, confirmado: true, tamano: const Size(720, 1280), ppp: 2.0);
+    await t.pumpWidget(app(const PendientesScreen()));
+    await capturar(t, '22_v170_pequena_pendientes');
+  });
+
+  testWidgets('v1.7 · Pantalla pequeña con texto grande: Inicio', (t) async {
+    await preparar(t, confirmado: true, tamano: const Size(720, 1280), ppp: 2.0);
+    t.platformDispatcher.textScaleFactorTestValue = 1.3;
+    await t.pumpWidget(app(DashboardScreen(onIrSolicitudes: () {})));
+    await capturar(t, '23_v170_pequena_texto_grande_inicio');
+    t.platformDispatcher.clearTextScaleFactorTestValue();
+  });
+
+  testWidgets('v1.7 · Tableta (1280 × 800 dp): Liberaciones', (t) async {
+    await preparar(t, confirmado: true, tamano: const Size(2560, 1600), ppp: 2.0);
+    await t.pumpWidget(app(SolicitudesScreen(titulo: 'Liberaciones', inicial: Filtro(), enTab: true)));
+    await capturar(t, '24_v170_tableta_liberaciones');
   });
 }

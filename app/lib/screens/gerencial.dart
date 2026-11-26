@@ -379,8 +379,9 @@ class _GerencialScreenState extends State<GerencialScreen> {
     final kpis = <String, (String, String, IconData, Color, String)>{
       'total': ('Total de solicitudes', '${k['total']}', Icons.assignment, azulMedio, '${defs['universo']}'),
       'liberadas': ('Liberadas', '${k['liberadas']}', Icons.verified, verdeComesa, 'Solicitudes del período con estado Liberado.'),
-      'pendientes': ('Pendientes', '${k['pendientes']}', Icons.pending_actions, ambar, 'Solicitudes del período con estado pendiente.'),
-      'observadas': ('Observadas', '${k['observadas']}', Icons.report_problem, rojo,
+      'pendientes': ('En espera de inspección', '${k['pendientes']}', Icons.pending_actions, ambar,
+          'Solicitudes del período con estado pendiente: todavía no han sido atendidas por Calidad.'),
+      'observadas': ('Observadas (hallazgos)', '${k['observadas']}', Icons.report_problem, rojo,
           'Estado Observado. Además, ${k['liberadasConObsParcial']} liberadas registran cantidad observada parcial.'),
       'pctLiberacion': ('% de liberación', '${k['pctLiberacion']} %', Icons.percent, verdeComesa, '${defs['pctLiberacion']}'),
       'pctObservacion': ('% de observaciones', '${k['pctObservacion']} %', Icons.percent, rojo, '${defs['pctObservacion']}'),
@@ -404,20 +405,37 @@ class _GerencialScreenState extends State<GerencialScreen> {
           selected: {v},
           onSelectionChanged: (s) => setState(() => on(s.first)),
         );
-    return [
-      Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 8),
-        child: GridView.count(
-          crossAxisCount: cols,
-          shrinkWrap: true,
-          physics: const NeverScrollableScrollPhysics(),
-          childAspectRatio: appState.prefs.compacto ? 2.2 : 1.7,
-          children: [
-            for (final key in fav)
-              _KpiCard(kpis[key]!.$1, kpis[key]!.$2, kpis[key]!.$3, kpis[key]!.$4, () => _info(kpis[key]!.$1, kpis[key]!.$5)),
-          ],
+    // v1.7 · Presentación ejecutiva: los indicadores se agrupan por RESPONSABILIDAD, con su alcance.
+    // Mismos valores del backend; no se agregan ni se recalculan cifras.
+    Widget grupoKpi(String titulo, String alcance, IconData icono, List<String> claves) {
+      final visibles = claves.where(fav.contains).toList();
+      if (visibles.isEmpty) return const SizedBox.shrink();
+      return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        _TituloGrupo(titulo, alcance, icono),
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 8),
+          child: GridView.count(
+            crossAxisCount: cols,
+            shrinkWrap: true,
+            physics: const NeverScrollableScrollPhysics(),
+            childAspectRatio: appState.prefs.compacto ? 2.3 : 1.85,
+            children: [
+              for (final key in visibles)
+                _KpiCard(kpis[key]!.$1, kpis[key]!.$2, kpis[key]!.$3, kpis[key]!.$4, () => _info(kpis[key]!.$1, kpis[key]!.$5)),
+            ],
+          ),
         ),
-      ),
+      ]);
+    }
+
+    return [
+      _ResumenEjecutivo(d: d, k: k),
+      grupoKpi('Gestión de Calidad', 'Trabajo realizado por Calidad en el período: inspecciones atendidas y su resultado.',
+          Icons.verified_user, ['atendidasPeriodo', 'liberadas', 'pctLiberacion', 'observadas', 'pctObservacion', 'tiempoAtencion']),
+      grupoKpi('Solicitudes en espera de inspección', 'Aún no atendidas. Incluye solicitudes recién emitidas por PCP; '
+          'su antigüedad se mide desde la hora declarada en el Excel.', Icons.pending_actions, ['pendientes', 'pendientesAntiguas']),
+      grupoKpi('Contexto y calidad del dato', 'Universo del período y diferencias entre la hora declarada por PCP y la detección del sistema '
+          '(dato compartido, no atribuible a Calidad).', Icons.fact_check, ['total', 'diferenciasHorario']),
       TarjetaGrafico(
         titulo: '1. Distribución por estado',
         subtitulo: 'Solicitudes del período (sin duplicados: cada fila cuenta una vez)',
@@ -505,24 +523,91 @@ class _KpiCard extends StatelessWidget {
         child: InkWell(
           onTap: onInfo,
           child: Container(
-            decoration: BoxDecoration(border: Border(left: BorderSide(color: color, width: 5))),
-            padding: const EdgeInsets.all(10),
+            decoration: BoxDecoration(border: Border(top: BorderSide(color: color, width: 3))),
+            padding: const EdgeInsets.fromLTRB(12, 10, 10, 10),
             child: Column(crossAxisAlignment: CrossAxisAlignment.start, mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [
               Row(children: [
-                Icon(icono, size: 18, color: color),
-                const SizedBox(width: 6),
-                Expanded(child: Text(titulo, style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600), maxLines: 2, overflow: TextOverflow.ellipsis)),
+                Container(
+                  padding: const EdgeInsets.all(5),
+                  decoration: BoxDecoration(color: color.withOpacity(.12), borderRadius: BorderRadius.circular(8)),
+                  child: Icon(icono, size: 16, color: color),
+                ),
+                const Spacer(),
                 const Icon(Icons.info_outline, size: 14, color: Colors.grey),
               ]),
               FittedBox(
                 fit: BoxFit.scaleDown,
                 alignment: Alignment.centerLeft,
-                child: Text(valor, style: Theme.of(context).textTheme.headlineSmall?.copyWith(fontWeight: FontWeight.w900)),
+                child: Text(valor, style: Theme.of(context).textTheme.headlineSmall?.copyWith(fontWeight: FontWeight.w800, letterSpacing: -.3)),
               ),
+              Text(titulo, style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w600, color: Theme.of(context).colorScheme.onSurfaceVariant),
+                  maxLines: 2, overflow: TextOverflow.ellipsis),
             ]),
           ),
         ),
       );
+}
+
+/// v1.7 · Título de grupo con su alcance (qué es responsabilidad de Calidad y qué no).
+class _TituloGrupo extends StatelessWidget {
+  final String titulo, alcance;
+  final IconData icono;
+  const _TituloGrupo(this.titulo, this.alcance, this.icono);
+  @override
+  Widget build(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 14, 16, 4),
+      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        Row(children: [
+          Icon(icono, size: 18, color: cs.primary),
+          const SizedBox(width: 8),
+          Expanded(child: TituloAjustado(titulo.toUpperCase(),
+              estilo: TextStyle(fontWeight: FontWeight.w800, fontSize: 12.5, letterSpacing: .8, color: cs.primary))),
+        ]),
+        const SizedBox(height: 2),
+        Text(alcance, style: TextStyle(fontSize: 11.5, color: cs.onSurfaceVariant)),
+      ]),
+    );
+  }
+}
+
+/// v1.7 · Cabecera ejecutiva: período, corte y las tres cifras que resumen la gestión, con su origen.
+class _ResumenEjecutivo extends StatelessWidget {
+  final Map<String, dynamic> d, k;
+  const _ResumenEjecutivo({required this.d, required this.k});
+  @override
+  Widget build(BuildContext context) {
+    Widget cifra(String v, String t) => Expanded(
+          child: Column(children: [
+            FittedBox(fit: BoxFit.scaleDown, child: Text(v, style: const TextStyle(color: Colors.white, fontSize: 24, fontWeight: FontWeight.w800))),
+            TituloAjustado(t, alineacion: TextAlign.center, estilo: const TextStyle(color: Colors.white70, fontSize: 11.5)),
+          ]),
+        );
+    return Container(
+      margin: const EdgeInsets.fromLTRB(12, 6, 12, 2),
+      padding: const EdgeInsets.fromLTRB(14, 12, 14, 12),
+      decoration: BoxDecoration(
+        gradient: LinearGradient(colors: [Theme.of(context).appBarTheme.backgroundColor ?? azulComesa, azulMedio]),
+        borderRadius: BorderRadius.circular(14),
+      ),
+      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        const TituloAjustado('CONTROL DE CALIDAD · RESUMEN DE GESTIÓN',
+            estilo: TextStyle(color: Colors.white, fontWeight: FontWeight.w800, letterSpacing: .8, fontSize: 12.5)),
+        const SizedBox(height: 2),
+        Text('${descripcionPeriodo(d)} · corte ${d['corte']}', style: const TextStyle(color: Colors.white70, fontSize: 11.5)),
+        const SizedBox(height: 10),
+        Row(children: [
+          cifra('${k['atendidasPeriodo']}', 'Atendidas'),
+          cifra('${k['pctLiberacion']} %', 'Liberación'),
+          cifra('${k['pendientes']}', 'En espera'),
+        ]),
+        const SizedBox(height: 8),
+        const Text('Fuente: Excel oficial de PCP (solo lectura) · cálculo del backend.',
+            style: TextStyle(color: Colors.white60, fontSize: 10.5)),
+      ]),
+    );
+  }
 }
 
 class _AnalisisPendientes extends StatelessWidget {

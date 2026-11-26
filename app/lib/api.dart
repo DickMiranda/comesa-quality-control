@@ -80,15 +80,35 @@ class ApiClient {
     _clienteSync = null;
   }
 
+  /// v1.7: con backend 1.7.0 o posterior las lecturas viajan por POST (la clave no va en la URL,
+  /// que puede quedar en registros de red). Con un backend anterior se usa GET, como siempre.
+  bool postLecturas = false;
+
+  void _notarVersion(Map<String, dynamic> j) {
+    final v = '${j['version'] ?? j['backend'] ?? ''}';
+    if (v.isNotEmpty) postLecturas = versionAlMenos(v, '1.7.0');
+  }
+
   Future<Map<String, dynamic>> _get(Map<String, String> params, {http.Client? cliente}) async {
     if (!cfg.configurado) {
       throw ApiException('SIN_CONFIG', 'Configure la URL del backend en Ajustes.');
+    }
+    if (postLecturas) {
+      final j = await _post(params, cliente: cliente);
+      if (j['ok'] != true && j['code'] == 'ACCION_DESCONOCIDA') {
+        postLecturas = false; // el backend volvió a una versión anterior: se sigue por GET
+      } else {
+        _notarVersion(j);
+        return j;
+      }
     }
     final uri = Uri.parse(cfg.url).replace(queryParameters: {...params, 'key': cfg.key, 'app': kAppVersion, 'ins': cfg.instalacion});
     final c = cliente ?? http.Client();
     try {
       final resp = await c.get(uri).timeout(_timeout);
-      return _parse(resp);
+      final j = await _parse(resp);
+      _notarVersion(j);
+      return j;
     } finally {
       if (cliente == null) c.close();
     }
@@ -113,11 +133,11 @@ class ApiClient {
   }
 
   /// Apps Script responde a POST con una redirección 302; el resultado se lee con GET.
-  Future<Map<String, dynamic>> _post(Map<String, dynamic> body) async {
+  Future<Map<String, dynamic>> _post(Map<String, dynamic> body, {http.Client? cliente}) async {
     if (!cfg.configurado) {
       throw ApiException('SIN_CONFIG', 'Configure la URL del backend en Ajustes.');
     }
-    final client = http.Client();
+    final client = cliente ?? http.Client();
     try {
       final req = http.Request('POST', Uri.parse(cfg.url))
         ..followRedirects = false
@@ -131,7 +151,7 @@ class ApiClient {
       }
       return _parse(resp);
     } finally {
-      client.close();
+      if (cliente == null) client.close();
     }
   }
 
@@ -253,4 +273,16 @@ class ApiClient {
     _check(j);
     return (j['inspectores'] as List).map((e) => '$e').toList();
   }
+}
+
+
+/// v1.7 · ¿La versión [v] («1.7.0», «1.10.2») es igual o posterior a [minima]?
+bool versionAlMenos(String v, String minima) {
+  List<int> p(String x) => x.split('.').map((e) => int.tryParse(RegExp(r'\d+').stringMatch(e) ?? '') ?? 0).toList();
+  final a = p(v), b = p(minima);
+  for (var i = 0; i < 3; i++) {
+    final x = i < a.length ? a[i] : 0, y = i < b.length ? b[i] : 0;
+    if (x != y) return x > y;
+  }
+  return true;
 }

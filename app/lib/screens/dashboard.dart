@@ -4,9 +4,7 @@ import '../main.dart';
 import '../models.dart';
 import '../state.dart';
 import '../theme.dart';
-import '../procesos.dart';
 import '../widgets/estado_sync.dart';
-import '../widgets/selector_proceso.dart';
 import 'ajustes.dart';
 import 'solicitudes.dart';
 
@@ -35,11 +33,6 @@ class DashboardScreen extends StatelessWidget {
             ]),
             actions: [
               const BotonSync(),
-              IconButton(
-                tooltip: 'Ajustes',
-                icon: const Icon(Icons.settings),
-                onPressed: () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => const AjustesScreen())),
-              ),
             ],
           ),
           body: RefreshIndicator(
@@ -54,19 +47,6 @@ class DashboardScreen extends StatelessWidget {
                   _vacio(context)
                 else ...[
                   _encabezado(context, d),
-                  // v1.6: pendientes por proceso (catálogo exacto). TODAS = suma de las tres categorías.
-                  const _Seccion('Pendientes por proceso'),
-                  TarjetasProceso(
-                    conteo: contarPorProceso(pendientesValidas(d)),
-                    alElegir: (s) => onIrPendientes != null
-                        ? onIrPendientes!()
-                        : _abrir(context, 'Pendientes · ${nombresSeleccion[s]}',
-                            Filtro(estado: EstadoQC.pendiente, categoria: categoriaDe(s))),
-                  ),
-                  const Padding(
-                    padding: EdgeInsets.fromLTRB(16, 2, 16, 4),
-                    child: Text(notaCatalogoProcesos, style: TextStyle(fontSize: 11.5)),
-                  ),
                   Padding(
                     padding: const EdgeInsets.symmetric(horizontal: 8),
                     child: GridView.count(
@@ -89,7 +69,7 @@ class DashboardScreen extends StatelessWidget {
                   Card(
                     child: ListTile(
                       leading: const CircleAvatar(backgroundColor: verdeComesa, child: Icon(Icons.today, color: Colors.white)),
-                      title: const Text('Liberaciones del día (app)'),
+                      title: const TituloAjustado('Liberaciones del día (app)'),
                       trailing: Text('${d.liberacionesHoy}', style: Theme.of(context).textTheme.headlineSmall?.copyWith(fontWeight: FontWeight.w800)),
                     ),
                   ),
@@ -172,7 +152,7 @@ class DashboardScreen extends StatelessWidget {
           FilledButton.icon(
             icon: const Icon(Icons.settings),
             label: const Text('CONFIGURAR CONEXIÓN'),
-            onPressed: () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => const AjustesScreen())),
+            onPressed: () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => const AjustesScreen(seccion: SeccionAjustes.sistema))),
           ),
         ]),
       );
@@ -201,12 +181,15 @@ class _Kpi extends StatelessWidget {
           padding: const EdgeInsets.all(12),
           child: Column(crossAxisAlignment: CrossAxisAlignment.start, mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [
             Row(children: [
-              Icon(icon, color: color),
+              Icon(icon, color: color, size: 20),
               const SizedBox(width: 6),
-              Expanded(child: Text(label, style: const TextStyle(fontWeight: FontWeight.w600), overflow: TextOverflow.ellipsis)),
+              Expanded(child: TituloAjustado(label, estilo: const TextStyle(fontWeight: FontWeight.w600))),
             ]),
             Row(crossAxisAlignment: CrossAxisAlignment.end, children: [
-              Text('$value', style: Theme.of(context).textTheme.headlineMedium?.copyWith(fontWeight: FontWeight.w800)),
+              FittedBox(
+                fit: BoxFit.scaleDown,
+                child: Text('$value', style: Theme.of(context).textTheme.headlineMedium?.copyWith(fontWeight: FontWeight.w800)),
+              ),
               if (_sinConfirmar) ...[
                 const SizedBox(width: 6),
                 const Padding(
@@ -244,7 +227,7 @@ class _Acceso extends StatelessWidget {
         child: ListTile(
           minVerticalPadding: 14,
           leading: CircleAvatar(backgroundColor: azulComesa, child: Icon(icon, color: Colors.white)),
-          title: Text(label, style: const TextStyle(fontWeight: FontWeight.w600)),
+          title: TituloAjustado(label, estilo: const TextStyle(fontWeight: FontWeight.w600)),
           trailing: Row(mainAxisSize: MainAxisSize.min, children: [Text(count), const Icon(Icons.chevron_right)]),
           onTap: onTap,
         ),

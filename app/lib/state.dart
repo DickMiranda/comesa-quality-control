@@ -48,6 +48,10 @@ class AppState extends ChangeNotifier {
     cancelar: api.cancelarSincronizacion,
     alCambiar: notifyListeners,
     listo: () => _cacheLista.future,
+    // v1.7: la detección PERIÓDICA solo corre dentro del horario configurado (hora de Lima).
+    // Abrir la app, volver a ella, deslizar para actualizar o una notificación siguen consultando.
+    enHorario: () => horarioDeteccion.dentro(ahoraPeru()),
+    hastaHorario: () => horarioDeteccion.hastaInicio(ahoraPeru()),
     alTerminar: (ok, {completo = false, critico = false}) =>
         unawaited(medidor.marcarSincronizacion(ok: ok, completo: completo, critico: critico)),
   );
@@ -197,6 +201,28 @@ class AppState extends ChangeNotifier {
     notifyListeners();
   }
 
+  HorarioDeteccion get horarioDeteccion =>
+      HorarioDeteccion(activo: prefs.horarioActivo, inicio: prefs.horarioInicio, fin: prefs.horarioFin);
+
+  /// v1.7: áreas elegidas en Pendientes / Liberaciones (se recuerdan en el teléfono).
+  Set<String> get areasPendientes => prefs.areasPendientes ?? Set.of(areasElegibles);
+  Set<String> get areasLiberaciones => prefs.areasLiberaciones ?? Set.of(areasElegibles);
+  Future<void> setAreasPendientes(Set<String> s) async {
+    prefs.areasPendientes = s;
+    notifyListeners();
+    try {
+      await prefs.guardar();
+    } catch (_) {}
+  }
+
+  Future<void> setAreasLiberaciones(Set<String> s) async {
+    prefs.areasLiberaciones = s;
+    notifyListeners();
+    try {
+      await prefs.guardar();
+    } catch (_) {}
+  }
+
   /// v1.6: proceso elegido en Inicio / Pendientes (se recuerda en el teléfono).
   SeleccionProceso get proceso => seleccionDesdeTexto(prefs.procesoSeleccionado);
   Future<void> setProceso(SeleccionProceso s) async {
@@ -234,10 +260,13 @@ class Filtro {
   Set<String>? ids;
   /// OT en seguimiento (v1.4.0).
   Set<String>? ots;
+  /// v1.7: áreas visibles (null = sin filtro de área).
+  Set<String>? areas;
 
   Filtro({
     this.ids,
     this.ots,
+    this.areas,
     this.estado,
     this.categoria,
     this.soloNuevas = false,
@@ -263,6 +292,7 @@ class Filtro {
     final out = d.filas.where((s) {
       if (estado != null && s.estado != estado) return false;
       if (categoria != null && s.categoria != categoria) return false;
+      if (areas != null && !areas!.contains(s.area)) return false;
       if (soloNuevas && !s.nuevo) return false;
       if (ids != null && ids!.isNotEmpty && !ids!.contains(s.id)) return false;
       if (ots != null && !ots!.contains(d.val(s, 'OT'))) return false;

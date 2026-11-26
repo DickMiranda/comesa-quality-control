@@ -4,8 +4,9 @@ import 'procesos.dart';
 
 enum EstadoQC { pendiente, liberado, observado, otro }
 
-/// v1.6: categoría por catálogo EXACTO de la columna PROCESO (ver procesos.dart).
-enum Categoria { fundicion, metalmecanica, sinClasificar }
+/// Sector por catálogo EXACTO de la columna PROCESO (ver procesos.dart).
+/// v1.7: [excluida] = Terceros y Almacén (fuera del filtro predeterminado de Calidad).
+enum Categoria { fundicion, metalmecanica, sinClasificar, excluida }
 
 /// Normaliza texto: mayúsculas, sin tildes, solo letras/números y espacios.
 String normalizar(String? s) {
@@ -24,10 +25,20 @@ String normalizar(String? s) {
       .trim();
 }
 
-/// Convierte "1,922.00" o "7" en número; devuelve null si no es numérico.
+/// Convierte texto numérico en número; null si no es numérico. v1.7: formatos regionales.
+///  · «1,922.00» / «1.922,50»: el ÚLTIMO separador es el decimal y el otro es de miles.
+///  · Solo coma: «1,922» o «12,345,678» (grupos de 3) = miles; «1,5» / «0,25» = decimal.
+///  · Solo punto: siempre decimal («1.922» = 1,922 unidades de peso, como lo muestra el Excel).
 double? parseNum(String? s) {
-  final t = (s ?? '').trim().replaceAll(',', '');
+  var t = (s ?? '').trim().replaceAll(RegExp(r'[\s\u00A0]'), '');
   if (t.isEmpty) return null;
+  final coma = t.lastIndexOf(','), punto = t.lastIndexOf('.');
+  if (coma >= 0 && punto >= 0) {
+    t = coma > punto ? t.replaceAll('.', '').replaceAll(',', '.') : t.replaceAll(',', '');
+  } else if (coma >= 0) {
+    t = RegExp(r'^-?\d{1,3}(,\d{3})+$').hasMatch(t) ? t.replaceAll(',', '') : t.replaceAll(',', '.');
+  }
+  if (!RegExp(r'^-?\d+(\.\d+)?$').hasMatch(t)) return null;
   return double.tryParse(t);
 }
 
@@ -125,6 +136,8 @@ class Solicitud {
   final String modificado;
   late final EstadoQC estado;
   late final Categoria categoria;
+  /// v1.7: clave del área (ver procesos.dart · areas).
+  late final String area;
   /// v1.5.1: se calcula la primera vez que se busca (no al cargar las 2 764 filas).
   late final String textoBusqueda = normalizar(v.join(' '));
 
@@ -237,7 +250,9 @@ class SheetData {
     );
     for (final s in data.filas) {
       s.estado = data._estadoDe(s);
-      s.categoria = data._categoriaDe(s);
+      final a = areaDeProceso(data.val(s, 'PROCESO'));
+      s.categoria = a.sector;
+      s.area = a.clave;
     }
     return data;
   }
@@ -263,10 +278,6 @@ class SheetData {
     if (e == _liberadoNorm) return EstadoQC.liberado;
     return EstadoQC.otro;
   }
-
-  /// v1.6: catálogo exacto aprobado (ACABADOS FUNDICION / MONTAJE); sin palabras sueltas ni suposiciones.
-  /// Las listas de palabras clave de CONFIG ya no se usan en la app.
-  Categoria _categoriaDe(Solicitud s) => clasificarProceso(val(s, 'PROCESO'));
 
   int contar(EstadoQC e) => filas.where((s) => s.estado == e).length;
   int get nuevas => filas.where((s) => s.nuevo).length;

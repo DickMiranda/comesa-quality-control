@@ -15,7 +15,7 @@
  */
 
 var QC = {
-  VERSION: '1.6.0',
+  VERSION: '1.7.0',
   TZ: 'America/Lima',
   TOPIC: 'nuevas_solicitudes',
   CANAL_ANDROID: 'nuevas_solicitudes',
@@ -127,6 +127,13 @@ function doGet(e) {
     var p = (e && e.parameter) || {};
     checkKey_(p.key);
     registrarVersionApp_(p.app, p.ins, p.action);   // v1.6: versiones en uso (actualización coordinada)
+    return rutaLectura_(p);
+  });
+}
+
+/** v1.7 · Acciones de solo lectura. Se aceptan por GET (apps anteriores) y por POST (v1.7+, sin la clave en la URL). */
+var ACCIONES_LECTURA = ['ping', 'data', 'cambios', 'historial', 'diagnostico', 'dashboard', 'respaldos', 'verificarRespaldo'];
+function rutaLectura_(p) {
     switch (p.action || 'ping') {
       case 'ping': return { ok: true, version: QC.VERSION, modo: modo_(), serverTime: nowIso_() };
       case 'data': return apiData_();
@@ -138,18 +145,18 @@ function doGet(e) {
       case 'verificarRespaldo': return apiVerificarRespaldo_();  // v1.4.0: lee el respaldo, no lo modifica
       default: throw qcErr_('ACCION_DESCONOCIDA', 'Acción no soportada: ' + p.action);
     }
-  });
 }
 
 function doPost(e) {
   reiniciarMemo_();
-  invalidarCompartida_();               // una liberación cambia los datos: ningún teléfono recibe «sin cambios» viejo
   return handle_(function () {
     var body = {};
     try { body = JSON.parse((e && e.postData && e.postData.contents) || '{}'); }
     catch (x) { throw qcErr_('JSON_INVALIDO', 'Cuerpo JSON inválido.'); }
-    checkKey_(body.key);
+    checkKey_(body.key);                // v1.7: autenticar ANTES de invalidar cachés
     registrarVersionApp_(body.app, body.ins, body.action);
+    if (ACCIONES_LECTURA.indexOf(String(body.action || '')) >= 0) return rutaLectura_(body);
+    invalidarCompartida_();             // una escritura cambia los datos: ningún teléfono recibe «sin cambios» viejo
     switch (body.action) {
       case 'liberar': try { return apiLiberar_(body); } finally { invalidarCompartida_(); }
       case 'setInspectores': return apiSetInspectores_(body);
@@ -374,6 +381,7 @@ function apiLiberar_(b) {
     throw qcErr_('INSPECTOR_INVALIDO', 'El inspector no pertenece a la lista configurada.');
   if (!/^\d{4}-\d{2}-\d{2}$/.test(String(b.fecha || ''))) throw qcErr_('FECHA_INVALIDA', 'Fecha inválida (AAAA-MM-DD).');
   if (!/^\d{2}:\d{2}$/.test(String(b.hora || ''))) throw qcErr_('HORA_INVALIDA', 'Hora inválida (HH:MM).');
+  validarFechaHoraReal_(b.fecha, b.hora);    // v1.7: fecha/hora existentes y no futuras, ANTES de cualquier escritura
   if (!b.id || !b.huella) throw qcErr_('ID_FALTANTE', 'Falta el identificador de la solicitud.');
   var observacion = String(b.observacion == null ? '' : b.observacion).trim().slice(0, 500);
 
@@ -479,6 +487,7 @@ function apiLiberar_(b) {
       'Operación ' + idOp + ' · iniciada · celdas previstas: ' + plan.join(', ') +
         (pendientesOp.length ? ' · completa la operación interrumpida ' + pendientesOp.map(function (p) { return p.idOperacion; }).join(', ') : '')
     ]);
+    indiceOpsAgregar_(idOp, histFila, rec.ID);
 
     // ---------- 6. Escritura celda por celda (lista blanca) ----------
     var antes = null;
@@ -947,19 +956,50 @@ function appendHistorial_(row) {
 
 /** v1.6 · Operaciones de una solicitud (ID del registro) que quedaron sin cerrar. Solo lectura de HISTORIAL. */
 var RESULTADOS_PENDIENTES = ['EN_CURSO', 'ESCRITURA_PARCIAL', 'INCOMPLETA_DETECTADA'];
-function operacionesPendientes_(recId) {
-  var sh = auxSheet_('HISTORIAL'), last = sh.getLastRow(), take = Math.min(500, last - 1);
-  if (take <= 0) return [];
-  var ini = last - take + 1, vals = sh.getRange(ini, 1, take, HIST_COLS.length).getDisplayValues();
+
+/**
+ * v1.7 · Índice de operaciones ABIERTAS (Propiedades del script, no hojas): {idOp: {n: fila HISTORIAL, id: solicitud}}.
+ * Permite encontrar una operación pendiente aunque haya quedado más atrás de las últimas 500 filas.
+ * Se agrega al crear la fila EN_CURSO y se quita cuando la operación queda cerrada.
+ */
+function indiceOps_() {
+  try { var o = JSON.parse(prop_('OPS_ABIERTAS') || '{}'); return o && typeof o === 'object' ? o : {}; } catch (e) { return {}; }
+}
+function guardarIndiceOps_(o) {
+  try { if (Object.keys(o).length) setProp_('OPS_ABIERTAS', JSON.stringify(o)); else deleteProp_('OPS_ABIERTAS'); }
+  catch (e) { logAux_('ERROR', 'Índice de operaciones abiertas: ' + String(e && e.message || e)); }
+}
+function indiceOpsAgregar_(idOp, n, recId) { var o = indiceOps_(); o[idOp] = { n: n, id: String(recId) }; guardarIndiceOps_(o); }
+function indiceOpsQuitar_(idOp) { var o = indiceOps_(); if (o[idOp]) { delete o[idOp]; guardarIndiceOps_(o); } }
+
+function filaOperacion_(sh, n, vals) {
   var iId = HIST_COLS.indexOf('ID'), iR = HIST_COLS.indexOf('RESULTADO'), iD = HIST_COLS.indexOf('DETALLE'), iI = HIST_COLS.indexOf('INSPECTOR');
-  var out = [];
-  vals.forEach(function (r, i) {
-    if (String(r[iId]) !== String(recId) || RESULTADOS_PENDIENTES.indexOf(r[iR]) < 0) return;
-    var m = String(r[iD]).match(/^Operación (\S+)/);
-    if (!m) return;
-    out.push({ n: ini + i, idOperacion: m[1], resultado: r[iR], registradoEn: r[0], inspector: r[iI], detalle: r[iD] });
+  var m = String(vals[iD]).match(/^Operación (\S+)/);
+  return m ? { n: n, idOperacion: m[1], recId: String(vals[iId]), resultado: vals[iR], registradoEn: vals[0], inspector: vals[iI], detalle: vals[iD] } : null;
+}
+
+function operacionesPendientes_(recId) {
+  var sh = auxSheet_('HISTORIAL'), last = sh.getLastRow(), out = [], vistos = {};
+  var agregar = function (op) {
+    if (!op || vistos[op.idOperacion] || op.recId !== String(recId) || RESULTADOS_PENDIENTES.indexOf(op.resultado) < 0) return;
+    vistos[op.idOperacion] = true;
+    out.push(op);
+  };
+  // 1) Índice de operaciones abiertas (cualquier antigüedad).
+  var idx = indiceOps_();
+  Object.keys(idx).forEach(function (k) {
+    var e = idx[k];
+    if (String(e.id) !== String(recId) || !(e.n > 1 && e.n <= last)) return;
+    var op = filaOperacion_(sh, e.n, sh.getRange(e.n, 1, 1, HIST_COLS.length).getDisplayValues()[0]);
+    if (op && op.idOperacion === k) agregar(op);
   });
-  return out;
+  // 2) Respaldo: últimas 500 filas (operaciones anteriores al índice).
+  var take = Math.min(500, last - 1);
+  if (take > 0) {
+    var ini = last - take + 1, vals = sh.getRange(ini, 1, take, HIST_COLS.length).getDisplayValues();
+    vals.forEach(function (r, i) { agregar(filaOperacion_(sh, ini + i, r)); });
+  }
+  return out.sort(function (a, b) { return b.n - a.n; });   // la más reciente primero
 }
 
 /**
@@ -980,6 +1020,7 @@ function actualizarHistorial_(n, idOp, resultado, detalle) {
     if (!n) throw new Error('No se encontró en HISTORIAL la operación ' + idOp);
   }
   sh.getRange(n, iR + 1, 1, 2).setValues([[String(resultado), String(detalle)]]);
+  if (RESULTADOS_PENDIENTES.indexOf(String(resultado)) < 0) indiceOpsQuitar_(idOp);
 }
 
 /**
@@ -1051,7 +1092,15 @@ function revisarOperacionesEnCurso_(ahoraMs) {
   var take = Math.min(n, 300), ini = last - take + 1;
   var vals = sh.getRange(ini, 1, take, HIST_COLS.length).getDisplayValues();
   var iR = HIST_COLS.indexOf('RESULTADO'), iP = HIST_COLS.indexOf('VALORES_PREVIOS'), out = [], src = null;
-  vals.forEach(function (r, i) {
+  // v1.7: además de las últimas 300 filas, las operaciones del índice de abiertas que estén más atrás.
+  var filas = vals.map(function (r, i) { return { n: ini + i, r: r }; });
+  var idx = indiceOps_();
+  Object.keys(idx).forEach(function (k) {
+    var e = idx[k];
+    if (e.n > 1 && e.n < ini) filas.unshift({ n: e.n, r: sh.getRange(e.n, 1, 1, HIST_COLS.length).getDisplayValues()[0] });
+  });
+  filas.forEach(function (x) {
+    var r = x.r;
     if (r[iR] !== 'EN_CURSO') return;
     var t = Date.parse(String(r[0]) + '-05:00');
     if (isFinite(t) && (ahoraMs || Date.now()) - t < 10 * 60000) return;
@@ -1067,7 +1116,7 @@ function revisarOperacionesEnCurso_(ahoraMs) {
       nota = 'celdas de Calidad distintas de los valores previos: ' + (cambiadas.length ? cambiadas.join(', ') : 'ninguna');
     } catch (e) { nota = 'no se pudo releer la fila: ' + String(e && e.message || e); }
     var det = r[iR + 1] + ' | Detectada por la revisión periódica · ' + nota + ' · revise la fila ' + fila + '. No se corrigió nada.';
-    sh.getRange(ini + i, iR + 1, 1, 2).setValues([['INCOMPLETA_DETECTADA', det]]);
+    sh.getRange(x.n, iR + 1, 1, 2).setValues([['INCOMPLETA_DETECTADA', det]]);
     logAux_('ESCRITURA_PARCIAL', 'Operación ' + idOp + ' sin cerrar · fila ' + fila + ' · OT ' + r[3] + ' · ' + nota);
     alertaSistema_('Liberación sin confirmar: revisar', 'Fila ' + fila + ' · OT ' + r[3] + ' · ' + nota, 'INCOMPLETA_' + idOp.slice(0, 8));
     out.push(fila);
@@ -1495,7 +1544,8 @@ function instalar() {
   asegurarDisparador_();                                            // un único disparador, cada QC.ESCANEO_MINUTOS
   var d = apiDiagnostico_();
   withLock_(function () { syncRegistry_(loadSource_()); }); // línea base: no notifica lo existente
-  Logger.log('MODO: %s | APP_KEY: %s | AUX: %s', prop_('MODO'), prop_('APP_KEY'), aux_().getUrl());
+  // v1.7: la clave no se escribe completa en el registro de ejecución (visible para los editores del proyecto).
+  Logger.log('MODO: %s | APP_KEY: %s | AUX: %s', prop_('MODO'), mascaraClave_(prop_('APP_KEY')), aux_().getUrl());
   Logger.log('Hoja: %s | Encabezado fila %s | Filas: %s | Escritura habilitada: %s',
     d.hoja, d.filaEncabezado, d.totalFilas, d.escrituraHabilitada);
   Logger.log('Advertencias: %s', JSON.stringify(d.advertencias));
@@ -1810,6 +1860,9 @@ function withLock_(fn) {
   try { return fn(); } finally { lock.releaseLock(); }
 }
 
+/** v1.7 · «abcd…(32)»: identifica la clave sin revelarla. La completa está en Propiedades del script. */
+function mascaraClave_(k) { k = String(k || ''); return k ? k.slice(0, 4) + '…(' + k.length + ' caracteres)' : '(sin clave)'; }
+
 function checkKey_(k) {
   var key = prop_('APP_KEY');
   if (!key) throw qcErr_('NO_INSTALADO', 'Backend no instalado: ejecute instalar().');
@@ -1833,10 +1886,18 @@ function hasAny_(d, F, list) { return list.some(function (f) { return F[f] != nu
 function hasAll_(d, F, list) { return list.every(function (f) { return F[f] != null && String(d[F[f]]).trim() !== ''; }); }
 function splitList_(s) { return String(s || '').split(';').map(function (x) { return x.trim(); }).filter(String); }
 
+/**
+ * v1.7 · Número desde texto con formatos regionales (misma regla que la app):
+ *  «1,922.00» / «1.922,50»: el último separador es el decimal; solo coma: «1,922» (grupos de 3) = miles,
+ *  «1,5» = decimal; solo punto: siempre decimal. Vacío = 0; texto no numérico = NaN.
+ */
 function toNum_(v) {
   if (typeof v === 'number') return v;
-  var s = String(v == null ? '' : v).trim().replace(/,/g, '');
+  var s = String(v == null ? '' : v).trim().replace(/[\s\u00A0]/g, '');
   if (s === '') return 0;
+  var c = s.lastIndexOf(','), pt = s.lastIndexOf('.');
+  if (c >= 0 && pt >= 0) s = c > pt ? s.replace(/\./g, '').replace(',', '.') : s.replace(/,/g, '');
+  else if (c >= 0) s = /^-?\d{1,3}(,\d{3})+$/.test(s) ? s.replace(/,/g, '') : s.replace(',', '.');
   return /^-?\d+(\.\d+)?$/.test(s) ? Number(s) : NaN;
 }
 
@@ -1867,6 +1928,14 @@ function dateSerial_(ymd) {
   var d = new Date(Date.UTC(p[0], p[1] - 1, p[2]));
   if (d.getUTCFullYear() !== p[0] || d.getUTCMonth() !== p[1] - 1 || d.getUTCDate() !== p[2]) throw qcErr_('FECHA_INVALIDA', 'Fecha inexistente.');
   return Math.round((d.getTime() - Date.UTC(1899, 11, 30)) / 86400000);
+}
+
+/** v1.7 · Fecha y hora reales (existen) y no posteriores al momento actual en Lima (tolerancia 10 min). */
+function validarFechaHoraReal_(fecha, hora) {
+  dateSerial_(String(fecha));
+  timeSerial_(String(hora));
+  var ahora = Utilities.formatDate(new Date(Date.now() + 10 * 60000), QC.TZ, 'yyyy-MM-dd HH:mm');
+  if (String(fecha) + ' ' + String(hora) > ahora) throw qcErr_('FECHA_FUTURA', 'La fecha y hora de liberación no pueden ser posteriores al momento actual.');
 }
 
 function timeSerial_(hm) {

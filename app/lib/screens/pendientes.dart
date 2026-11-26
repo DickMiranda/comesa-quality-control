@@ -11,7 +11,7 @@ import '../widgets/estado_sync.dart';
 import 'detalle.dart';
 import '../etiquetas_tiempo.dart';
 import '../procesos.dart';
-import '../widgets/selector_proceso.dart';
+import '../widgets/filtro_areas.dart';
 
 enum FiltroDia { todas, hoy, ayer, ultimos7, antiguas }
 
@@ -164,20 +164,18 @@ class _PendientesScreenState extends State<PendientesScreen> {
     if (r != null) setState(() => set(r));
   }
 
-  /// v1.6: al cambiar de proceso se CONSERVAN la búsqueda (OT o código), el día y el cliente.
-  /// Solo se quita el filtro de valor de PROCESO si ya no pertenece a la nueva selección (se avisa).
-  void _alCambiarProceso(SeleccionProceso s, SheetData d) {
-    final c = categoriaDe(s);
-    if (_proceso.isNotEmpty && c != null && clasificarProceso(_proceso) != c) {
+  /// v1.7: al cambiar las áreas se CONSERVAN la búsqueda, el día y el cliente. El filtro de valor
+  /// de PROCESO se quita si ya no pertenece a las áreas elegidas (se avisa).
+  void _alCambiarAreas(Set<String> sel) {
+    if (_proceso.isNotEmpty && !sel.contains(areaDeProceso(_proceso).clave)) {
       final quitado = _proceso;
       setState(() => _proceso = '');
       ScaffoldMessenger.maybeOf(context)?.showSnackBar(SnackBar(
-        content: Text('Se quitó el filtro «$quitado» porque no pertenece a ${nombresSeleccion[s]}.'),
+        content: Text('Se quitó el filtro «$quitado» porque su área no está seleccionada.'),
         duration: const Duration(seconds: 3),
       ));
-    } else {
-      setState(() {});
     }
+    appState.setAreasPendientes(sel);
   }
 
   @override
@@ -188,11 +186,10 @@ class _PendientesScreenState extends State<PendientesScreen> {
         final d = appState.data;
         final ahora = DateTime.now().toUtc();
         final hoy = ahoraPeru();
-        // v1.6: primero el proceso elegido (catálogo exacto); los contadores usan TODAS las pendientes.
-        final todasProcesos = d == null ? <ItemPendiente>[] : pendientesReales(d, ahora);
-        final conteoProc = contarPorProceso(todasProcesos.map((x) => x.s));
-        final sel = appState.proceso;
-        final todas = todasProcesos.where((x) => enSeleccion(x.s, sel)).toList();
+        // v1.7: primero las áreas elegidas; los contadores del filtro usan TODAS las pendientes.
+        final todasAreas = d == null ? <ItemPendiente>[] : pendientesReales(d, ahora);
+        final sel = appState.areasPendientes;
+        final todas = todasAreas.where((x) => sel.contains(x.s.area)).toList();
         final cont = contarPendientes(todas, hoy);
         final grupos = d == null
             ? <GrupoDia>[]
@@ -205,7 +202,7 @@ class _PendientesScreenState extends State<PendientesScreen> {
         return Scaffold(
           appBar: AppBar(
             automaticallyImplyLeading: false,
-            title: const Text('Liberaciones pendientes'),
+            title: const Text('Pendientes', maxLines: 1, overflow: TextOverflow.ellipsis),
             actions: [
               IconButton(
                 tooltip: _contraidos.isEmpty ? 'Contraer todo' : 'Expandir todo',
@@ -221,7 +218,7 @@ class _PendientesScreenState extends State<PendientesScreen> {
                   onRefresh: () => appState.refresh(),
                   child: ListView(padding: const EdgeInsets.only(bottom: 24), children: [
                     const AvisoConexion(),
-                    ChipsProceso(conteo: conteoProc, alCambiar: (s) => _alCambiarProceso(s, d)),
+                    FiltroAreasBar(seleccion: sel, conteo: contarPorArea(todasAreas.map((x) => x.s)), alCambiar: _alCambiarAreas),
                     _Resumen(c: cont),
                     Padding(
                       padding: const EdgeInsets.fromLTRB(12, 4, 12, 0),
@@ -265,8 +262,8 @@ class _PendientesScreenState extends State<PendientesScreen> {
                     ),
                     Padding(
                       padding: const EdgeInsets.fromLTRB(16, 2, 16, 6),
-                      child: Text('$visibles de ${cont.total} pendientes de ${nombresSeleccion[sel]} · agrupadas por fecha DECLARADA (columna A) · '
-                          '$kHoraRealNoVerificable', style: const TextStyle(fontSize: 11.5)),
+                      child: Text('$visibles de ${cont.total} pendientes en las áreas elegidas · agrupadas por fecha del Excel',
+                          style: const TextStyle(fontSize: 11.5)),
                     ),
                     if (grupos.isEmpty)
                       const Padding(padding: EdgeInsets.all(28), child: Center(child: Text('No hay solicitudes pendientes con estos filtros.'))),
@@ -386,7 +383,7 @@ class _Item extends StatelessWidget {
         padding: const EdgeInsets.fromLTRB(12, 10, 12, 10),
         child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
           Row(children: [
-            Expanded(child: Text('OT ${v('OT')} · Ítem ${v('ITEM')} · ${v('CODIGO')}', style: const TextStyle(fontWeight: FontWeight.w800))),
+            Expanded(child: TextoOtCod(ot: d.val(x.s, 'OT'), cod: d.val(x.s, 'CODIGO'))),
             Container(
               padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
               decoration: BoxDecoration(color: col.withOpacity(.15), borderRadius: BorderRadius.circular(20)),
@@ -394,13 +391,13 @@ class _Item extends StatelessWidget {
                   style: TextStyle(color: col, fontWeight: FontWeight.w800, fontSize: 11.5)),
             ),
           ]),
-          if (v('DESCRIPCION') != '—') Padding(padding: const EdgeInsets.only(top: 2), child: Text(v('DESCRIPCION'))),
+          if (v('DESCRIPCION') != '—')
+            Padding(padding: const EdgeInsets.only(top: 2), child: Text(v('DESCRIPCION'), maxLines: 2, overflow: TextOverflow.ellipsis)),
           const SizedBox(height: 3),
-          Text('Cliente: ${v('CLIENTE')} · Proceso: ${v('PROCESO')}', style: pequeno),
-          Text('Solicitante: ${v('SOLICITADO_POR')}', style: pequeno),
-          Text(textoDeclarada(d.val(x.s, 'FECHA'), d.val(x.s, 'HORA_SOL')), style: pequeno),
-          Text(textoDeteccion(x.s), style: pequeno),
-          if (x.edad != null) Text('Antigüedad ${x.edad!.$2}', style: pequeno.copyWith(fontStyle: FontStyle.italic)),
+          Text('${areaPorClave(x.s.area).nombre} · ${v('CLIENTE')}', style: pequeno.copyWith(fontWeight: FontWeight.w600),
+              maxLines: 1, overflow: TextOverflow.ellipsis),
+          Text(textoHoraExcel(d.val(x.s, 'FECHA'), d.val(x.s, 'HORA_SOL')), style: pequeno),
+          Text(textoHoraDetectado(x.s), style: pequeno),
         ]),
       ),
     );

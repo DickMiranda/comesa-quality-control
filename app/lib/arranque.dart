@@ -24,6 +24,8 @@ class RegistroArranque {
   final int? confirmadoMs;
   final bool conCache;
   final String resultado;      // 'confirmado' | 'confirmado_completo' | 'sin_conexion' | 'error'
+  /// v1.7: ms hasta que se abrió la ventana de pendientes (null si no se abrió antes de confirmar).
+  final int? resumenMs;
 
   const RegistroArranque({
     required this.fecha,
@@ -33,6 +35,7 @@ class RegistroArranque {
     this.confirmadoMs,
     required this.conCache,
     required this.resultado,
+    this.resumenMs,
   });
 
   Map<String, dynamic> toJson() => {
@@ -43,6 +46,7 @@ class RegistroArranque {
         's': confirmadoMs,
         'k': conCache,
         'r': resultado,
+        if (resumenMs != null) 'v': resumenMs,
       };
 
   factory RegistroArranque.fromJson(Map<String, dynamic> j) => RegistroArranque(
@@ -53,6 +57,7 @@ class RegistroArranque {
         confirmadoMs: (j['s'] as num?)?.toInt(),
         conCache: j['k'] == true,
         resultado: '${j['r'] ?? ''}',
+        resumenMs: (j['v'] as num?)?.toInt(),
       );
 }
 
@@ -62,6 +67,7 @@ class MedidorArranque {
   final Stopwatch _reloj;
   int? primeraPantallaMs;
   int? cacheMs;
+  int? resumenMs;
   bool conCache = false;
   bool _arranqueCerrado = false;
   Stopwatch? _reanudacion;
@@ -69,6 +75,8 @@ class MedidorArranque {
   int get ahoraMs => _reloj.elapsedMilliseconds;
 
   void marcarPrimeraPantalla() => primeraPantallaMs ??= ahoraMs;
+
+  void marcarResumen() => resumenMs ??= ahoraMs;
 
   void marcarCache({required bool hayDatos}) {
     cacheMs ??= ahoraMs;
@@ -94,6 +102,7 @@ class MedidorArranque {
         confirmadoMs: ok ? ahoraMs : null,
         conCache: conCache,
         resultado: resultado,
+        resumenMs: resumenMs,
       ));
       return;
     }

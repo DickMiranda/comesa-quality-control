@@ -1,9 +1,11 @@
-// v1.4.0 · Menú «Más» (teléfonos): Historial, Notificaciones, Ajustes y herramientas de supervisión.
+// v1.7 · AJUSTES (antes «Más opciones»): acceso único, agrupado por categorías, a las funciones
+// que no están en la barra inferior. No se duplica lo que ya tiene pestaña propia.
 import 'package:flutter/material.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import '../constantes.dart';
 import '../main.dart';
+import '../prefs.dart';
 import '../state.dart';
 import '../theme.dart';
 import 'ajustes.dart';
@@ -21,46 +23,74 @@ class MasScreen extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    Widget item(IconData i, String t, String sub, VoidCallback on, {Color? c}) => Card(
-          child: ListTile(
-            leading: CircleAvatar(backgroundColor: c ?? azulComesa, child: Icon(i, color: Colors.white)),
-            title: Text(t, style: const TextStyle(fontWeight: FontWeight.w700)),
-            subtitle: Text(sub),
-            trailing: const Icon(Icons.chevron_right),
-            onTap: on,
-          ),
+    final cs = Theme.of(context).colorScheme;
+    Widget item(IconData i, String t, String sub, VoidCallback on) => ListTile(
+          leading: Icon(i, color: cs.primary),
+          title: Text(t, style: const TextStyle(fontWeight: FontWeight.w600)),
+          subtitle: Text(sub, maxLines: 2, overflow: TextOverflow.ellipsis),
+          trailing: const Icon(Icons.chevron_right),
+          onTap: on,
         );
-    Widget sec(String t) => Padding(
-          padding: const EdgeInsets.fromLTRB(18, 16, 18, 4),
-          child: Text(t, style: TextStyle(fontWeight: FontWeight.w800, fontSize: 12, letterSpacing: 1, color: Theme.of(context).colorScheme.primary)),
+    Widget grupo(String t, List<Widget> hijos) => Card(
+          clipBehavior: Clip.antiAlias,
+          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 12, 16, 2),
+              child: Text(t, style: TextStyle(fontWeight: FontWeight.w800, fontSize: 11.5, letterSpacing: 1, color: cs.primary)),
+            ),
+            for (var i = 0; i < hijos.length; i++) ...[
+              if (i > 0) const Divider(height: 1, indent: 56),
+              hijos[i],
+            ],
+          ]),
         );
     return Scaffold(
-      appBar: AppBar(automaticallyImplyLeading: false, title: const Text('Más opciones')),
+      appBar: AppBar(
+        automaticallyImplyLeading: false,
+        title: const Row(children: [Icon(Icons.settings), SizedBox(width: 10), Text('Ajustes')]),
+      ),
       body: ListenableBuilder(
         listenable: appState,
-        builder: (context, _) => ListView(padding: const EdgeInsets.only(bottom: 24), children: [
-          sec('OPERACIÓN'),
-          item(Icons.history, 'Historial', 'Liberaciones registradas desde la app', () => _push(context, const HistorialScreen())),
-          item(Icons.notifications, 'Notificaciones', 'Solicitudes detectadas y preferencias de avisos', () => _push(context, const NotificacionesScreen())),
-          item(Icons.star, 'OT en seguimiento', '${appState.prefs.otSeguimiento.length} OT marcadas en este teléfono', () {
-            final ots = appState.prefs.otSeguimiento;
-            if (ots.isEmpty) {
-              ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Marque una OT con la estrella en el detalle de la solicitud.')));
-              return;
-            }
-            _push(context, SolicitudesScreen(titulo: 'OT en seguimiento', inicial: Filtro(ots: Set.of(ots))));
-          }, c: ambar),
-          sec('SUPERVISIÓN Y SEGURIDAD'),
-          item(Icons.insights, 'Dashboard gerencial', 'KPI, gráficos y reporte PDF / Excel', () => onIr(3), c: verdeComesa),
-          item(Icons.shield, 'Seguridad y copias de respaldo', 'Ubicación real, integridad y retención', () => _push(context, const RespaldosScreen())),
-          item(Icons.monitor_heart, 'Diagnóstico del sistema', 'Estado de producción, Firebase, sincronización e informe', () => _push(context, const DiagnosticoScreen())),
-          item(Icons.table_chart, 'Excel oficial de PCP', 'Abrir el registro original de solicitudes de liberación', () async {
-            final ok = await launchUrl(Uri.parse(kExcelOficialUrl), mode: LaunchMode.externalApplication);
-            if (!ok && context.mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('No hay una aplicación para abrir el enlace.')));
-          }, c: verdeComesa),
-          sec('CONFIGURACIÓN'),
-          item(Icons.settings, 'Ajustes', 'Perfil, inicio, apariencia, sincronización y administración', () => _push(context, const AjustesScreen())),
-        ]),
+        builder: (context, _) {
+          final p = appState.prefs;
+          return ListView(padding: const EdgeInsets.only(top: 6, bottom: 24), children: [
+            grupo('TRABAJO', [
+              item(Icons.history, 'Historial de liberaciones', 'Registradas desde la app, con su resultado', () => _push(context, const HistorialScreen())),
+              item(Icons.star_outline, 'OT en seguimiento', '${p.otSeguimiento.length} OT marcadas en este teléfono', () {
+                final ots = p.otSeguimiento;
+                if (ots.isEmpty) {
+                  ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Marque una OT con la estrella en el detalle de la solicitud.')));
+                  return;
+                }
+                _push(context, SolicitudesScreen(titulo: 'OT en seguimiento', inicial: Filtro(ots: Set.of(ots))));
+              }),
+              item(Icons.table_chart_outlined, 'Excel oficial de PCP', 'Abrir el registro original (solo lectura desde aquí)', () async {
+                final ok = await launchUrl(Uri.parse(kExcelOficialUrl), mode: LaunchMode.externalApplication);
+                if (!ok && context.mounted) {
+                  ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('No hay una aplicación para abrir el enlace.')));
+                }
+              }),
+            ]),
+            grupo('NOTIFICACIONES Y DETECCIÓN', [
+              item(Icons.notifications_outlined, 'Notificaciones', 'Solicitudes detectadas y tipos de aviso', () => _push(context, const NotificacionesScreen())),
+              item(Icons.schedule, 'Horario de detección',
+                  p.horarioActivo ? '${fmtMinutos(p.horarioInicio)} – ${fmtMinutos(p.horarioFin)} (hora de Perú)' : 'Desactivado: detecta todo el día',
+                  () => _push(context, const AjustesScreen(seccion: SeccionAjustes.horario))),
+            ]),
+            grupo('PREFERENCIAS', [
+              item(Icons.palette_outlined, 'Tema y apariencia', '${paletas[p.tema]?.nombre ?? 'COMESA'} · texto, densidad, animaciones',
+                  () => _push(context, const AjustesScreen(seccion: SeccionAjustes.apariencia))),
+              item(Icons.tune, 'Preferencias de uso', 'Inspector activo, pantalla inicial, ventana de pendientes, Dashboard',
+                  () => _push(context, const AjustesScreen())),
+            ]),
+            grupo('SISTEMA Y SEGURIDAD', [
+              item(Icons.shield_outlined, 'Respaldos', 'Ubicación, integridad y verificación', () => _push(context, const RespaldosScreen())),
+              item(Icons.monitor_heart_outlined, 'Diagnóstico', 'Producción, sincronización, versiones e informe', () => _push(context, const DiagnosticoScreen())),
+              item(Icons.info_outline, 'Acerca de', 'COMESA QUALITY CONTROL v$kAppVersion · conexión y administración',
+                  () => _push(context, const AjustesScreen(seccion: SeccionAjustes.sistema))),
+            ]),
+          ]);
+        },
       ),
     );
   }

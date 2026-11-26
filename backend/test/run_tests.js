@@ -132,6 +132,10 @@ function driveMock(url, o) {
 function makeContext(opts) {
   DRIVE = {}; DRIVE_OPS = []; MAILS = []; MAIL_OK = false;
   WRITES.length = 0; CACHE = {}; TRIGGERS = []; TRIG_CREADOS = 0; ORIG = buildOriginal(); FILES = { [TEST_ID]: ORIG, [ORIG_ID]: ORIG }; PROPS = {}; FCM_SENT = [];
+  // v1.7: los recordatorios de pendientes ≥ 48 h salen a las 08:00 y 14:00 de Lima. Para que las pruebas
+  // no dependan de la hora en que se ejecutan, el turno actual se marca como ya enviado.
+  { const l = new Date(Date.now() - 5 * 3600000); const h = l.getUTCHours();
+    if (h === 8 || h === 14) PROPS.RECORDATORIO_TURNO = l.toISOString().slice(0, 10) + '-' + h; }
   const toBytes = b => Array.from(b).map(x => (x > 127 ? x - 256 : x));
   const fmt = (d, tz, f) => {
     const t = new Date(d.getTime() - 5 * 3600 * 1000); const p = n => String(n).padStart(2, '0');
@@ -1017,7 +1021,7 @@ ok(hits.length === 0, 'Sin operaciones de borrado/limpieza/inserción en el cód
 { // .sort( solo sobre ARREGLOS en memoria (nunca Range.sort): todas las apariciones están en funciones de cálculo/listado
   const L = codeNoComments.split('\n'); const fnDe2 = i => { for (let j = i; j >= 0; j--) { const m = L[j].match(/^function ([A-Za-z0-9_]+)\s*\(/); if (m) return m[1]; } return '?'; };
   const fns = [...new Set(L.map((l, i) => /\.sort\(/.test(l) ? fnDe2(i) : null).filter(Boolean))];
-  ok(fns.every(f => ['calcularDashboard_', 'syncRegistry_'].includes(f)) && !/getRange\([^)]*\)\.sort/.test(codeNoComments), '.sort( solo en arreglos en memoria (' + fns.join(', ') + '); ningún Range.sort');
+  ok(fns.every(f => ['calcularDashboard_', 'syncRegistry_', 'operacionesPendientes_'].includes(f)) && !/getRange\([^)]*\)\.sort/.test(codeNoComments), '.sort( solo en arreglos en memoria (' + fns.join(', ') + '); ningún Range.sort');
   const papelera = [...new Set(L.map((l, i) => /trashed:\s*true/.test(l) ? fnDe2(i) : null).filter(Boolean))];
   const ret = CODE.slice(CODE.indexOf('function aplicarRetencion_('), CODE.indexOf('\nfunction ', CODE.indexOf('function aplicarRetencion_(') + 10));
   ok(papelera.join() === 'aplicarRetencion_' && /indexOf\(RESPALDO_PREFIJO\) !== 0 && f\.name\.indexOf\(PRUEBA_PREFIJO\) !== 0/.test(ret) && /f\.id === proteger/.test(ret),
@@ -1293,6 +1297,77 @@ console.log('\n[20] v1.6 · Escrituras interrumpidas: bitácora con ID de operac
       !histRows().some(x => x[iR] === 'EN_CURSO'),
       'Casos rechazados (CONFLICTO, SOLICITUD_MODIFICADA) → 0 escrituras, 0 filas en HISTORIAL, ninguna operación EN_CURSO');
   }
+}
+
+console.log('\n[21] v1.7 · Seguridad y validaciones (números regionales, fechas reales, lecturas por POST, índice de operaciones)');
+{
+  const G = makeContext(); G.instalar();
+  const casos = [['1,922.00', 1922], ['1.922,50', 1922.5], ['1,5', 1.5], ['0,25', 0.25], ['12,345,678', 12345678], ['1,922', 1922],
+    ['1.922', 1.922], ['7', 7], ['', 0], [' 3 ', 3], ['-2,5', -2.5], [5, 5]];
+  ok(casos.every(([v, e]) => G.toNum_(v) === e) && isNaN(G.toNum_('abc')) && isNaN(G.toNum_('1,2,3')),
+    'toNum_: «1,922.00», «1.922,50», «1,5», «12,345,678», «1.922», vacío y texto no numérico');
+  const hoyL = new Date(Date.now() - 5 * 3600000).toISOString().slice(0, 10);
+  const pre = { key: PROPS.APP_KEY };
+  const codigo = f => { try { f(); return 'OK'; } catch (e) { return e.qcCode || String(e); } };
+  ok(codigo(() => G.validarFechaHoraReal_('2026-02-31', '10:00')) === 'FECHA_INVALIDA' &&
+     codigo(() => G.validarFechaHoraReal_('2026-11-20', '24:10')) === 'HORA_INVALIDA' &&
+     codigo(() => G.validarFechaHoraReal_('2099-01-01', '08:00')) === 'FECHA_FUTURA' &&
+     codigo(() => G.validarFechaHoraReal_('2026-11-20', '08:00')) === 'OK' &&
+     codigo(() => G.validarFechaHoraReal_(hoyL, '00:00')) === 'OK',
+    'Fecha/hora reales: 31/02 → FECHA_INVALIDA, 24:10 → HORA_INVALIDA, futura → FECHA_FUTURA, pasadas → OK');
+  const d = get(G, { action: 'data' });
+  const row = d.filas.find(f => f.fila === 2724 && f.id);
+  const HIST = () => FILES[PROPS.AUX_ID].getSheetByName('HISTORIAL');
+  const h0 = HIST().getLastRow(), w0 = origWrites().length;
+  const r1 = post(G, liberarBody(d, row, 1, 0, { fecha: '2026-02-31' }));
+  const r2 = post(G, liberarBody(d, row, 1, 0, { fecha: '2099-01-01' }));
+  ok(r1.code === 'FECHA_INVALIDA' && r2.code === 'FECHA_FUTURA' && HIST().getLastRow() === h0 && origWrites().length === w0,
+    'Liberación con fecha inexistente o futura → rechazada ANTES de escribir: 0 celdas, 0 filas en HISTORIAL (sin EN_CURSO huérfana)');
+
+  const rp = post(G, { action: 'ping' }), rc = post(G, { action: 'cambios', base: '' });
+  ok(rp.ok && rp.version === '1.7.0' && rc.ok && Array.isArray(rc.filas), 'Lecturas por POST (sin clave en la URL): ping y cambios responden igual que por GET');
+  get(G, { action: 'cambios', base: '' });
+  const antes = 'EST_ULT' in CACHE;
+  const rk = JSON.parse(G.doPost({ postData: { contents: JSON.stringify({ key: 'mala', action: 'liberar' }) } }).s);
+  ok(antes && rk.code === 'CLAVE_INVALIDA' && 'EST_ULT' in CACHE, 'POST con clave inválida → CLAVE_INVALIDA y la caché compartida NO se invalida');
+  const rg = get(G, { action: 'cambios', base: '', key: 'mala' });
+  ok(rg.code === 'CLAVE_INVALIDA', 'GET con clave inválida → CLAVE_INVALIDA');
+
+  // Índice de operaciones abiertas: una operación interrumpida queda encontrable aunque haya 600 filas después.
+  const orig = MockRange.prototype.setValue; let k = 0;
+  MockRange.prototype.setValue = function () { if (this.sh.ss === 'ORIG' && this.sh.name === '2026' && ++k === 2) throw new Error('fallo simulado'); return orig.apply(this, arguments); };
+  const d2 = get(G, { action: 'data' }), row2 = d2.filas.find(f => f.fila === 2724 && f.id);
+  const ri = post(G, liberarBody(d2, row2, 1, 0));
+  MockRange.prototype.setValue = orig;
+  const idx1 = JSON.parse(PROPS.OPS_ABIERTAS || '{}');
+  const hs = HIST();
+  for (let i = 0; i < 600; i++) hs.appendRow(['2026-11-20T08:00:00', 'otra-' + i, '9', 'OT', 'C', '', '1', '1', '0', '2026-11-20', '08:00', 'X', '', 'Liberado', '{}', 'OK', 'Operación otra-' + i]);
+  const d3 = get(G, { action: 'data' }), row3 = d3.filas.find(f => f.id === row2.id);
+  const rb = post(G, liberarBody(d3, row3, 1, 0));
+  ok(ri.code === 'ESCRITURA_PARCIAL' && idx1[ri.idOperacion] && rb.code === 'OPERACION_INTERRUMPIDA_PENDIENTE' &&
+     (rb.operacionesPendientes || []).some(p => p.idOperacion === ri.idOperacion),
+    'Índice de operaciones abiertas: la operación interrumpida se encuentra con 600 filas posteriores en HISTORIAL (antes: solo últimas 500)');
+  const rr = post(G, Object.assign(liberarBody(d3, row3, 1, 0), { recuperaOperacion: ri.idOperacion }));
+  ok(rr.ok && !JSON.parse(PROPS.OPS_ABIERTAS || '{}')[ri.idOperacion], 'Al completarla queda RECUPERADA y sale del índice');
+  ok(!(PROPS.OPS_ABIERTAS && Object.keys(JSON.parse(PROPS.OPS_ABIERTAS)).length), 'Sin operaciones abiertas, el índice queda vacío');
+
+  // Revisión periódica: EN_CURSO fuera de las últimas 300 filas también se detecta.
+  const real = G.actualizarHistorial_; G.actualizarHistorial_ = () => { throw new Error('aux caída'); };
+  k = 0; MockRange.prototype.setValue = function () { if (this.sh.ss === 'ORIG' && this.sh.name === '2026' && ++k === 2) throw new Error('fallo simulado'); return orig.apply(this, arguments); };
+  const d4 = get(G, { action: 'data' }), row4 = d4.filas.find(f => f.id === row2.id);
+  const re = post(G, liberarBody(d4, row4, 1, 0, { observacion: 'segunda' }));
+  MockRange.prototype.setValue = orig; G.actualizarHistorial_ = real;
+  for (let i = 0; i < 350; i++) hs.appendRow(['2026-11-20T08:00:00', 'mas-' + i, '9', 'OT', 'C', '', '1', '1', '0', '2026-11-20', '08:00', 'X', '', 'Liberado', '{}', 'OK', 'Operación mas-' + i]);
+  const marcadas = G.revisarOperacionesEnCurso_(Date.now() + 11 * 60000);
+  const filaOp = hs.g.slice(1).map(r => r.map(x => x && x.v != null ? String(x.v) : '')).find(r => r[16].startsWith('Operación ' + re.idOperacion));
+  ok(marcadas.length === 1 && filaOp && filaOp[15] === 'INCOMPLETA_DETECTADA', 'Revisión periódica: EN_CURSO con 350 filas posteriores → INCOMPLETA_DETECTADA (antes: solo últimas 300)');
+
+  const logs = []; G.Logger = { log: (...a) => logs.push(a.join(' ')) };
+  const ctxLog = makeContext(); const capt = [];
+  ctxLog.Logger.log = function () { capt.push(Array.from(arguments).map(String).join(' ')); };
+  ctxLog.instalar();
+  ok(capt.length > 0 && !capt.some(l => l.includes(PROPS.APP_KEY)) && capt.some(l => l.includes(PROPS.APP_KEY.slice(0, 4) + '…')),
+    'instalar(): el registro muestra la clave enmascarada («' + PROPS.APP_KEY.slice(0, 4) + '…»), nunca completa');
 }
 
 const setters = CODE.split('\n').map((l, i) => [i + 1, l]).filter(([, l]) => /\.(setValue|setValues|setFormulaR1C1|setNumberFormat)\(/.test(l));

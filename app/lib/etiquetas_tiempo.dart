@@ -78,3 +78,13 @@ String fmtHoraHM(String s) {
   if (m == null) return s.trim();
   return '${m.group(1)!.padLeft(2, '0')}:${m.group(2)}';
 }
+
+
+/// v1.7 · Formato compacto de las listas de pendientes (el detalle conserva las etiquetas completas).
+String textoHoraExcel(String fecha, String hora) {
+  final t = [fecha.trim(), hora.trim()].where((x) => x.isNotEmpty).join(' ');
+  return 'Hora Excel: ${t.isEmpty ? '—' : t}';
+}
+
+String textoHoraDetectado(Solicitud s) =>
+    'Hora detectado: ${s.lineaBase || s.detectado.trim().isEmpty ? '—' : fmtMarcaLima(s.detectado)}';

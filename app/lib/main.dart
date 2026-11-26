@@ -113,12 +113,12 @@ class ComesaQcApp extends StatelessWidget {
 }
 
 ThemeData _tema(Brightness b) {
-  final t = buildTheme(b);
+  final t = buildTheme(b, tema: appState.prefs.tema);
   return appState.prefs.compacto ? t.copyWith(visualDensity: VisualDensity.compact) : t;
 }
 
 /// Menú principal: Inicio · Solicitudes pendientes · Liberaciones · Dashboard gerencial · Historial ·
-/// Notificaciones · Ajustes. En teléfonos los tres últimos están en «Más»; en tablets, en el riel lateral.
+/// Notificaciones · Ajustes. En teléfonos los tres últimos están en «Ajustes» (v1.7); en tablets, en el riel lateral.
 const _destinos = [
   (Icons.dashboard_outlined, Icons.dashboard, 'Inicio'),
   (Icons.pending_actions_outlined, Icons.pending_actions, 'Pendientes'),
@@ -252,8 +252,8 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
         selectedIndex: movil,
         onDestinationSelected: (i) => i == 4 ? setState(() => _tab = 7) : _ir(i),
         destinations: [
-          for (final d in _destinos.take(4)) NavigationDestination(icon: Icon(d.$1), selectedIcon: Icon(d.$2), label: d.$3),
-          const NavigationDestination(icon: Icon(Icons.menu), label: 'Más'),
+          for (final d in _destinos.take(4)) NavigationDestination(icon: Icon(d.$1), selectedIcon: Icon(d.$2), label: d.$3, tooltip: d.$3),
+          const NavigationDestination(icon: Icon(Icons.settings_outlined), selectedIcon: Icon(Icons.settings), label: 'Ajustes'),
         ],
       ),
     );
