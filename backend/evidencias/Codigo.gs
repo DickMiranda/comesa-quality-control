@@ -21,8 +21,8 @@ function doGet(e) {
   tpl.f = f >= 1 && f <= 200 ? f : 0;
   return tpl.evaluate()
     .setTitle('COMESA – EVIDENCIA DE OBSERVACIÓN')
-    .addMetaTag('viewport', 'width=device-width, initial-scale=1')
-    .addMetaTag('referrer', 'no-referrer');
+    .addMetaTag('viewport', 'width=device-width, initial-scale=1');   // v1.8.3: HtmlService solo admite ciertas metaetiquetas
+                                                                      // («referrer» lanza excepción); va dentro de Pagina.html
 }
 
 function llamarBackend_(cuerpo) {

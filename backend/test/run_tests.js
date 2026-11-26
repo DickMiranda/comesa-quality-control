@@ -3,6 +3,8 @@
  * Uso: node test/run_tests.js ../../data/original.json
  */
 'use strict';
+// Metaetiquetas que HtmlService.addMetaTag admite (las demás lanzan excepción en Apps Script real)
+const META_PERMITIDAS = ['viewport', 'apple-mobile-web-app-capable', 'mobile-web-app-capable', 'google-site-verification'];
 const fs = require('fs'), vm = require('vm'), crypto = require('crypto'), path = require('path');
 
 const DATA = JSON.parse(fs.readFileSync(process.argv[2], 'utf8'));
@@ -1264,7 +1266,7 @@ console.log('\n[22] v1.8 · Evidencias fotográficas: Telegram (dos destinos), �
     let tplT = null, llamadasBackend = 0;
     const pctx = {
       CONFIG_EVID: { backendUrl: 'https://script.google.com/macros/s/BACKEND/exec', svc: svcDe() },
-      HtmlService: { createTemplateFromFile: () => { const tpl = { evaluate() { tplT = tpl.t; const o = { setTitle: () => o, addMetaTag: () => o }; return o; } }; return tpl; } },
+      HtmlService: { createTemplateFromFile: () => { const tpl = { evaluate() { tplT = tpl.t; const o = { setTitle: () => o, addMetaTag: (n) => { if (!META_PERMITIDAS.includes(n)) throw new Error('The meta tag you specified is not allowed in this context.'); return o; } }; return o; } }; return tpl; } },
       UrlFetchApp: { fetch: (u, o) => { llamadasBackend++; const out = G.doPost({ postData: { contents: o.payload } }); return { getContentText: () => out.s, getResponseCode: () => 200 }; } },
     };
     vm.createContext(pctx); vm.runInContext(PCODE, pctx);
@@ -1273,7 +1275,7 @@ console.log('\n[22] v1.8 · Evidencias fotográficas: Telegram (dos destinos), �
     pctx.doGet({ parameter: { t: tokB.toUpperCase() } }); const t3 = tplT;
     pctx.doGet({ parameter: { t: '</script><script>alert(1)</script>' } }); const t4 = tplT;
     let tplF = null; const origEval = pctx.HtmlService.createTemplateFromFile;
-    pctx.HtmlService.createTemplateFromFile = () => { const tpl = { evaluate() { tplT = tpl.t; tplF = tpl.f; const o = { setTitle: () => o, addMetaTag: () => o }; return o; } }; return tpl; };
+    pctx.HtmlService.createTemplateFromFile = () => { const tpl = { evaluate() { tplT = tpl.t; tplF = tpl.f; const o = { setTitle: () => o, addMetaTag: (n) => { if (!META_PERMITIDAS.includes(n)) throw new Error('The meta tag you specified is not allowed in this context.'); return o; } }; return o; } }; return tpl; };
     pctx.doGet({ parameter: { t: tokB, f: '2' } }); const f2 = tplF;
     pctx.doGet({ parameter: { t: tokB, f: '2;alert(1)' } }); const f3 = tplF;
     pctx.doGet({ parameter: { t: tokB, f: '-1' } }); const f4 = tplF;
