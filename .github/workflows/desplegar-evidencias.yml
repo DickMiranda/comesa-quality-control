@@ -48,6 +48,7 @@ jobs:
           SVC=$(printf '%s' 'COMESA-EVIDENCIAS-WEB-v1' | openssl dgst -sha256 -hmac "$APP_KEY" -hex | awk '{print $NF}')
           echo "::add-mask::$SVC"
           echo "SVC=$SVC" >> "$GITHUB_ENV"
+          export SVC
           mkdir -p gas && cp backend/evidencias/Codigo.gs backend/evidencias/Pagina.html backend/evidencias/appsscript.json gas/
           python3 - <<'PY'
           import json, os
