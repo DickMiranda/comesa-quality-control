@@ -31,9 +31,7 @@ class DashboardScreen extends StatelessWidget {
               SizedBox(width: 10),
               Flexible(child: Text('COMESA QUALITY CONTROL', overflow: TextOverflow.ellipsis)),
             ]),
-            actions: [
-              const BotonSync(),
-            ],
+            actions: const [BotonSync()],
           ),
           body: RefreshIndicator(
             onRefresh: () => appState.refresh(),
@@ -186,9 +184,11 @@ class _Kpi extends StatelessWidget {
               Expanded(child: TituloAjustado(label, estilo: const TextStyle(fontWeight: FontWeight.w600))),
             ]),
             Row(crossAxisAlignment: CrossAxisAlignment.end, children: [
-              FittedBox(
-                fit: BoxFit.scaleDown,
-                child: Text('$value', style: Theme.of(context).textTheme.headlineMedium?.copyWith(fontWeight: FontWeight.w800)),
+              Flexible(
+                child: FittedBox(
+                  fit: BoxFit.scaleDown,
+                  child: Text('$value', style: Theme.of(context).textTheme.headlineMedium?.copyWith(fontWeight: FontWeight.w800)),
+                ),
               ),
               if (_sinConfirmar) ...[
                 const SizedBox(width: 6),

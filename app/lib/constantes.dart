@@ -15,4 +15,4 @@ const kNovedades = [
   'Filtros por sector y área (Fundición; Metalmecánica / Maestranza) en Pendientes y Liberaciones; se recuerdan.',
   'Dashboard gerencial con lectura ejecutiva: gestión de Calidad, solicitudes en espera y contexto.',
   'Nuevo menú Ajustes, temas profesionales y horario de detección configurable.',
-]
+];

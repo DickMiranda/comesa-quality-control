@@ -86,8 +86,8 @@ class Preferencias {
     areasLiberaciones = p.getStringList('pref_areas_lib')?.toSet();
     tema = p.getString('pref_tema') ?? 'comesa';
     horarioActivo = p.getBool('pref_horario') ?? true;
-    horarioInicio = (p.getInt('pref_h_ini') ?? 7 * 60).clamp(0, 24 * 60 - 1);
-    horarioFin = (p.getInt('pref_h_fin') ?? 18 * 60).clamp(0, 24 * 60 - 1);
+    horarioInicio = (p.getInt('pref_h_ini') ?? 7 * 60).clamp(0, 24 * 60 - 1).toInt();
+    horarioFin = (p.getInt('pref_h_fin') ?? 18 * 60).clamp(0, 24 * 60 - 1).toInt();
   }
 
   Future<void> guardar() async {
