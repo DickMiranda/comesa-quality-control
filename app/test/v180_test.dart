@@ -4,6 +4,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:comesa_qc/evidencias.dart';
+import 'package:comesa_qc/evidencias_segundo_plano.dart';
 import 'package:comesa_qc/theme.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -14,12 +15,23 @@ class Banco {
   String? estado;
   final llamadas = <Map<String, dynamic>>[];
   final respuestas = <Object>[]; // Map (respuesta) o Exception (sin respuesta)
+  final enTelegram = <String>{}; // operación|tipo que «Telegram» ya recibió
   DateTime reloj = DateTime(2026, 11, 26, 10);
 
   ColaEvidencias cola() => ColaEvidencias(
         subir: (l, fotos) async {
           llamadas.add({'idOperacion': l.idOperacion, 'tipo': l.tipo, 'id': l.idRegistro, 'fotos': fotos, 'subidoPor': l.subidoPor});
-          final r = respuestas.isEmpty ? {'ok': true, 'duplicado': false} : respuestas.removeAt(0);
+          // Backend simulado: como el real, nunca reenvía a Telegram una operación + tipo ya recibida.
+          final k = '${l.idOperacion}|${l.tipo}';
+          final Object r;
+          if (respuestas.isNotEmpty) {
+            r = respuestas.removeAt(0);
+          } else if (enTelegram.contains(k)) {
+            r = {'ok': true, 'duplicado': true};
+          } else {
+            enTelegram.add(k);
+            r = {'ok': true, 'duplicado': false};
+          }
           if (r is Exception) throw r;
           return Map<String, dynamic>.from(r as Map);
         },
@@ -84,20 +96,22 @@ void main() {
       final c = b.cola();
       await c.encolar(b.lote('op4', tipoLiberacion, 2));
       await c.procesar();
-      final l = c.lotes.single;
-      expect(l.estado, 'PENDIENTE');
-      expect(l.intentos, 1);
-      expect(l.proximoIntento, b.reloj.add(const Duration(minutes: 1)));
+      LoteEvidencia l() => c.lotes.single;
+      expect(l().estado, 'PENDIENTE');
+      expect(l().etiqueta, 'PENDIENTE');
+      expect(l().intentos, 1);
+      expect(l().proximoIntento, b.reloj.add(const Duration(minutes: 1)));
       expect(b.archivos.length, 2, reason: 'las fotos no se borran sin confirmación');
       await c.procesar();
       expect(b.llamadas.length, 1, reason: 'respeta la espera');
       b.reloj = b.reloj.add(const Duration(minutes: 1));
       await c.procesar();
-      expect(l.intentos, 2);
-      expect(l.proximoIntento, b.reloj.add(const Duration(minutes: 2)));
+      expect(l().intentos, 2);
+      expect(l().proximoIntento, b.reloj.add(const Duration(minutes: 2)));
       b.reloj = b.reloj.add(const Duration(minutes: 2));
       await c.procesar();
-      expect(l.estado, 'ENVIADO');
+      expect(l().estado, 'ENVIADO');
+      expect(l().etiqueta, 'ENVIADA');
       expect(b.llamadas.length, 3);
     });
 
@@ -161,6 +175,102 @@ void main() {
       expect(cuerpo.contains('subidoPor: appState.prefs.inspectorActivo ?? _inspector'), isTrue);
       expect(RegExp(r'_encolarFotos\(x\.idOperacion\)').allMatches(src).length, 3, reason: 'registrada, con alerta y recuperada');
       expect(src.contains('VERIFICANDO Y GUARDANDO'), isFalse);
+    });
+  });
+
+  group('v1.8.2 · Segundo plano (WorkManager): app minimizada o cerrada, sin duplicados', () {
+    test('Mientras se envía el lote queda ENVIANDO (visible); «ENVIADA» solo con la confirmación del backend', () async {
+      final b = Banco();
+      final c = b.cola();
+      await c.encolar(b.lote('s1', tipoObservacion, 2));
+      String? durante;
+      final c2 = ColaEvidencias(
+        subir: (l, f) async {
+          final otro = b.cola();
+          await otro.cargar();
+          durante = otro.lotes.single.etiqueta;
+          return {'ok': false, 'code': 'TELEGRAM_ERROR', 'message': 'sin confirmación'};
+        },
+        leer: (r) async => b.archivos[r]!, borrar: (r) async => b.archivos.remove(r),
+        guardarEstado: (j) async => b.estado = j, cargarEstado: () async => b.estado, reloj: () => b.reloj);
+      await c2.procesar();
+      expect(durante, 'ENVIANDO', reason: 'otro ejecutor ve la reserva mientras dura el envío');
+      await c2.cargar();
+      expect(c2.lotes.single.etiqueta, 'PENDIENTE', reason: 'sin confirmación de Telegram no se marca enviada');
+      expect(b.archivos.length, 2);
+    });
+
+    test('App cerrada a mitad del envío → la tarea de fondo lo retoma tras 3 min y el backend evita el duplicado', () async {
+      final b = Banco();
+      final app = b.cola();
+      await app.encolar(b.lote('s2', tipoObservacion, 3));
+      // La app reserva el lote y muere antes de terminar (proceso cerrado por Android o por el usuario).
+      final reservado = (jsonDecode(b.estado!) as List).cast<Map>().map((e) => Map<String, dynamic>.from(e)).toList();
+      reservado.first['estado'] = 'ENVIANDO';
+      reservado.first['enviandoDesde'] = b.reloj.toIso8601String();
+      reservado.first['actualizado'] = b.reloj.millisecondsSinceEpoch + 1;
+      b.estado = jsonEncode(reservado);
+      // Tarea de fondo antes de 3 min: no envía (la reserva puede seguir viva) y pide a Android reintentar.
+      final fondo1 = await ejecutarSubidaSegundoPlano(cola: b.cola(), avisar: (_) async {});
+      expect(fondo1, isFalse);
+      expect(b.llamadas, isEmpty);
+      // Pasados 3 min la reserva se considera abandonada: se envía. El backend ya tenía las fotos → «duplicado».
+      b.reloj = b.reloj.add(const Duration(minutes: 4));
+      b.respuestas.add({'ok': true, 'duplicado': true});
+      final avisos = <LoteEvidencia>[];
+      final fondo2 = await ejecutarSubidaSegundoPlano(cola: b.cola(), avisar: (l) async => avisos.addAll(l));
+      expect(fondo2, isTrue, reason: 'nada pendiente → la tarea termina');
+      expect(b.llamadas.length, 1);
+      final fin = b.cola();
+      await fin.cargar();
+      expect(fin.lotes.single.etiqueta, 'ENVIADA');
+      expect(fin.lotes.single.ultimoError, contains('sin duplicar'));
+      expect(avisos.single.codigo, '102-45');
+      expect(b.archivos, isEmpty);
+    });
+
+    test('App abierta y tarea de fondo a la vez → un solo envío (reserva compartida)', () async {
+      final b = Banco();
+      final app = b.cola(), fondo = b.cola();
+      await app.encolar(b.lote('s3', tipoLiberacion, 1));
+      await Future.wait([app.procesar(forzar: true), fondo.procesar(forzar: true)]);
+      expect(b.enTelegram.length, 1, reason: 'Telegram recibe el lote una sola vez (reserva compartida + backend idempotente)');
+      expect(b.llamadas.length, lessThanOrEqualTo(2));
+      final fin = b.cola();
+      await fin.cargar();
+      expect(fin.lotes.single.etiqueta, 'ENVIADA');
+    });
+
+    test('Minimizada o cerrada sin conexión → la tarea de fondo devuelve «reintentar» y luego envía', () async {
+      final b = Banco()..respuestas.add(Exception('SocketException: sin red'));
+      await b.cola().encolar(b.lote('s4', tipoObservacion, 2));
+      expect(await ejecutarSubidaSegundoPlano(cola: b.cola(), avisar: (_) async {}), isFalse);
+      expect(await ejecutarSubidaSegundoPlano(cola: b.cola(), avisar: (_) async {}), isTrue);
+      expect(b.llamadas.length, 2);
+      expect(b.llamadas.last['tipo'], tipoObservacion);
+      expect(b.llamadas.last['id'], 'R-s4', reason: 'la asociación con el registro se conserva');
+    });
+
+    test('Lo hecho por la app y por la tarea de fondo nunca se pisa (fusión por lote)', () async {
+      final b = Banco();
+      final app = b.cola();
+      await app.encolar(b.lote('s5', tipoLiberacion, 1));
+      await app.encolar(b.lote('s6', tipoObservacion, 1));
+      final fondo = b.cola();
+      await fondo.procesar(forzar: true);          // la tarea envía s5 y s6
+      await app.encolar(b.lote('s7', tipoObservacion, 1)); // la app, con su copia vieja en memoria, agrega s7
+      final fin = b.cola();
+      await fin.cargar();
+      expect(fin.lotes.map((l) => '${l.idOperacion}:${l.etiqueta}').toList(), ['s5:ENVIADA', 's6:ENVIADA', 's7:PENDIENTE']);
+    });
+
+    test('Android: tarea registrada con condición de red y reintentos exponenciales', () {
+      final src = File('lib/evidencias_segundo_plano.dart').readAsStringSync();
+      expect(src.contains("@pragma('vm:entry-point')"), isTrue);
+      expect(src.contains('NetworkType.connected'), isTrue);
+      expect(src.contains('BackoffPolicy.exponential'), isTrue);
+      expect(src.contains('registerPeriodicTask'), isTrue);
+      expect(File('lib/screens/liberar.dart').readAsStringSync().contains('PlanificadorEvidencias.programar(lote.id)'), isTrue);
     });
   });
 

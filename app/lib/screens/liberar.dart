@@ -7,6 +7,7 @@ import 'package:path_provider/path_provider.dart';
 
 import '../cambios_pcp.dart';
 import '../evidencias.dart';
+import '../evidencias_segundo_plano.dart';
 import '../widgets/selector_fotos.dart';
 import '../verificacion_liberacion.dart';
 import 'detalle.dart' show AvisoModificacionPcp;
@@ -191,7 +192,7 @@ class _LiberarScreenState extends State<LiberarScreen> {
             const SizedBox(width: 10),
             Expanded(
               child: Text('Registrada: ${x.estado}${x.omitidos.isEmpty ? '' : ' (${x.omitidos.length} nota/s)'}'
-                  '${nFotos > 0 ? ' · $nFotos foto(s) enviándose' : ''}',
+                  '${nFotos > 0 ? ' · $nFotos foto(s) en envío (continúa aunque cierre la app)' : ''}',
                   style: const TextStyle(color: Colors.white, fontWeight: FontWeight.w700)),
             ),
           ]),
@@ -282,10 +283,13 @@ class _LiberarScreenState extends State<LiberarScreen> {
           await f.writeAsBytes(fotos[i], flush: true);
           rutas.add(f.path);
         }
-        await colaEvidencias.encolar(LoteEvidencia(
+        final lote = LoteEvidencia(
             idOperacion: idOperacion, idRegistro: s.id!, tipo: tipo, codigo: d.val(s, 'CODIGO'), ot: d.val(s, 'OT'), rutas: rutas,
             // Quién adjunta: el inspector activo del teléfono (Ajustes); si no hay, el que registra en el formulario.
-            subidoPor: appState.prefs.inspectorActivo ?? _inspector ?? ''));
+            subidoPor: appState.prefs.inspectorActivo ?? _inspector ?? '');
+        await colaEvidencias.encolar(lote);
+        // v1.8.2: tarea de Android que sigue aunque se minimice o cierre la app (sin otra confirmación).
+        unawaited(PlanificadorEvidencias.programar(lote.id));
         n += rutas.length;
       }
       unawaited(colaEvidencias.procesar(forzar: true));

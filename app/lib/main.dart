@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 
 import 'constantes.dart';
 import 'evidencias.dart';
+import 'evidencias_segundo_plano.dart';
 import 'notif_routing.dart';
 import 'push.dart';
 import 'screens/ajustes.dart';
@@ -32,6 +33,7 @@ Future<void> main() async {
   await Push.initCore(); // Firebase + handler de segundo plano (antes de runApp)
   appState.pushDisponible = Push.disponible;
   await appState.init(); // v1.5.1: solo preferencias pequeñas; la caché ya no bloquea la pantalla
+  unawaited(PlanificadorEvidencias.iniciar()); // v1.8.2: subida de fotos en segundo plano (WorkManager)
   runApp(const ComesaQcApp());
   // v1.5.1: después de dibujar la primera pantalla se cargan los datos guardados (en un isolate)
   // y recién entonces empieza la sincronización con el servidor.
@@ -164,6 +166,7 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
   /// Al abrir la app: resumen de pendientes (si está activado) y, una vez por versión, las novedades.
   Future<void> _alAbrir() async {
     unawaited(colaEvidencias.procesar(forzar: true)); // v1.8: fotos que quedaron pendientes de una sesión anterior
+    if (colaEvidencias.pendientes > 0) unawaited(PlanificadorEvidencias.programar('al-abrir'));
     if (appState.prefs.modalPendientes) {
       await mostrarResumenPendientes(context, onVerPendientes: () => _ir(1));
     }
@@ -203,7 +206,8 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
     switch (s) {
       case AppLifecycleState.resumed:
         appState.setVisible(true);
-        if (colaEvidencias.pendientes > 0) colaEvidencias.procesar(forzar: true);
+        // v1.8.2: la tarea de fondo pudo enviar mientras la app estaba cerrada → se relee el estado.
+        colaEvidencias.cargar().then((_) { if (colaEvidencias.pendientes > 0) colaEvidencias.procesar(forzar: true); });
         // Si la app estuvo 30 min o más en segundo plano, se vuelve a mostrar el resumen de pendientes.
         final desde = _ocultaDesde;
         _ocultaDesde = null;

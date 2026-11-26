@@ -100,14 +100,14 @@
   function fallo(err) { aviso('No se pudo cargar la evidencia', esc(err && err.message ? err.message : err) + '<br>Actualice la página para reintentar.'); }
 
   function iniciar() {
-    if (!T) { aviso('Enlace no válido', 'Abra la evidencia desde «📷 VER EVIDENCIA FOTOGRÁFICA» en la columna OBSERVACIÓN del Excel PCP.'); return; }
+    if (!T) { aviso('Enlace no válido', 'Abra la evidencia desde «📷 Foto» en la columna OBSERVACIÓN del Excel PCP.'); return; }
     google.script.run.withSuccessHandler(mostrarRegistro).withFailureHandler(fallo).obtenerRegistro(T);
   }
 
   function mostrarRegistro(res) {
     if (!res || !res.ok) {
       if (res && res.code === 'ENLACE_NO_VALIDO') {
-        aviso('Enlace no válido', 'Este enlace no corresponde a ninguna evidencia.<br>Ábralo nuevamente desde «📷 VER EVIDENCIA FOTOGRÁFICA» en la columna OBSERVACIÓN del Excel PCP.');
+        aviso('Enlace no válido', 'Este enlace no corresponde a ninguna evidencia.<br>Ábralo nuevamente desde «📷 Foto» en la columna OBSERVACIÓN del Excel PCP.');
       } else aviso('No se pudo cargar la evidencia', esc(res && res.message ? res.message : 'Error desconocido.'));
       return;
     }
