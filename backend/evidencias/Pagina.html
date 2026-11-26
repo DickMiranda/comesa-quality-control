@@ -126,6 +126,7 @@
           (d.descripcion ? '<dt>Descripción</dt><dd>' + esc(d.descripcion) + '</dd>' : '') +
           '<dt>Fecha y hora</dt><dd>' + esc(fecha || '—') + '</dd>' +
           (d.inspector ? '<dt>Registrado por</dt><dd>' + esc(d.inspector) + '</dd>' : '') +
+          (d.subidoPor ? '<dt>Fotos subidas por</dt><dd>' + esc(d.subidoPor) + '</dd>' : '') +
           '<dt>Fotografías</dt><dd>' + FOTOS.length + '</dd>' +
         '</dl>' +
         '<div class="obs"><b>OBSERVACIÓN</b><span>' + esc(d.observacion || '(sin descripción)') + '</span></div>' +

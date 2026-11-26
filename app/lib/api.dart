@@ -276,8 +276,9 @@ class ApiClient {
     required String idRegistro,
     required String tipo,
     required List<String> fotosBase64,
+    String subidoPor = '',
   }) =>
-      _post({'action': 'subirEvidencias', 'idOperacion': idOperacion, 'id': idRegistro, 'tipo': tipo, 'fotos': fotosBase64},
+      _post({'action': 'subirEvidencias', 'idOperacion': idOperacion, 'id': idRegistro, 'tipo': tipo, 'fotos': fotosBase64, 'subidoPor': subidoPor},
           timeout: const Duration(seconds: 150));
 
   /// v1.8 · Galería: índice de evidencias con filtros y paginación (sin imágenes).

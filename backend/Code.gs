@@ -2930,7 +2930,8 @@ function escribirObs_(ctx, fila, texto, recId, res) {
 var EVID_TEXTO = '📷 VER EVIDENCIA FOTOGRÁFICA';
 var FOTOS_COLS = ['ID_FOTO', 'ID_REGISTRO', 'ID_OPERACION', 'TIPO', 'CODIGO', 'OT', 'UBICACION', 'PROCESO', 'OBSERVACION',
   'FECHA', 'INSPECTOR', 'CHAT_ID', 'MESSAGE_ID', 'FILE_ID', 'FILE_ID_MINI', 'ORDEN', 'ESTADO', 'ENLACE_EXCEL', 'DETALLE',
-  'TOKEN_ENLACE'];   // v1.8.2: token del enlace de la página (por registro)
+  'TOKEN_ENLACE',     // v1.8.2: token del enlace de la página (por registro)
+  'SUBIDO_POR'];      // v1.8.2: inspector activo del teléfono que adjuntó las fotos
 var TG = {
   CHAT_LIB_DEF: '-1003286835867',      // Calidad Comesa 2026 (supergrupo)
   CHAT_OBS_DEF: '-5411486368',         // EVIDENCIAS DE OBSERVACIONES – COMESA
@@ -2966,6 +2967,36 @@ function obsConEnlace_(texto, url) {
   var estilo = SpreadsheetApp.newTextStyle().setForegroundColor('#1155CC').setUnderline(true).build();
   return SpreadsheetApp.newRichTextValue().setText(full).setLinkUrl(ini, full.length, url).setTextStyle(ini, full.length, estilo).build();
 }
+/** v1.8.2 · Ubicación a mostrar: UBICACIÓN; si está vacía, PROCESO; si ambos están vacíos, NO ESPECIFICADO. */
+function ubicacionEfectiva_(ubicacion, proceso) {
+  var u = String(ubicacion == null ? '' : ubicacion).trim(), p = String(proceso == null ? '' : proceso).trim();
+  return u || p || 'NO ESPECIFICADO';
+}
+/** v1.8.2 · Quién adjuntó las fotos: solo un inspector de la lista configurada; si no, «No identificado» (nunca se inventa). */
+function subidoPorValido_(nombre) {
+  var n = String(nombre == null ? '' : nombre).trim();
+  return n && splitList_(getConfig_().INSPECTORES).indexOf(n) >= 0 ? n : 'No identificado';
+}
+/**
+ * v1.8.2 · Leyendas de Telegram. La primera línea de la liberación conserva el formato exacto «COD x OT: y N UND».
+ * Los responsables salen del registro (HISTORIAL: LIBERADO POR) y del inspector activo del teléfono que subió las fotos.
+ */
+function textoTelegram_(tipo, op, datos, subidoPor) {
+  if (tipo === 'LIBERACION') {
+    return 'COD ' + op.codigo + ' OT: ' + op.ot + ' ' + fmtCant_(op.lib) + ' UND' +
+      '\nLiberado por: ' + (op.inspector || 'No identificado') + '\nFotos: ' + subidoPor;
+  }
+  var obs = String(op.observacion || '').trim();
+  return 'OBSERVACIÓN DE CALIDAD' +
+    '\nCOD: ' + op.codigo +
+    '\nOT: ' + op.ot +
+    '\nUBICACIÓN: ' + ubicacionEfectiva_(datos.ubicacion, datos.proceso) +
+    '\nPROCESO: ' + (String(datos.proceso || '').trim() || 'NO ESPECIFICADO') +
+    '\nOBSERVACIÓN: ' + (obs ? obs.slice(0, 600) : '(sin descripción)') +
+    '\nRegistrado por: ' + (op.inspector || 'No identificado') +
+    '\nFotos: ' + subidoPor;
+}
+
 function fmtCant_(n) { n = Number(n); return Math.round(n) === n ? String(n) : String(n).replace('.', ','); }
 
 /* ----------------------------- Telegram ----------------------------- */
@@ -3184,10 +3215,8 @@ function apiSubirEvidencias_(b) {
     var datos = null;
     try { datos = datosRegistro_(op.id); } catch (ed) { logAux_('ERROR', 'Evidencia ' + idOp.slice(0, 8) + ': no se pudieron leer los datos actuales: ' + ed); }
     datos = datos || {};
-    var ubic = datos.ubicacion || '';
-    var texto = tipo === 'LIBERACION'
-      ? 'COD ' + op.codigo + ' OT: ' + op.ot + ' ' + fmtCant_(op.lib) + ' UND'
-      : 'OBSERVACIÓN DE CALIDAD\nCOD: ' + op.codigo + '\nOT: ' + op.ot + '\nUBICACIÓN: ' + (ubic || '—');
+    var ubic = ubicacionEfectiva_(datos.ubicacion, datos.proceso), subidoPor = subidoPorValido_(b.subidoPor);
+    var texto = textoTelegram_(tipo, op, datos, subidoPor);
     var env;
     try { env = tgEnviarFotos_(tipo, blobs, texto); }
     catch (e) { deleteProp_(claveEnv); logAux_('EVIDENCIA_ERROR', tipo + ' · operación ' + idOp.slice(0, 8) + ' · ' + tgSanear_(e.message)); throw e; }
@@ -3195,7 +3224,7 @@ function apiSubirEvidencias_(b) {
     filas = env.mensajes.map(function (m, i) {
       return [Utilities.getUuid(), op.id, idOp, tipo, op.codigo, op.ot, ubic, datos.proceso || '', tipo === 'OBSERVACION' ? op.observacion : '',
         ahora, op.inspector, env.chat, m.message_id, m.file_id, m.mini, i + 1, 'DISPONIBLE', tipo === 'OBSERVACION' ? 'PENDIENTE' : 'NO_APLICA',
-        'Telegram: ' + env.mensajes.length + ' foto(s), ' + env.intentos + ' intento(s)', token];
+        'Telegram: ' + env.mensajes.length + ' foto(s), ' + env.intentos + ' intento(s)', token, subidoPor];
     });
     // Enviadas: si el índice fallara, un reintento escribe el índice con estos datos y NO vuelve a enviar.
     setProp_(claveEnv, 'ENVIADO|' + JSON.stringify(filas));
@@ -3273,7 +3302,7 @@ function apiEvidencias_(p) {
     var k = f.ID_OPERACION + '|' + f.TIPO;
     if (!grupos[k]) {
       grupos[k] = { idRegistro: f.ID_REGISTRO, idOperacion: f.ID_OPERACION, tipo: f.TIPO, codigo: f.CODIGO, ot: f.OT, ubicacion: f.UBICACION,
-        proceso: f.PROCESO, observacion: f.OBSERVACION, fecha: f.FECHA, inspector: f.INSPECTOR, fotos: [] };
+        proceso: f.PROCESO, observacion: f.OBSERVACION, fecha: f.FECHA, inspector: f.INSPECTOR, subidoPor: f.SUBIDO_POR || '', fotos: [] };
       orden.push(k);
     }
     grupos[k].fotos.push({ id: f.ID_FOTO, orden: Number(f.ORDEN) || 0, estado: f.ESTADO });
@@ -3363,9 +3392,10 @@ function rutaWebEvidencias_(b) {
   // Sin el ID interno del registro ni datos de otros registros: solo lo que se muestra en la página.
   return { ok: true, encontrado: true,
     registro: { codigo: datos.codigo || f0.CODIGO || '', ot: datos.ot || f0.OT || '', proceso: datos.proceso || f0.PROCESO || '',
-      ubicacion: datos.ubicacion || f0.UBICACION || '', observacion: datos.observacion || f0.OBSERVACION || '', estado: datos.estado || '',
+      ubicacion: datos.fila ? ubicacionEfectiva_(datos.ubicacion, datos.proceso) : ubicacionEfectiva_(f0.UBICACION, f0.PROCESO),
+      observacion: datos.observacion || f0.OBSERVACION || '', estado: datos.estado || '',
       fecha: f0.FECHA || '', fechaLib: datos.fechaLib || '', horaLib: datos.horaLib || '', inspector: datos.libPor || f0.INSPECTOR || '',
-      descripcion: datos.descripcion || '', enExcel: datos.activo === true },
+      subidoPor: f0.SUBIDO_POR || '', descripcion: datos.descripcion || '', enExcel: datos.activo === true },
     fotos: fotos.map(function (f) { return { id: f.ID_FOTO, tipo: f.TIPO, orden: Number(f.ORDEN), fecha: f.FECHA, estado: f.ESTADO }; }) };
 }
 

@@ -1,6 +1,7 @@
 // Pruebas v1.8: cola de evidencias (envío después del registro, reintentos, sin duplicados, sin mezclar
 // tipos), compresión (escala de calidad), legibilidad de textos en el tema claro y la API de evidencias.
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:comesa_qc/evidencias.dart';
 import 'package:comesa_qc/theme.dart';
@@ -17,7 +18,7 @@ class Banco {
 
   ColaEvidencias cola() => ColaEvidencias(
         subir: (l, fotos) async {
-          llamadas.add({'idOperacion': l.idOperacion, 'tipo': l.tipo, 'id': l.idRegistro, 'fotos': fotos});
+          llamadas.add({'idOperacion': l.idOperacion, 'tipo': l.tipo, 'id': l.idRegistro, 'fotos': fotos, 'subidoPor': l.subidoPor});
           final r = respuestas.isEmpty ? {'ok': true, 'duplicado': false} : respuestas.removeAt(0);
           if (r is Exception) throw r;
           return Map<String, dynamic>.from(r as Map);
@@ -34,7 +35,7 @@ class Banco {
     for (final r in rutas) {
       archivos[r] = [0xFF, 0xD8, 0xFF, 0xE0, ...utf8.encode(r)];
     }
-    return LoteEvidencia(idOperacion: op, idRegistro: 'R-$op', tipo: tipo, codigo: '102-45', ot: '0199-2026', rutas: rutas);
+    return LoteEvidencia(idOperacion: op, idRegistro: 'R-$op', tipo: tipo, codigo: '102-45', ot: '0199-2026', rutas: rutas, subidoPor: 'Paul Perez');
   }
 }
 
@@ -134,6 +135,32 @@ void main() {
       final c3 = b.cola();
       await c3.cargar();
       expect(c3.lotes, isEmpty);
+    });
+  });
+
+  group('v1.8.2 · Responsable de las fotos y envío sin confirmaciones', () {
+    test('El inspector que adjunta las fotos viaja con el lote y sobrevive al cierre de la app', () async {
+      final b = Banco();
+      final c1 = b.cola();
+      await c1.encolar(b.lote('op9', tipoObservacion, 2));
+      final c2 = b.cola();
+      await c2.cargar();
+      expect(c2.lotes.single.subidoPor, 'Paul Perez');
+      await c2.procesar();
+      expect(b.llamadas.single['subidoPor'], 'Paul Perez');
+      expect(LoteEvidencia.fromJson({'idOperacion': 'x', 'idRegistro': 'y', 'tipo': tipoLiberacion}).subidoPor, '',
+          reason: 'lotes guardados por v1.8.0 siguen funcionando');
+    });
+
+    test('Tras guardar, las fotos se encolan y se envían en segundo plano sin una segunda confirmación', () {
+      final src = File('lib/screens/liberar.dart').readAsStringSync();
+      final i = src.indexOf('Future<int> _encolarFotos(');
+      final cuerpo = src.substring(i, src.indexOf('Future<void> _alerta(', i));
+      expect(cuerpo.contains('showDialog'), isFalse, reason: 'sin diálogo para subir fotos');
+      expect(cuerpo.contains('colaEvidencias.procesar(forzar: true)'), isTrue, reason: 'subida inmediata en segundo plano');
+      expect(cuerpo.contains('subidoPor: appState.prefs.inspectorActivo ?? _inspector'), isTrue);
+      expect(RegExp(r'_encolarFotos\(x\.idOperacion\)').allMatches(src).length, 3, reason: 'registrada, con alerta y recuperada');
+      expect(src.contains('VERIFICANDO Y GUARDANDO'), isFalse);
     });
   });
 

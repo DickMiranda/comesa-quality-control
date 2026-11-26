@@ -252,6 +252,7 @@ class _TarjetaEvidencia extends StatelessWidget {
           if (!esLib && '${item['observacion']}'.isNotEmpty)
             Text('Observación: ${item['observacion']}', style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600)),
           if ('${item['inspector']}'.isNotEmpty) Text('Registrado por: ${item['inspector']}', style: const TextStyle(fontSize: 12)),
+          if ('${item['subidoPor'] ?? ''}'.isNotEmpty) Text('Fotos subidas por: ${item['subidoPor']}', style: const TextStyle(fontSize: 12)),
           const SizedBox(height: 8),
           SizedBox(
             height: 84,

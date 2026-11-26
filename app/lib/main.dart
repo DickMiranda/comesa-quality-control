@@ -22,7 +22,7 @@ import 'widgets/pendientes_modal.dart';
 final appState = AppState();
 /// v1.8 · Cola persistente de evidencias fotográficas (se envían después de registrar, con reintentos).
 final colaEvidencias = ColaEvidencias.dispositivo((lote, fotos) => appState.api.subirEvidencias(
-    idOperacion: lote.idOperacion, idRegistro: lote.idRegistro, tipo: lote.tipo, fotosBase64: fotos));
+    idOperacion: lote.idOperacion, idRegistro: lote.idRegistro, tipo: lote.tipo, fotosBase64: fotos, subidoPor: lote.subidoPor));
 final messengerKey = GlobalKey<ScaffoldMessengerState>();
 final navKey = GlobalKey<NavigatorState>();
 

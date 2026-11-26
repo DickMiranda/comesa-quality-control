@@ -283,7 +283,9 @@ class _LiberarScreenState extends State<LiberarScreen> {
           rutas.add(f.path);
         }
         await colaEvidencias.encolar(LoteEvidencia(
-            idOperacion: idOperacion, idRegistro: s.id!, tipo: tipo, codigo: d.val(s, 'CODIGO'), ot: d.val(s, 'OT'), rutas: rutas));
+            idOperacion: idOperacion, idRegistro: s.id!, tipo: tipo, codigo: d.val(s, 'CODIGO'), ot: d.val(s, 'OT'), rutas: rutas,
+            // Quién adjunta: el inspector activo del teléfono (Ajustes); si no hay, el que registra en el formulario.
+            subidoPor: appState.prefs.inspectorActivo ?? _inspector ?? ''));
         n += rutas.length;
       }
       unawaited(colaEvidencias.procesar(forzar: true));

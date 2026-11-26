@@ -37,6 +37,8 @@ const tipoLiberacion = 'LIBERACION', tipoObservacion = 'OBSERVACION';
 
 class LoteEvidencia {
   final String idOperacion, idRegistro, tipo, codigo, ot;
+  /// v1.8.2 · Inspector activo del teléfono que adjuntó las fotos (se informa en Telegram y en la página).
+  final String subidoPor;
   final List<String> rutas;
   final DateTime creado;
   String estado; // PENDIENTE | ENVIADO | ERROR
@@ -51,6 +53,7 @@ class LoteEvidencia {
     required this.codigo,
     required this.ot,
     required this.rutas,
+    this.subidoPor = '',
     DateTime? creado,
     this.estado = 'PENDIENTE',
     this.intentos = 0,
@@ -63,7 +66,7 @@ class LoteEvidencia {
   bool get pendiente => estado == 'PENDIENTE';
 
   Map<String, dynamic> toJson() => {
-        'idOperacion': idOperacion, 'idRegistro': idRegistro, 'tipo': tipo, 'codigo': codigo, 'ot': ot, 'rutas': rutas,
+        'idOperacion': idOperacion, 'idRegistro': idRegistro, 'tipo': tipo, 'codigo': codigo, 'ot': ot, 'rutas': rutas, 'subidoPor': subidoPor,
         'creado': creado.toIso8601String(), 'estado': estado, 'intentos': intentos, 'ultimoError': ultimoError,
         'proximoIntento': proximoIntento?.toIso8601String(), 'enviado': enviado?.toIso8601String(),
       };
@@ -72,6 +75,7 @@ class LoteEvidencia {
         idOperacion: '${j['idOperacion']}', idRegistro: '${j['idRegistro']}', tipo: '${j['tipo']}',
         codigo: '${j['codigo'] ?? ''}', ot: '${j['ot'] ?? ''}',
         rutas: (j['rutas'] as List? ?? const []).map((e) => '$e').toList(),
+        subidoPor: '${j['subidoPor'] ?? ''}',
         creado: DateTime.tryParse('${j['creado']}'), estado: '${j['estado'] ?? 'PENDIENTE'}',
         intentos: (j['intentos'] as num?)?.toInt() ?? 0, ultimoError: '${j['ultimoError'] ?? ''}',
         proximoIntento: DateTime.tryParse('${j['proximoIntento']}'), enviado: DateTime.tryParse('${j['enviado']}'),

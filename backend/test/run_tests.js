@@ -1096,7 +1096,7 @@ console.log('\n[22] v1.8 · Evidencias fotográficas: Telegram (dos destinos), �
   const svcDe = () => crypto.createHmac('sha256', PROPS.APP_KEY).update('COMESA-EVIDENCIAS-WEB-v1').digest('hex');
   const web = (G, body) => JSON.parse(G.doPost({ postData: { contents: JSON.stringify(Object.assign({ svc: svcDe() }, body)) } }).s);
   const fotosIdx = () => { const sh = FILES[PROPS.AUX_ID].getSheetByName('FOTOS'); return sh ? sh.g.slice(1).filter(r => r[0] && r[0].v).map(r => r.map(x => x && x.v != null ? String(x.v) : '')) : []; };
-  const C = n => ['ID_FOTO', 'ID_REGISTRO', 'ID_OPERACION', 'TIPO', 'CODIGO', 'OT', 'UBICACION', 'PROCESO', 'OBSERVACION', 'FECHA', 'INSPECTOR', 'CHAT_ID', 'MESSAGE_ID', 'FILE_ID', 'FILE_ID_MINI', 'ORDEN', 'ESTADO', 'ENLACE_EXCEL', 'DETALLE', 'TOKEN_ENLACE'].indexOf(n);
+  const C = n => ['ID_FOTO', 'ID_REGISTRO', 'ID_OPERACION', 'TIPO', 'CODIGO', 'OT', 'UBICACION', 'PROCESO', 'OBSERVACION', 'FECHA', 'INSPECTOR', 'CHAT_ID', 'MESSAGE_ID', 'FILE_ID', 'FILE_ID_MINI', 'ORDEN', 'ESTADO', 'ENLACE_EXCEL', 'DETALLE', 'TOKEN_ENLACE', 'SUBIDO_POR'].indexOf(n);
   const liberar = (G, fila, lib, obs, nota) => { const d = get(G, { action: 'data' }), row = d.filas.find(f => f.fila === fila && f.id);
     return { d, row, r: post(G, liberarBody(d, row, lib, obs, { observacion: nota || '' })) }; };
   const LIBCHAT = '-1003286835867', OBSCHAT = '-5411486368';
@@ -1105,10 +1105,11 @@ console.log('\n[22] v1.8 · Evidencias fotográficas: Telegram (dos destinos), �
   const a = liberar(G, 2724, 1, 0, '');
   const F = a.d.campos, cod = a.row.v[F.CODIGO], ot = a.row.v[F.OT];
   let w0 = origWrites().length;
-  let r = post(G, { action: 'subirEvidencias', idOperacion: a.r.idOperacion, id: a.row.id, tipo: 'LIBERACION', fotos: [jpg(1), jpg(2), jpg(3)] });
+  let r = post(G, { action: 'subirEvidencias', idOperacion: a.r.idOperacion, id: a.row.id, tipo: 'LIBERACION', fotos: [jpg(1), jpg(2), jpg(3)], subidoPor: 'Dick Miranda' });
   ok(a.r.ok && r.ok && !r.duplicado && r.enviadas === 3 && TG_SENT.length === 1 && TG_SENT[0].metodo === 'sendMediaGroup' && TG_SENT[0].n === 3 && TG_SENT[0].chat === LIBCHAT,
     'Liberación con 3 fotos → UN álbum de 3 en «Calidad Comesa 2026» (' + LIBCHAT + ')');
-  ok(TG_SENT[0].caption === 'COD ' + cod + ' OT: ' + ot + ' 1 UND', 'Mensaje EXACTO de liberación: «' + TG_SENT[0].caption + '» (sin descripción, fecha, nombre ni estado)');
+  ok(TG_SENT[0].caption === 'COD ' + cod + ' OT: ' + ot + ' 1 UND\nLiberado por: Dick Miranda\nFotos: Dick Miranda',
+    'Liberación: 1.ª línea con el formato EXACTO «COD x OT: y N UND» + responsable de la liberación + autor de las fotos: «' + TG_SENT[0].caption.replace(/\n/g, ' / ') + '»');
   let fx = fotosIdx();
   ok(fx.length === 3 && fx.every((x, i) => x[C('ID_OPERACION')] === a.r.idOperacion && x[C('ID_REGISTRO')] === a.row.id && x[C('TIPO')] === 'LIBERACION' &&
      x[C('CHAT_ID')] === LIBCHAT && x[C('MESSAGE_ID')] && x[C('FILE_ID')] && x[C('FILE_ID_MINI')] && x[C('ORDEN')] === String(i + 1) && x[C('ESTADO')] === 'DISPONIBLE' && x[C('ENLACE_EXCEL')] === 'NO_APLICA') &&
@@ -1122,13 +1123,14 @@ console.log('\n[22] v1.8 · Evidencias fotográficas: Telegram (dos destinos), �
 
   // Observación con nota «Sin pieza»: grupo de evidencias, enlace PENDIENTE hasta que exista la página
   const b = liberar(G, 2722, 0, 1, 'Sin pieza');
-  const ubic = b.row.v[F.UBICACION] || '—';
+  const ubic = b.row.v[F.UBICACION] || b.row.v[F.PROCESO] || 'NO ESPECIFICADO';
   w0 = origWrites().length;
-  r = post(G, { action: 'subirEvidencias', idOperacion: b.r.idOperacion, id: b.row.id, tipo: 'OBSERVACION', fotos: [jpg(5), jpg(6)] });
+  r = post(G, { action: 'subirEvidencias', idOperacion: b.r.idOperacion, id: b.row.id, tipo: 'OBSERVACION', fotos: [jpg(5), jpg(6)], subidoPor: 'Victor Terry' });
   ok(b.r.ok && r.ok && TG_SENT.length === 2 && TG_SENT[1].chat === OBSCHAT && TG_SENT[1].n === 2 &&
-     TG_SENT[1].caption === 'OBSERVACIÓN DE CALIDAD\nCOD: ' + b.row.v[F.CODIGO] + '\nOT: ' + b.row.v[F.OT] + '\nUBICACIÓN: ' + ubic,
+     TG_SENT[1].caption === 'OBSERVACIÓN DE CALIDAD\nCOD: ' + b.row.v[F.CODIGO] + '\nOT: ' + b.row.v[F.OT] + '\nUBICACIÓN: ' + ubic +
+       '\nPROCESO: ' + b.row.v[F.PROCESO] + '\nOBSERVACIÓN: Sin pieza\nRegistrado por: Dick Miranda\nFotos: Victor Terry',
     'Observación con 2 fotos → solo al grupo de EVIDENCIAS (' + OBSCHAT + ', tipo «group»): «' + TG_SENT[1].caption.replace(/\n/g, ' / ') + '»');
-  ok(TG_SENT.filter(t => t.chat === LIBCHAT).every(t => /^COD .+ OT: .+ UND$/.test(t.caption)) && TG_SENT.filter(t => t.chat === OBSCHAT).every(t => t.caption.startsWith('OBSERVACIÓN DE CALIDAD')),
+  ok(TG_SENT.filter(t => t.chat === LIBCHAT).every(t => /^COD .+ OT: .+ UND$/.test(t.caption.split('\n')[0])) && TG_SENT.filter(t => t.chat === OBSCHAT).every(t => t.caption.startsWith('OBSERVACIÓN DE CALIDAD')),
     'Sin cruces: cada grupo recibió solo su tipo de mensaje');
   ok(r.enlaceExcel === 'PENDIENTE' && origWrites().length === w0, 'Sin página publicada aún → enlace PENDIENTE y 0 escrituras en el Excel');
 
@@ -1271,6 +1273,46 @@ console.log('\n[22] v1.8 · Evidencias fotográficas: Telegram (dos destinos), �
   ok(!LOGT.includes(TG_TOKEN) && !RESP.includes(TG_TOKEN) && !LOGT.includes('SECRETO') && !RESP.includes('SECRETO'), 'El token del bot no aparece en ninguna respuesta (app ni página) ni en LOG');
 
   {
+    // v1.8.2 · Responsables y ubicación alternativa (PROCESO) en Telegram, FOTOS y página.
+    const G6 = fresh();
+    const d6 = get(G6, { action: 'data' }), F6 = d6.campos;
+    const sinUbic = d6.filas.find(f => f.id && f.lista && !String(f.v[F6.UBICACION] || '').trim() && String(f.v[F6.PROCESO] || '').trim() &&
+      !f.v[F6.CANT_LIB] && !f.v[F6.CANT_OBS] && Number(f.v[F6.CANT]) >= 2);
+    const relB = (fila, lib, obs, nota, insp) => { const d = get(G6, { action: 'data' }), row = d.filas.find(f => f.fila === fila && f.id);
+      return { row, r: post(G6, liberarBody(d, row, lib, obs, { observacion: nota, inspector: insp })) }; };
+    const o6 = relB(sinUbic.fila, 1, 1, 'Desviación dimensional', 'Levi Dominguez');
+    const ro = post(G6, { action: 'subirEvidencias', idOperacion: o6.r.idOperacion, id: o6.row.id, tipo: 'OBSERVACION', fotos: [jpg(1)], subidoPor: 'Paul Perez' });
+    const rl = post(G6, { action: 'subirEvidencias', idOperacion: o6.r.idOperacion, id: o6.row.id, tipo: 'LIBERACION', fotos: [jpg(2)], subidoPor: 'Paul Perez' });
+    const capO = (TG_SENT.find(t => t.chat === OBSCHAT) || {}).caption || '', capL = (TG_SENT.find(t => t.chat === LIBCHAT) || {}).caption || '';
+    const proc = sinUbic.v[F6.PROCESO];
+    ok(ro.ok && rl.ok && capO.includes('\nUBICACIÓN: ' + proc + '\n') && !capO.includes('UBICACIÓN: —') && !capO.includes('NO ESPECIFICADO'),
+      'UBICACIÓN vacía → se usa PROCESO («' + proc + '») en Telegram; nunca «UBICACIÓN: —»');
+    ok(capO.includes('\nOBSERVACIÓN: Desviación dimensional\n') && capO.includes('\nRegistrado por: Levi Dominguez\n') && capO.endsWith('\nFotos: Paul Perez') &&
+       capL === 'COD ' + sinUbic.v[F6.CODIGO] + ' OT: ' + sinUbic.v[F6.OT] + ' 1 UND\nLiberado por: Levi Dominguez\nFotos: Paul Perez',
+      'Responsables reales: registro/liberación = inspector del registro (Levi Dominguez); fotos = inspector activo del teléfono (Paul Perez); sin confundirlos');
+    const fx6 = fotosIdx();
+    ok(fx6.length === 2 && fx6.every(x => x[C('UBICACION')] === proc && x[C('SUBIDO_POR')] === 'Paul Perez' && x[C('INSPECTOR')] === 'Levi Dominguez'),
+      'Hoja FOTOS: UBICACION = PROCESO cuando falta ubicación; INSPECTOR (registro) y SUBIDO_POR (fotos) por separado');
+    PROPS.EVIDENCIAS_URL = 'https://script.google.com/macros/s/AKfyX/exec';
+    const tk6 = fx6[0][C('TOKEN_ENLACE')], w6 = web(G6, { action: 'webRegistro', t: tk6 });
+    ok(w6.ok && w6.registro.ubicacion === proc && w6.registro.subidoPor === 'Paul Perez' && w6.registro.inspector === 'Levi Dominguez',
+      'Página: ubicación = PROCESO y responsables correctos');
+    // Ambos vacíos → NO ESPECIFICADO
+    const otra = d6.filas.find(f => f.id && f.lista && f.id !== sinUbic.id && !f.v[F6.CANT_LIB] && !f.v[F6.CANT_OBS] && Number(f.v[F6.CANT]) >= 1 &&
+      !String(f.v[F6.UBICACION] || '').trim());
+    const pc = sheet2026().cell(otra.fila, F6.PROCESO + 1); pc.v = ''; pc.s = '';
+    const o7 = relB(otra.fila, 0, 1, 'Sin pieza', 'Jesús Ccala');
+    const TG0 = TG_SENT.length;
+    const r7 = post(G6, { action: 'subirEvidencias', idOperacion: o7.r.idOperacion, id: o7.row.id, tipo: 'OBSERVACION', fotos: [jpg(3)], subidoPor: 'Intruso' });
+    const cap7 = TG_SENT[TG0] ? TG_SENT[TG0].caption : '';
+    ok(r7.ok && cap7.includes('\nUBICACIÓN: NO ESPECIFICADO\n') && cap7.includes('\nPROCESO: NO ESPECIFICADO\n') && cap7.endsWith('\nFotos: No identificado') &&
+       cap7.includes('Registrado por: Jesús Ccala'),
+      'UBICACIÓN y PROCESO vacíos → «NO ESPECIFICADO»; un nombre fuera de la lista de inspectores → «No identificado» (nunca se inventa)');
+    const r8 = post(G6, { action: 'subirEvidencias', idOperacion: o7.r.idOperacion, id: o7.row.id, tipo: 'OBSERVACION', fotos: [jpg(3)], subidoPor: 'Paul Perez' });
+    ok(r8.ok && r8.duplicado && TG_SENT.length === TG0 + 1, 'Reintento de la misma operación (aunque cambie quien sube) → no se duplica el envío');
+  }
+
+  {
     // v1.8.2 · Tokens: 2 000 generados → todos distintos, 64 hex, sin sesgo apreciable por carácter.
     const toks = Array.from({ length: 2000 }, () => G.nuevoTokenEnlace_());
     const freq = {}; toks.join('').split('').forEach(ch => { freq[ch] = (freq[ch] || 0) + 1; });
@@ -1279,11 +1321,11 @@ console.log('\n[22] v1.8 · Evidencias fotográficas: Telegram (dos destinos), �
       'Tokens aleatorios: 2 000 distintos, 64 hex (256 bits), distribución uniforme (desvío máx. ' + (desv * 100).toFixed(1) + ' %)');
     // Migración: una hoja FOTOS creada por v1.8.1 (19 columnas, como en producción) recibe TOKEN_ENLACE al guardar.
     const G5 = fresh(); const aux5 = FILES[PROPS.AUX_ID];
-    const f5 = aux5.getSheetByName('FOTOS'); const h20 = f5.cell(1, 20); h20.v = null; h20.s = '';   // encabezado como el de v1.8.1
+    const f5 = aux5.getSheetByName('FOTOS'); [20, 21].forEach(c => { const h = f5.cell(1, c); h.v = null; h.s = ''; });   // encabezado como el de v1.8.1
     const antes19 = f5.getLastColumn();
     const c5 = liberar(G5, 2722, 0, 1, 'Sin pieza');
     const r5 = post(G5, { action: 'subirEvidencias', idOperacion: c5.r.idOperacion, id: c5.row.id, tipo: 'OBSERVACION', fotos: [jpg(1)] });
-    ok(antes19 === 19 && r5.ok && String(f5.cell(1, 20).v) === 'TOKEN_ENLACE' && /^[0-9a-f]{64}$/.test(String(f5.cell(2, 20).v)),
+    ok(antes19 === 19 && r5.ok && String(f5.cell(1, 20).v) === 'TOKEN_ENLACE' && String(f5.cell(1, 21).v) === 'SUBIDO_POR' && /^[0-9a-f]{64}$/.test(String(f5.cell(2, 20).v)),
       'Hoja FOTOS de v1.8.1 (19 columnas, la de producción) → se agrega TOKEN_ENLACE a la derecha y la foto queda con su token');
   }
 
@@ -1341,7 +1383,7 @@ console.log('\n[22] v1.8 · Evidencias fotográficas: Telegram (dos destinos), �
     G2 = fresh(); c = liberar(G2, 2722, 1, 1, 'Inclusiones NM');
     const rl = post(G2, { action: 'subirEvidencias', idOperacion: c.r.idOperacion, id: c.row.id, tipo: 'LIBERACION', fotos: [jpg(1)] });
     const ro = post(G2, { action: 'subirEvidencias', idOperacion: c.r.idOperacion, id: c.row.id, tipo: 'OBSERVACION', fotos: [jpg(2), jpg(3)] });
-    ok(rl.ok && ro.ok && TG_SENT.length === 2 && TG_SENT[0].chat === LIBCHAT && / 1 UND$/.test(TG_SENT[0].caption) && TG_SENT[1].chat === OBSCHAT && TG_SENT[1].n === 2,
+    ok(rl.ok && ro.ok && TG_SENT.length === 2 && TG_SENT[0].chat === LIBCHAT && / 1 UND$/.test(TG_SENT[0].caption.split('\n')[0]) && TG_SENT[1].chat === OBSCHAT && TG_SENT[1].n === 2,
       'Registro mixto: fotos de liberación → Calidad; fotos de observación → Evidencias (sin mezclar)');
 
     // Diagnóstico remoto de Telegram (sin enviar mensajes)
