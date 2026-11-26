@@ -11,6 +11,8 @@ import '../sync.dart';
 import '../theme.dart';
 import 'estado_sync.dart';
 import '../etiquetas_tiempo.dart';
+import '../procesos.dart';
+import 'filtro_areas.dart';
 
 enum ModoResumen { cargando, sinDatos, sinPendientesConfirmado, sinPendientesNoConfirmado, conPendientes }
 
@@ -23,8 +25,12 @@ ModoResumen modoResumen({required SheetData? data, required bool confirmadoConSe
 }
 
 /// Pendientes ordenadas de la más antigua a la más reciente (antigüedad desde lo declarado).
-List<(Solicitud, (Duration, String)?)> pendientesOrdenadas(SheetData d, DateTime ahoraUtc) {
-  final l = d.filas.where((s) => s.estado == EstadoQC.pendiente).map((s) => (s, antiguedad(d, s, ahoraUtc))).toList();
+/// v1.7: [areas] limita a las áreas elegidas (null = todas).
+List<(Solicitud, (Duration, String)?)> pendientesOrdenadas(SheetData d, DateTime ahoraUtc, {Set<String>? areas}) {
+  final l = d.filas
+      .where((s) => s.estado == EstadoQC.pendiente && (areas == null || areas.contains(s.area)))
+      .map((s) => (s, antiguedad(d, s, ahoraUtc)))
+      .toList();
   l.sort((a, b) => (b.$2?.$1 ?? Duration.zero).compareTo(a.$2?.$1 ?? Duration.zero));
   return l;
 }
@@ -36,14 +42,17 @@ Color colorAntiguedad(Duration? d) {
   return rojo;
 }
 
+/// ¿Ya se puede abrir el resumen? v1.7: en cuanto hay datos guardados en el teléfono se abre
+/// (rotulado «sin confirmar» y con indicador de actualización); sin datos, se espera al servidor.
+bool listoParaResumen({required bool cargandoCache, required bool hayDatos, required bool respondio}) =>
+    !cargandoCache && (hayDatos || respondio);
+
 /// Espera (sin bloquear la interfaz) lo necesario para abrir el resumen. Máximo 60 s.
 Future<void> esperarParaResumen({Duration maximo = const Duration(seconds: 60)}) async {
-  bool listo() {
-    if (appState.cargandoCache) return false;
-    if (appState.sync.ultimaOk != null || appState.sync.estado != EstadoConexion.inicial) return true;
-    final d = appState.data;
-    return d != null && d.contar(EstadoQC.pendiente) > 0;
-  }
+  bool listo() => listoParaResumen(
+      cargandoCache: appState.cargandoCache,
+      hayDatos: appState.data != null,
+      respondio: appState.sync.ultimaOk != null || appState.sync.estado != EstadoConexion.inicial);
 
   if (listo()) return;
   final c = Completer<void>();
@@ -70,6 +79,7 @@ Future<void> mostrarResumenPendientes(BuildContext context, {required VoidCallba
   await esperarParaResumen();
   if (!context.mounted) return;
   final modo = modoResumen(data: appState.data, confirmadoConServidor: appState.sync.ultimaOk != null, sincronizando: appState.loading);
+  appState.medidor.marcarResumen();
   if (modo == ModoResumen.sinPendientesConfirmado) {
     messengerKey.currentState?.showSnackBar(const SnackBar(
       content: Row(children: [
@@ -107,10 +117,19 @@ class ResumenPendientesDialog extends StatelessWidget {
           builder: (context, _) {
             final d = appState.data;
             final modo = modoResumen(data: d, confirmadoConServidor: appState.sync.ultimaOk != null, sincronizando: appState.loading);
-            final lista = d == null ? const <(Solicitud, (Duration, String)?)>[] : pendientesOrdenadas(d, DateTime.now().toUtc());
+            final sel = appState.areasPendientes;
+            final todas = d == null ? const <(Solicitud, (Duration, String)?)>[] : pendientesOrdenadas(d, DateTime.now().toUtc());
+            final lista = todas.where((x) => sel.contains(x.$1.area)).toList();
             return Column(mainAxisSize: MainAxisSize.min, children: [
               _Cabecera(total: modo == ModoResumen.conPendientes ? lista.length : null),
+              if (appState.loading) const LinearProgressIndicator(minHeight: 2),
               _EstadoDatos(modo: modo),
+              if (modo == ModoResumen.conPendientes)
+                FiltroAreasBar(
+                  seleccion: sel,
+                  conteo: contarPorArea(todas.map((x) => x.$1)),
+                  alCambiar: appState.setAreasPendientes,
+                ),
               Flexible(
                 child: switch (modo) {
                   ModoResumen.cargando => const Padding(padding: EdgeInsets.all(32), child: Center(child: CircularProgressIndicator())),
@@ -120,6 +139,8 @@ class ResumenPendientesDialog extends StatelessWidget {
                       'Según los últimos datos guardados no había pendientes, pero aún no se pudo confirmar con el servidor.'),
                   ModoResumen.sinPendientesConfirmado =>
                     const _Mensaje(Icons.check_circle, 'Todo al día', 'No tienes solicitudes pendientes de liberación.'),
+                  ModoResumen.conPendientes when lista.isEmpty => const _Mensaje(Icons.filter_alt_off, 'Sin pendientes en las áreas elegidas',
+                      'Hay pendientes en otras áreas: cámbielas con el filtro de arriba.'),
                   ModoResumen.conPendientes => Scrollbar(
                       child: ListView.separated(
                         shrinkWrap: true,
@@ -177,8 +198,8 @@ class _Cabecera extends StatelessWidget {
           const Icon(Icons.pending_actions, color: Colors.white, size: 30),
           const SizedBox(width: 12),
           const Expanded(
-            child: Text('SOLICITUDES PENDIENTES\nDE LIBERACIÓN',
-                style: TextStyle(color: Colors.white, fontWeight: FontWeight.w800, letterSpacing: .6, height: 1.2)),
+            child: TituloAjustado('Pendientes de liberación',
+                estilo: TextStyle(color: Colors.white, fontWeight: FontWeight.w800, fontSize: 16)),
           ),
           if (total != null)
             Container(
@@ -261,7 +282,7 @@ class _Tarjeta extends StatelessWidget {
   Widget build(BuildContext context) {
     final c = colorAntiguedad(edad?.$1);
     String v(String k) => d.val(s, k);
-    final linea = TextStyle(fontSize: 12.5, color: Theme.of(context).textTheme.bodySmall?.color);
+    final linea = TextStyle(fontSize: 12, color: Theme.of(context).textTheme.bodySmall?.color);
     return Material(
       color: Theme.of(context).cardTheme.color,
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12), side: BorderSide(color: c.withOpacity(.5))),
@@ -269,13 +290,10 @@ class _Tarjeta extends StatelessWidget {
         borderRadius: BorderRadius.circular(12),
         onTap: () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => DetalleScreen(id: s.id, fila: s.fila))),
         child: Padding(
-          padding: const EdgeInsets.all(12),
+          padding: const EdgeInsets.fromLTRB(12, 10, 12, 10),
           child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
             Row(children: [
-              Expanded(
-                child: Text('OT ${v('OT')} · Ítem ${v('ITEM').isEmpty ? '—' : v('ITEM')} · ${v('CODIGO')}',
-                    style: const TextStyle(fontWeight: FontWeight.w800)),
-              ),
+              Expanded(child: TextoOtCod(ot: v('OT'), cod: v('CODIGO'))),
               Container(
                 padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
                 decoration: BoxDecoration(color: c.withOpacity(.15), borderRadius: BorderRadius.circular(20)),
@@ -283,13 +301,15 @@ class _Tarjeta extends StatelessWidget {
                     style: TextStyle(color: c, fontWeight: FontWeight.w800, fontSize: 12)),
               ),
             ]),
-            if (v('DESCRIPCION').isNotEmpty) Padding(padding: const EdgeInsets.only(top: 3), child: Text(v('DESCRIPCION'))),
-            const SizedBox(height: 4),
-            Text('Cliente: ${v('CLIENTE').isEmpty ? '—' : v('CLIENTE')}', style: linea),
-            Text('Proceso: ${v('PROCESO').isEmpty ? '—' : v('PROCESO')}', style: linea),
-            Text(textoDeclarada(v('FECHA'), v('HORA_SOL')), style: linea),
-            Text(textoDeteccion(s), style: linea),
-            if (edad != null) Text('Antigüedad ${edad!.$2}', style: linea.copyWith(fontStyle: FontStyle.italic)),
+            if (v('DESCRIPCION').isNotEmpty)
+              Padding(
+                padding: const EdgeInsets.only(top: 2),
+                child: Text(v('DESCRIPCION'), maxLines: 2, overflow: TextOverflow.ellipsis),
+              ),
+            const SizedBox(height: 3),
+            Text(areaPorClave(s.area).nombre, style: linea.copyWith(fontWeight: FontWeight.w600)),
+            Text(textoHoraExcel(v('FECHA'), v('HORA_SOL')), style: linea),
+            Text(textoHoraDetectado(s), style: linea),
             if (!s.lista) Text('Solicitud incompleta en el Excel (faltan datos de PCP).', style: linea.copyWith(color: ambar)),
           ]),
         ),
@@ -297,3 +317,4 @@ class _Tarjeta extends StatelessWidget {
     );
   }
 }
+

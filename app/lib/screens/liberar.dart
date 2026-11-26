@@ -1,6 +1,13 @@
+import 'dart:async';
+import 'dart:io';
+import 'dart:typed_data';
+
 import 'package:flutter/material.dart';
+import 'package:path_provider/path_provider.dart';
 
 import '../cambios_pcp.dart';
+import '../evidencias.dart';
+import '../widgets/selector_fotos.dart';
 import '../verificacion_liberacion.dart';
 import 'detalle.dart' show AvisoModificacionPcp;
 
@@ -27,6 +34,8 @@ class _LiberarScreenState extends State<LiberarScreen> {
   late TimeOfDay _hora;
   String? _inspector;
   bool _guardando = false;
+  // v1.8 · Evidencias (JPG ya comprimidos). Se envían DESPUÉS de registrar, en segundo plano.
+  final List<Uint8List> _fotosLib = [], _fotosObs = [];
 
   SheetData get d => widget.d;
   Solicitud get s => widget.s;
@@ -80,6 +89,15 @@ class _LiberarScreenState extends State<LiberarScreen> {
       return;
     }
     final lib = _n(_lib), obs = _n(_obs);
+    // v1.8 · Las fotos de cada tipo solo se aceptan si ese tipo tiene cantidad (nunca se mezclan los grupos).
+    if (_fotosLib.isNotEmpty && lib <= 0) {
+      _alerta('Revise las fotografías', 'Hay fotos de LIBERACIÓN, pero la cantidad liberada es 0. Elimínelas o indique la cantidad.', false);
+      return;
+    }
+    if (_fotosObs.isNotEmpty && obs <= 0) {
+      _alerta('Revise las fotografías', 'Hay fotos de OBSERVACIÓN, pero la cantidad observada es 0. Elimínelas o indique la cantidad.', false);
+      return;
+    }
     setState(() => _guardando = true);
     try {
       // v1.6 · Verificación obligatoria con datos frescos ANTES de la confirmación (y de nuevo antes
@@ -111,7 +129,8 @@ class _LiberarScreenState extends State<LiberarScreen> {
               content: Text('OT ${d.val(s, 'OT')} · ${d.val(s, 'CODIGO')}\n\n'
                   'Liberada: ${fmtNum(lib)}   Observada: ${fmtNum(obs)}\n'
                   'Fecha: ${dmy(_fecha)}  Hora: ${two(_hora.hour)}:${two(_hora.minute)}\n'
-                  'Inspector: $_inspector\n\n'
+                  'Inspector: $_inspector\n'
+                  '${_fotosLib.length + _fotosObs.length > 0 ? 'Fotografías: ${_fotosLib.length} de liberación, ${_fotosObs.length} de observación (se envían después de guardar)\n' : ''}\n'
                   'Datos de la solicitud verificados con el servidor hace un momento: sin cambios.\n'
                   'Se escribirá en el Excel original.'),
               actions: [
@@ -161,11 +180,26 @@ class _LiberarScreenState extends State<LiberarScreen> {
         return;
       case DesenlaceLiberacion.registrada:
         final x = r.respuesta!;
-        await _alerta('Liberación registrada',
-            '${x.message}\n\nEstado escrito: ${x.estado}${x.omitidos.isEmpty ? '' : '\nNotas: ${x.omitidos.join('; ')}'}', true);
-        if (mounted) Navigator.of(context).pop();
+        // v1.8 · Confirmación BREVE (sin ventana): el registro ya está verificado y escrito en el Excel.
+        final nFotos = await _encolarFotos(x.idOperacion);
+        if (!mounted) return;
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+          backgroundColor: verdeComesa,
+          duration: const Duration(seconds: 4),
+          content: Row(children: [
+            const Icon(Icons.check_circle, color: Colors.white),
+            const SizedBox(width: 10),
+            Expanded(
+              child: Text('Registrada: ${x.estado}${x.omitidos.isEmpty ? '' : ' (${x.omitidos.length} nota/s)'}'
+                  '${nFotos > 0 ? ' · $nFotos foto(s) enviándose' : ''}',
+                  style: const TextStyle(color: Colors.white, fontWeight: FontWeight.w700)),
+            ),
+          ]),
+        ));
+        Navigator.of(context).pop();
       case DesenlaceLiberacion.registradaConAlerta:
         final x = r.respuesta!;
+        await _encolarFotos(x.idOperacion);   // quedó escrita: sus fotos también se envían
         await _alerta('Registrada con alerta: revise con PCP',
             '${x.message}\n\n(Código: ${x.code})\n\nLa liberación quedó escrita en el Excel. PCP modificó datos de esta solicitud '
                 'en el mismo momento; el sistema lo registró y envió una alerta, sin revertir nada.',
@@ -221,6 +255,7 @@ class _LiberarScreenState extends State<LiberarScreen> {
             false);
       case DesenlaceLiberacion.recuperada:
         final x = r.respuesta!;
+        await _encolarFotos(x.idOperacion);
         await _alerta('Operación completada',
             '${x.message}\n\nLa liberación interrumpida quedó completada y enlazada a esta operación '
                 '(${x.idOperacion.length > 8 ? x.idOperacion.substring(0, 8) : x.idOperacion}).',
@@ -229,6 +264,35 @@ class _LiberarScreenState extends State<LiberarScreen> {
       case DesenlaceLiberacion.errorEnvio:
         await _alerta('Error de conexión', '${r.error}\n\nNo se confirmó la escritura. Actualice y verifique antes de reintentar.', false);
     }
+  }
+
+  /// v1.8 · Guarda las fotos en la carpeta privada de la app y las pone en la cola de envío, enlazadas al ID de
+  /// la operación que el backend acaba de registrar. Devuelve cuántas fotos quedaron en cola.
+  Future<int> _encolarFotos(String idOperacion) async {
+    if (idOperacion.isEmpty || s.id == null || (_fotosLib.isEmpty && _fotosObs.isEmpty)) return 0;
+    var n = 0;
+    try {
+      final base = Directory('${(await getApplicationDocumentsDirectory()).path}/evidencias');
+      await base.create(recursive: true);
+      for (final (tipo, fotos) in [(tipoLiberacion, _fotosLib), (tipoObservacion, _fotosObs)]) {
+        if (fotos.isEmpty) continue;
+        final rutas = <String>[];
+        for (var i = 0; i < fotos.length; i++) {
+          final f = File('${base.path}/${idOperacion}_${tipo}_${i + 1}.jpg');
+          await f.writeAsBytes(fotos[i], flush: true);
+          rutas.add(f.path);
+        }
+        await colaEvidencias.encolar(LoteEvidencia(
+            idOperacion: idOperacion, idRegistro: s.id!, tipo: tipo, codigo: d.val(s, 'CODIGO'), ot: d.val(s, 'OT'), rutas: rutas));
+        n += rutas.length;
+      }
+      unawaited(colaEvidencias.procesar(forzar: true));
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('El registro se guardó, pero las fotos no se pudieron preparar: $e')));
+      }
+    }
+    return n;
   }
 
   Future<void> _alerta(String t, String m, bool ok) => showDialog<void>(
@@ -245,8 +309,13 @@ class _LiberarScreenState extends State<LiberarScreen> {
   Widget build(BuildContext context) {
     final sol = _solicitada;
     final pendiente = sol == null ? null : sol - _n(_lib) - _n(_obs);
+    final libN = _n(_lib), obsN = _n(_obs);
+    final totalFotos = _fotosLib.length + _fotosObs.length;
     return Scaffold(
-      appBar: AppBar(title: const Text('Registrar liberación')),
+      appBar: AppBar(
+        title: const Text('Registrar liberación'),
+        bottom: _guardando ? const PreferredSize(preferredSize: Size.fromHeight(3), child: LinearProgressIndicator(minHeight: 3)) : null,
+      ),
       body: AbsorbPointer(
         absorbing: _guardando,
         child: Form(
@@ -345,12 +414,40 @@ class _LiberarScreenState extends State<LiberarScreen> {
               maxLength: 500,
               decoration: const InputDecoration(labelText: '6. Observaciones', prefixIcon: Icon(Icons.comment), alignLabelWithHint: true),
             ),
+            // v1.8 · 7. Evidencias fotográficas (opcional, máximo 5 por registro). Cada grupo va a su propio
+            // grupo de Telegram: liberación → Calidad Comesa 2026; observación → Evidencias de observaciones.
+            if (libN > 0 || obsN > 0) ...[
+              const SizedBox(height: 4),
+              Text('7. Fotografías (opcional · máx. $kMaxFotosRegistro por registro)', style: const TextStyle(fontWeight: FontWeight.w700)),
+              if (libN > 0)
+                SelectorFotos(
+                  titulo: 'Fotos de LIBERACIÓN',
+                  color: verdeComesa,
+                  fotos: _fotosLib,
+                  maximo: kMaxFotosRegistro - _fotosObs.length,
+                  onCambio: () => setState(() {}),
+                ),
+              if (obsN > 0)
+                SelectorFotos(
+                  titulo: 'Fotos de OBSERVACIÓN',
+                  color: rojo,
+                  fotos: _fotosObs,
+                  maximo: kMaxFotosRegistro - _fotosLib.length,
+                  onCambio: () => setState(() {}),
+                ),
+              if (totalFotos > 0)
+                const Padding(
+                  padding: EdgeInsets.only(top: 6),
+                  child: Text('Las fotos se envían después de guardar, en segundo plano. Si no hay señal, se reintentan solas.',
+                      style: TextStyle(fontSize: 12)),
+                ),
+            ],
             const SizedBox(height: 10),
             FilledButton.icon(
               icon: _guardando
                   ? const SizedBox(width: 22, height: 22, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white))
                   : const Icon(Icons.save),
-              label: Text(_guardando ? 'VERIFICANDO Y GUARDANDO…' : 'GUARDAR LIBERACIÓN'),
+              label: Text(_guardando ? 'GUARDANDO…' : 'GUARDAR LIBERACIÓN'),
               onPressed: _guardando ? null : _guardar,
             ),
           ]),

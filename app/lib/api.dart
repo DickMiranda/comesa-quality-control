@@ -80,15 +80,35 @@ class ApiClient {
     _clienteSync = null;
   }
 
+  /// v1.7: con backend 1.7.0 o posterior las lecturas viajan por POST (la clave no va en la URL,
+  /// que puede quedar en registros de red). Con un backend anterior se usa GET, como siempre.
+  bool postLecturas = false;
+
+  void _notarVersion(Map<String, dynamic> j) {
+    final v = '${j['version'] ?? j['backend'] ?? ''}';
+    if (v.isNotEmpty) postLecturas = versionAlMenos(v, '1.7.0');
+  }
+
   Future<Map<String, dynamic>> _get(Map<String, String> params, {http.Client? cliente}) async {
     if (!cfg.configurado) {
       throw ApiException('SIN_CONFIG', 'Configure la URL del backend en Ajustes.');
+    }
+    if (postLecturas) {
+      final j = await _post(params, cliente: cliente);
+      if (j['ok'] != true && j['code'] == 'ACCION_DESCONOCIDA') {
+        postLecturas = false; // el backend volvió a una versión anterior: se sigue por GET
+      } else {
+        _notarVersion(j);
+        return j;
+      }
     }
     final uri = Uri.parse(cfg.url).replace(queryParameters: {...params, 'key': cfg.key, 'app': kAppVersion, 'ins': cfg.instalacion});
     final c = cliente ?? http.Client();
     try {
       final resp = await c.get(uri).timeout(_timeout);
-      return _parse(resp);
+      final j = await _parse(resp);
+      _notarVersion(j);
+      return j;
     } finally {
       if (cliente == null) c.close();
     }
@@ -113,25 +133,25 @@ class ApiClient {
   }
 
   /// Apps Script responde a POST con una redirección 302; el resultado se lee con GET.
-  Future<Map<String, dynamic>> _post(Map<String, dynamic> body) async {
+  Future<Map<String, dynamic>> _post(Map<String, dynamic> body, {http.Client? cliente, Duration timeout = _timeout}) async {
     if (!cfg.configurado) {
       throw ApiException('SIN_CONFIG', 'Configure la URL del backend en Ajustes.');
     }
-    final client = http.Client();
+    final client = cliente ?? http.Client();
     try {
       final req = http.Request('POST', Uri.parse(cfg.url))
         ..followRedirects = false
         ..headers['Content-Type'] = 'text/plain; charset=utf-8'
         ..body = jsonEncode({...body, 'key': cfg.key, 'app': kAppVersion, 'ins': cfg.instalacion});
-      var resp = await http.Response.fromStream(await client.send(req).timeout(_timeout));
+      var resp = await http.Response.fromStream(await client.send(req).timeout(timeout));
       if (resp.statusCode >= 300 && resp.statusCode < 400) {
         final loc = resp.headers['location'];
         if (loc == null) throw ApiException('RED', 'Respuesta de redirección sin destino.');
-        resp = await client.get(Uri.parse(loc)).timeout(_timeout);
+        resp = await client.get(Uri.parse(loc)).timeout(timeout);
       }
       return _parse(resp);
     } finally {
-      client.close();
+      if (cliente == null) client.close();
     }
   }
 
@@ -248,9 +268,49 @@ class ApiClient {
     return (j, t.elapsedMilliseconds);
   }
 
+  /// v1.8 · Sube las fotografías (JPG en base64) de UNA operación ya registrada. El backend las envía al grupo
+  /// de Telegram que corresponde al tipo y las indexa. Idempotente por idOperacion + tipo. Devuelve el JSON
+  /// sin lanzar excepción (la cola decide si reintenta según el código).
+  Future<Map<String, dynamic>> subirEvidencias({
+    required String idOperacion,
+    required String idRegistro,
+    required String tipo,
+    required List<String> fotosBase64,
+  }) =>
+      _post({'action': 'subirEvidencias', 'idOperacion': idOperacion, 'id': idRegistro, 'tipo': tipo, 'fotos': fotosBase64},
+          timeout: const Duration(seconds: 150));
+
+  /// v1.8 · Galería: índice de evidencias con filtros y paginación (sin imágenes).
+  Future<Map<String, dynamic>> getEvidencias(Map<String, String> filtros) async {
+    final f = Map<String, String>.from(filtros)..removeWhere((k, v) => v.trim().isEmpty);
+    final j = await _post({'action': 'evidencias', ...f});
+    _check(j);
+    return j;
+  }
+
+  /// v1.8 · Una fotografía (miniatura o grande), recuperada de Telegram por el backend.
+  Future<Uint8List> getFotoEvidencia(String idFoto, {bool mini = false}) async {
+    final j = await _post({'action': 'fotoEvidencia', 'idFoto': idFoto, 'tam': mini ? 'mini' : 'grande'},
+        timeout: const Duration(seconds: 60));
+    _check(j);
+    return base64Decode('${j['b64']}');
+  }
+
   Future<List<String>> setInspectores(List<String> nombres) async {
     final j = await _post({'action': 'setInspectores', 'inspectores': nombres});
     _check(j);
     return (j['inspectores'] as List).map((e) => '$e').toList();
   }
+}
+
+
+/// v1.7 · ¿La versión [v] («1.7.0», «1.10.2») es igual o posterior a [minima]?
+bool versionAlMenos(String v, String minima) {
+  List<int> p(String x) => x.split('.').map((e) => int.tryParse(RegExp(r'\d+').stringMatch(e) ?? '') ?? 0).toList();
+  final a = p(v), b = p(minima);
+  for (var i = 0; i < 3; i++) {
+    final x = i < a.length ? a[i] : 0, y = i < b.length ? b[i] : 0;
+    if (x != y) return x > y;
+  }
+  return true;
 }

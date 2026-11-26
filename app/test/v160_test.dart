@@ -37,21 +37,21 @@ const valoresReales = {
   'montaje ': Categoria.metalmecanica,
   'Montaje ': Categoria.metalmecanica,
   'montaje': Categoria.metalmecanica,
-  'Terceros': Categoria.sinClasificar,
-  'Modeleria': Categoria.sinClasificar,
-  'Modeleria ': Categoria.sinClasificar,
+  'Terceros': Categoria.excluida,
+  'Modeleria': Categoria.fundicion,
+  'Modeleria ': Categoria.fundicion,
   '': Categoria.sinClasificar,
-  'maestranza': Categoria.sinClasificar,
-  'Maestranza': Categoria.sinClasificar,
+  'maestranza': Categoria.metalmecanica,
+  'Maestranza': Categoria.metalmecanica,
   'Despacho': Categoria.sinClasificar,
-  'Acabados': Categoria.sinClasificar,
-  'Torneria': Categoria.sinClasificar,
+  'Acabados': Categoria.fundicion,
+  'Torneria': Categoria.metalmecanica,
   'Compra': Categoria.sinClasificar,
-  'Montaje: liberar 3pm': Categoria.sinClasificar,
-  'Terceros - Pre mecanizado': Categoria.sinClasificar,
-  'Almacen': Categoria.sinClasificar,
-  'Mestranza': Categoria.sinClasificar,
-  'Mecanizado': Categoria.sinClasificar,
+  'Montaje: liberar 3pm': Categoria.metalmecanica,
+  'Terceros - Pre mecanizado': Categoria.excluida,
+  'Almacen': Categoria.excluida,
+  'Mestranza': Categoria.metalmecanica,
+  'Mecanizado': Categoria.metalmecanica,
   'Marub': Categoria.sinClasificar,
 };
 
@@ -73,15 +73,15 @@ void main() {
     });
 
     test('sin palabras sueltas: coincidencias parciales quedan SIN CLASIFICAR', () {
-      for (final v in ['Fundición', 'Montaje soldado', 'Pre montaje', 'Acabados fundición extra', 'Mecanizado', 'Fundicion acabados']) {
+      for (final v in ['Fundición', 'Montaje soldado', 'Pre montaje', 'Acabados fundición extra', 'Mecanizado CNC', 'Fundicion acabados']) {
         expect(clasificarProceso(v), Categoria.sinClasificar, reason: v);
       }
     });
 
     test('las palabras clave de CONFIG ya no clasifican', () {
       final d = SheetData.fromJson(hoja([
-        ['20/11', '08:00', 'A', 'C', '1', 'Modeleria', '', '', '', ''],
-        ['20/11', '08:00', 'B', 'C', '1', 'Terceros - Pre mecanizado', '', '', '', ''],
+        ['20/11', '08:00', 'A', 'C', '1', 'Moldeo', '', '', '', ''],
+        ['20/11', '08:00', 'B', 'C', '1', 'Pre mecanizado', '', '', '', ''],
       ]));
       expect(d.filas.map((s) => s.categoria), everyElement(Categoria.sinClasificar));
     });
@@ -100,7 +100,7 @@ void main() {
     test('pendientes por proceso y TODAS = suma exacta (sin duplicar ni perder)', () {
       final d = datos();
       final c = contarPorProceso(pendientesValidas(d));
-      expect([c.fundicion, c.metalmecanica, c.sinClasificar, c.todas], [30, 5, 2, 37]);
+      expect([c.fundicion, c.metalmecanica, c.sinClasificar, c.todas], [31, 5, 1, 37]);
       expect(c.todas, pendientesValidas(d).length);
       expect(c.todas, d.contar(EstadoQC.pendiente), reason: 'todas las filas de prueba están completas');
     });
@@ -118,8 +118,8 @@ void main() {
 
     test('el filtro de listas usa la misma clasificación', () {
       final d = datos();
-      expect(Filtro(estado: EstadoQC.pendiente, categoria: Categoria.fundicion).aplicar(d).length, 30);
-      expect(Filtro(estado: EstadoQC.pendiente, categoria: Categoria.sinClasificar).aplicar(d).length, 2);
+      expect(Filtro(estado: EstadoQC.pendiente, categoria: Categoria.fundicion).aplicar(d).length, 31);
+      expect(Filtro(estado: EstadoQC.pendiente, categoria: Categoria.sinClasificar).aplicar(d).length, 1);
       // La búsqueda por OT se combina con el proceso.
       expect(Filtro(texto: 'M3', categoria: Categoria.metalmecanica).aplicar(d).single.fila, 35);
       expect(Filtro(texto: 'M3', categoria: Categoria.fundicion).aplicar(d), isEmpty);

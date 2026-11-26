@@ -98,6 +98,8 @@ class SyncEngine {
     this.alCambiar,
     this.listo,
     this.alTerminar,
+    this.enHorario,
+    this.hastaHorario,
     this.intervalo = const Duration(seconds: 60),
     this.esperaInicial = const Duration(seconds: 5),
     this.esperaMaxima = const Duration(minutes: 5),
@@ -117,6 +119,10 @@ class SyncEngine {
 
   /// v1.5.1: resultado de cada consulta (no se llama si se canceló). Solo para medir.
   final void Function(bool ok, {bool completo, bool critico})? alTerminar;
+  /// v1.7: fuera del horario de detección no se programan consultas periódicas; la próxima queda
+  /// para el inicio del horario. Las consultas pedidas (abrir, volver, deslizar, push) no se bloquean.
+  final bool Function()? enHorario;
+  final Duration Function()? hastaHorario;
   final Duration intervalo, esperaInicial, esperaMaxima;
   final DateTime Function() reloj;
 
@@ -183,6 +189,10 @@ class SyncEngine {
     if (!_visible || _detenido) {
       proximoIntento = null;
       return;
+    }
+    if (d > Duration.zero && enHorario != null && !enHorario!()) {
+      final h = hastaHorario?.call() ?? intervalo;
+      if (h > d) d = h;
     }
     proximoIntento = reloj().add(d);
     _timer = Timer(d, () => unawaited(sincronizar()));

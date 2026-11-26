@@ -27,7 +27,8 @@ class MockSheet {
   setFrozenRows(n) { this.frozen = n; }
   getLastRow() { for (let r = this.g.length; r >= 1; r--) if (this.g[r - 1].some(x => (x.s !== '' && x.s != null) || x.f)) return r; return 0; }
   getLastColumn() { let m = 0; this.g.forEach(row => row.forEach((x, i) => { if ((x.s !== '' && x.s != null) || x.f) m = Math.max(m, i + 1); })); return m; }
-  getMaxRows() { return this.g.length; }
+  getMaxRows() { return Math.max(this.g.length, 3000); }
+  getProtections() { return (this.prots || []).slice(); }
   cell(r, c) { while (this.g.length < r) this.g.push([]); const row = this.g[r - 1]; while (row.length < c) row.push(blank()); return row[c - 1]; }
   getRange(r, c, nr, nc) { return new MockRange(this, r, c, nr || 1, nc || 1); }
   appendRow(vals) { this.getRange(this.getLastRow() + 1, 1, 1, vals.length).setValues([vals]); }
@@ -51,7 +52,12 @@ class MockRange {
   setValue(v) { this.setValues([[v]]); return this; }
   setValues(vals) {
     if (vals.length !== this.nr || vals[0].length !== this.nc) throw new Error('dimensiones');
-    this.map((x, r, c) => { const v = vals[r - this.r][c - this.c]; x.v = v; x.s = v == null ? '' : String(v); x.f = ''; });
+    this.map((x, r, c) => {
+      const v = vals[r - this.r][c - this.c];
+      // Como Sheets: un texto que empieza con «=» se escribe como FÓRMULA (la misma fórmula conserva su resultado).
+      if (typeof v === 'string' && v.charAt(0) === '=') { if (x.f !== v) { x.f = v; x.s = '(calc)'; } x.rt = null; return; }
+      x.v = v; x.s = v == null ? '' : String(v); x.f = ''; x.rt = null;
+    });
     this.log('setValues'); return this;
   }
   setFormulaR1C1(f) { const x = this.sh.cell(this.r, this.c); x.f = r1c1ToA1(f, this.r, this.c); x.s = '(calc)'; this.log('setFormulaR1C1'); return this; }
@@ -63,10 +69,30 @@ class MockRange {
     }
     return null;
   }
+  setRichTextValue(rt) { const x = this.sh.cell(this.r, this.c); x.v = rt.text; x.s = rt.text; x.f = ''; x.rt = rt; this.log('setRichTextValue'); return this; }
+  getRichTextValue() { const x = this.sh.cell(this.r, this.c); return x.rt ? x.rt : richSimple(x.s == null ? '' : String(x.s)); }
+  protect() { const p = new MockProtection(this); (this.sh.prots = this.sh.prots || []).push(p); return p; }
+  getRow() { return this.r; } getColumn() { return this.c; } getNumColumns() { return this.nc; } getNumRows() { return this.nr; } getLastRow() { return this.r + this.nr - 1; }
   canEdit() { return !(this.sh.protegidas || []).some(c => c >= this.c && c < this.c + this.nc); }
   clear() { throw new Error('PROHIBIDO: clear()'); }
   clearContent() { throw new Error('PROHIBIDO: clearContent()'); }
   deleteCells() { throw new Error('PROHIBIDO: deleteCells()'); }
+}
+function richSimple(text) { return { text, runs: [], getText: () => text, getRuns: () => [{ getLinkUrl: () => null }] }; }
+class MockRich {
+  constructor() { this.text = ''; this.links = []; this.styles = []; }
+  setText(t) { this.text = t; return this; }
+  setLinkUrl(a, b, u) { this.links.push({ a, b, u }); return this; }
+  setTextStyle(a, b, st) { this.styles.push({ a, b, st }); return this; }
+  build() { const t = this; return { text: t.text, links: t.links, styles: t.styles, getText: () => t.text,
+    getRuns: () => t.links.map(l => ({ getLinkUrl: () => l.u, getText: () => t.text.slice(l.a, l.b) })).concat([{ getLinkUrl: () => null }]) }; }
+}
+class MockProtection {
+  constructor(rg) { this.rg = rg; this.desc = ''; this.warn = false; }
+  setDescription(d) { this.desc = d; return this; } getDescription() { return this.desc; }
+  setWarningOnly(w) { this.warn = w; return this; } isWarningOnly() { return this.warn; }
+  getRange() { return this.rg; } setRange(r) { this.rg = r; return this; }
+  remove() { this.rg.sh.prots = this.rg.sh.prots.filter(p => p !== this); }
 }
 class MockSS {
   constructor(id, name, sheets) { this.id = id; this.name = name; this.sheets = sheets; }
@@ -129,9 +155,46 @@ function driveMock(url, o) {
   return resp(405, null);
 }
 
+/* Telegram Bot API simulada: dos chats (supergrupo y grupo básico), errores programables, historial de envíos. */
+let TG_SENT = [], TG_FAIL = [], TG_CHATS = {}, TG_MSG = 1000, TG_FILES = {}, TG_TOKEN = '123456:SECRETO-DE-PRUEBA';
+function tgReset() {
+  TG_SENT = []; TG_FAIL = []; TG_MSG = 1000; TG_FILES = {};
+  TG_CHATS = { '-1003286835867': { type: 'supergroup', title: 'Calidad Comesa 2026' }, '-5411486368': { type: 'group', title: 'EVIDENCIAS DE OBSERVACIONES – COMESA' } };
+}
+function telegramMock(url, o) {
+  const resp = (code, obj) => ({ getResponseCode: () => code, getContentText: () => JSON.stringify(obj), getBlob: () => ({ getBytes: () => obj.__bytes }) });
+  const mFile = url.match(/\/file\/bot([^/]+)\/(.+)$/);
+  if (mFile) { if (mFile[1] !== TG_TOKEN) return resp(401, {}); const f = TG_FILES[mFile[2]]; return f ? { getResponseCode: () => 200, getBlob: () => ({ getBytes: () => f }) } : resp(404, {}); }
+  const m = url.match(/\/bot([^/]+)\/(\w+)$/);
+  if (!m || m[1] !== TG_TOKEN) return resp(401, { ok: false, error_code: 401, description: 'Unauthorized' });
+  const metodo = m[2], p = o.payload || {};
+  if (TG_FAIL.length) { const f = TG_FAIL.shift(); if (f === 'red') throw new Error('Address unavailable: https://api.telegram.org/bot' + TG_TOKEN + '/x');
+    return resp(f.code, Object.assign({ ok: false, error_code: f.code, description: f.desc || 'error' }, f.parameters ? { parameters: f.parameters } : {})); }
+  if (metodo === 'getMe') return resp(200, { ok: true, result: { username: 'COMESA_Liberaciones_Bot' } });
+  const chat = TG_CHATS[String(p.chat_id)];
+  if (metodo === 'getChat') return chat ? resp(200, { ok: true, result: chat }) : resp(400, { ok: false, error_code: 400, description: 'Bad Request: chat not found' });
+  if (metodo === 'getFile') { const ex = Object.keys(TG_FILES).find(k => k.endsWith(p.file_id)); return ex ? resp(200, { ok: true, result: { file_path: ex } }) : resp(400, { ok: false, error_code: 400, description: 'Bad Request: invalid file_id' }); }
+  if (!chat) return resp(400, { ok: false, error_code: 400, description: 'Bad Request: chat not found' });
+  if (chat.migrado) return resp(400, { ok: false, error_code: 400, description: 'Bad Request: group chat was upgraded to a supergroup chat', parameters: { migrate_to_chat_id: chat.migrado } });
+  const foto = (blob) => { const id = 'F' + (++TG_MSG); TG_FILES['photos/' + id + 'G'] = blob.bytes; TG_FILES['photos/' + id + 'M'] = blob.bytes.slice(0, 50);
+    return [{ file_id: id + 'm90', width: 90, height: 60 }, { file_id: id + 'M', width: 320, height: 240 }, { file_id: id + 'G', width: 1280, height: 960 }]; };
+  if (metodo === 'sendPhoto') { const msg = { message_id: ++TG_MSG, chat: { id: p.chat_id }, caption: p.caption, photo: foto(p.photo) }; TG_SENT.push({ metodo, chat: String(p.chat_id), caption: p.caption, n: 1, blobs: [p.photo] }); return resp(200, { ok: true, result: msg }); }
+  if (metodo === 'sendMediaGroup') {
+    const media = JSON.parse(p.media); const msgs = media.map((it, i) => ({ message_id: ++TG_MSG, chat: { id: p.chat_id }, caption: it.caption, photo: foto(p[it.media.replace('attach://', '')]) }));
+    TG_SENT.push({ metodo, chat: String(p.chat_id), caption: media[0].caption, n: media.length, blobs: media.map(it => p[it.media.replace('attach://', '')]) });
+    return resp(200, { ok: true, result: msgs });
+  }
+  return resp(404, { ok: false, error_code: 404, description: 'Not Found' });
+}
+tgReset();
+
 function makeContext(opts) {
   DRIVE = {}; DRIVE_OPS = []; MAILS = []; MAIL_OK = false;
   WRITES.length = 0; CACHE = {}; TRIGGERS = []; TRIG_CREADOS = 0; ORIG = buildOriginal(); FILES = { [TEST_ID]: ORIG, [ORIG_ID]: ORIG }; PROPS = {}; FCM_SENT = [];
+  // v1.7: los recordatorios de pendientes ≥ 48 h salen a las 08:00 y 14:00 de Lima. Para que las pruebas
+  // no dependan de la hora en que se ejecutan, el turno actual se marca como ya enviado.
+  { const l = new Date(Date.now() - 5 * 3600000); const h = l.getUTCHours();
+    if (h === 8 || h === 14) PROPS.RECORDATORIO_TURNO = l.toISOString().slice(0, 10) + '-' + h; }
   const toBytes = b => Array.from(b).map(x => (x > 127 ? x - 256 : x));
   const fmt = (d, tz, f) => {
     const t = new Date(d.getTime() - 5 * 3600 * 1000); const p = n => String(n).padStart(2, '0');
@@ -145,10 +208,12 @@ function makeContext(opts) {
       openById: id => { ABIERTOS.push(id); if (!FILES[id]) throw new Error('No existe ' + id); return FILES[id]; },
       create: name => { const id = 'NEW' + Object.keys(FILES).length; const ss = new MockSS(id, name, [new MockSheet('Hoja 1', [], [], id)]); FILES[id] = ss;
         DRIVE[id] = { id, name, mimeType: 'application/vnd.google-apps.spreadsheet', parents: ['root'], trashed: false, createdTime: new Date().toISOString(), quotaBytesUsed: '250000' }; return ss; },
-      flush: () => {}, DataValidationCriteria: { VALUE_IN_LIST: 'VALUE_IN_LIST' }
+      flush: () => {}, DataValidationCriteria: { VALUE_IN_LIST: 'VALUE_IN_LIST' },
+      newRichTextValue: () => new MockRich(), ProtectionType: { RANGE: 'RANGE' },
+      newTextStyle: () => { const st = {}; const b = { setForegroundColor: c => { st.color = c; return b; }, setUnderline: u => { st.underline = u; return b; }, build: () => st }; return b; }
     },
     PropertiesService: { getScriptProperties: () => ({ getProperty: k => (k in PROPS ? PROPS[k] : null), setProperty: (k, v) => { PROPS[k] = String(v); }, deleteProperty: k => { delete PROPS[k]; }, setProperties: o => { Object.keys(o).forEach(k => { PROPS[k] = String(o[k]); }); }, getKeys: () => Object.keys(PROPS) }) },
-    LockService: { getScriptLock: () => ({ tryLock: () => true, releaseLock: () => {} }) },
+    LockService: { getScriptLock: () => ({ tryLock: () => true, releaseLock: () => {} }), getUserLock: () => ({ tryLock: () => true, releaseLock: () => {} }) },
     CacheService: { getScriptCache: () => ({
       get: k => (k in CACHE ? CACHE[k] : null), put: (k, v) => { CACHE[k] = String(v); }, remove: k => { delete CACHE[k]; },
       putAll: o => { Object.keys(o).forEach(k => { if (String(o[k]).length > 100000) throw new Error('valor > 100KB'); CACHE[k] = String(o[k]); }); },
@@ -159,11 +224,17 @@ function makeContext(opts) {
       computeDigest: (a, s) => toBytes(Array.isArray(s) ? crypto.createHash(a).update(Buffer.from(s.map(x => x & 255))).digest() : crypto.createHash(a).update(s, 'utf8').digest()),
       formatDate: fmt,
       base64EncodeWebSafe: v => Buffer.from(typeof v === 'string' ? Buffer.from(v, 'utf8') : Buffer.from(v.map(x => x & 255))).toString('base64').replace(/\+/g, '-').replace(/\//g, '_'),
-      computeRsaSha256Signature: (s, k) => toBytes(crypto.sign('RSA-SHA256', Buffer.from(s), k))
+      computeRsaSha256Signature: (s, k) => toBytes(crypto.sign('RSA-SHA256', Buffer.from(s), k)),
+      computeHmacSha256Signature: (v, k) => toBytes(crypto.createHmac('sha256', k).update(v, 'utf8').digest()),
+      base64Decode: s => { if (!/^[A-Za-z0-9+/=\s]*$/.test(s)) throw new Error('base64 inválido'); return toBytes(Buffer.from(s, 'base64')); },
+      base64Encode: v => Buffer.from(v.map(x => x & 255)).toString('base64'),
+      newBlob: (bytes, mime, name) => ({ bytes, mime, name, getBytes: () => bytes, getName: () => name }),
+      sleep: () => {}
     },
     UrlFetchApp: {
       fetch: (url, o) => {
         if (url.includes('/drive/v3/')) return driveMock(url, o || {});
+        if (url.includes('api.telegram.org')) return telegramMock(url, o || {});
         if (url.includes('oauth2')) {
           const jwt = o.payload.assertion.split('.');
           const ok = crypto.verify('RSA-SHA256', Buffer.from(jwt[0] + '.' + jwt[1]), crypto.createPublicKey(PEM), Buffer.from(jwt[2], 'base64url'));
@@ -211,9 +282,15 @@ const ALLOWED_HEADERS = ['CANTIDAD LIBERADA', 'CANTIDAD OBSERVADA', 'ESTADO', 'F
 function assertOnlyWhitelist(label) {
   const sh = sheet2026();
   const bad = origWrites().filter(w => {
-    if (w.sheet !== '2026' || w.nr !== 1 || w.nc !== 1 || w.r < 2) return true;
-    const h = String(sh.cell(1, w.c).s).replace(/\s+/g, ' ').trim().toUpperCase();
-    return !ALLOWED_HEADERS.includes(h) || (h === 'PESO LIBERADO' && w.m !== 'setFormulaR1C1');
+    if (w.sheet !== '2026' || w.nr !== 1 || w.r < 2) return true;
+    // v1.8: bloque de una fila (setValues) solo si TODAS sus columnas están en la lista blanca; la fórmula de PESO se
+    // reescribe idéntica (se comprueba aparte). Celda suelta: igual que antes.
+    for (let c = w.c; c < w.c + w.nc; c++) {
+      const h = String(sh.cell(1, c).s).replace(/\s+/g, ' ').trim().toUpperCase();
+      if (!ALLOWED_HEADERS.includes(h)) return true;
+      if (h === 'PESO LIBERADO' && w.nc === 1 && w.m !== 'setFormulaR1C1') return true;
+    }
+    return false;
   });
   ok(bad.length === 0, label + ': todas las escrituras están en la lista blanca (' + origWrites().length + ' operaciones)');
   if (bad.length) console.log(bad);
@@ -350,7 +427,7 @@ const addRow = (ot, cod, cant) => {
 };
 const rowA = addRow('0598-2026', '1106-200-R', 3);
 G.revisarNuevasSolicitudes();
-ok(FCM_SENT.length === 1 && FCM_SENT[0].notification.title === 'NUEVA SOLICITUD DE LIBERACIÓN' && FCM_SENT[0].notification.body.startsWith('OT 0598-2026 · Ítem 1 · 1106-200-R') && FCM_SENT[0].topic === 'nuevas_solicitudes',
+ok(FCM_SENT.length === 1 && FCM_SENT[0].notification.title === 'ALERTA DE LIBERACIÓN' && FCM_SENT[0].notification.body.startsWith('COD: 1106-200-R   OT: 0598-2026') && FCM_SENT[0].topic === 'nuevas_solicitudes',
   'Notificación: "' + (FCM_SENT[0] && FCM_SENT[0].notification.title + ': ' + FCM_SENT[0].notification.body) + '"');
 const m0 = FCM_SENT[0] || {};
 ok(m0.android && m0.android.notification.channel_id === 'nuevas_solicitudes' && m0.android.priority === 'HIGH' && m0.android.notification.icon === 'ic_stat_comesa',
@@ -603,10 +680,13 @@ console.log('\n[12] v1.3.0: hora de detección, notificación completa, escaneo 
   const fA = nuevaFila({ 1: '20/11', 2: '16:00', 3: 'C. Suarez', 4: '0700-2026', 5: '22', 6: '1106-114-R', 7: 'CHUTE DE CARGA', 8: 'CLIENTE X', 10: '2', 13: 'Montaje' });
   N.revisarNuevasSolicitudes();
   const m = FCM_SENT[FCM_SENT.length - 1];
-  ok(m && m.notification.title === 'NUEVA SOLICITUD DE LIBERACIÓN', 'Título: NUEVA SOLICITUD DE LIBERACIÓN');
+  ok(m && m.notification.title === 'ALERTA DE LIBERACIÓN', 'Título (v1.8 compacto): ALERTA DE LIBERACIÓN');
   console.log('      ' + (m ? m.notification.body.split('\n').join('\n      ') : ''));
-  ok(m && m.notification.body === 'OT 0700-2026 · Ítem 22 · 1106-114-R\nCHUTE DE CARGA\nSolicitado por: C. Suarez\nExcel: 20/11 16:00 · Detectado: 20/11 16:35 (+35 min)',
-    'Cuerpo con OT, ítem, código, descripción, solicitante, hora del Excel y hora de detección (+35 min)');
+  const lin = m ? m.notification.body.split('\n') : [];
+  ok(m && lin[0] === 'COD: 1106-114-R   OT: 0700-2026' && lin.includes('SOLICITADO: C. Suarez') &&
+     lin[lin.length - 1] === 'EXCEL: 20/11 16:00   DETECTADO: 20/11 16:35 (+35 min)' && !m.notification.body.includes('CHUTE DE CARGA') &&
+     lin.every(l => /^(COD|UBICACIÓN|SOLICITADO|EXCEL): /.test(l)) && m.data.ubicacion !== undefined,
+    'Cuerpo compacto: solo código, OT, ubicación, solicitante, hora del Excel y hora de detección (+35 min); sin descripción');
   ok(m && m.data.fechaExcel === '20/11' && m.data.horaExcel === '16:00' && m.data.detectado === '2026-11-20 16:35:00' && m.data.retrasoMin === '35' &&
      m.data.item === '22' && m.data.solicitadoPor === 'C. Suarez' && m.data.tipo === 'nueva' && m.data.id,
     'Datos FCM: ambas horas por separado + retraso + id para abrir el detalle');
@@ -1009,6 +1089,269 @@ console.log('\n[17] v1.5.0: escaneo optimizado, horario de avisos, cuota adaptat
   ok(WRITES.filter(w => w.ss === 'ORIG').length === 0, 'Ninguna escritura en el Excel original en todo el escenario');
 }
 
+console.log('\n[22] v1.8 · Evidencias fotográficas: Telegram (dos destinos), índice FOTOS, enlace en OBS, página web');
+{
+  const jpg = (n, tam) => { const b = crypto.randomBytes(tam || 2000); b[0] = 0xFF; b[1] = 0xD8; b[2] = 0xFF; b[3] = 0xE0 + (n % 10); return b.toString('base64'); };
+  const fresh = () => { tgReset(); const G = makeContext(); G.instalar(); PROPS.TELEGRAM_BOT_TOKEN = TG_TOKEN; return G; };
+  const svcDe = () => crypto.createHmac('sha256', PROPS.APP_KEY).update('COMESA-EVIDENCIAS-WEB-v1').digest('hex');
+  const web = (G, body) => JSON.parse(G.doPost({ postData: { contents: JSON.stringify(Object.assign({ svc: svcDe() }, body)) } }).s);
+  const fotosIdx = () => { const sh = FILES[PROPS.AUX_ID].getSheetByName('FOTOS'); return sh ? sh.g.slice(1).filter(r => r[0] && r[0].v).map(r => r.map(x => x && x.v != null ? String(x.v) : '')) : []; };
+  const C = n => ['ID_FOTO', 'ID_REGISTRO', 'ID_OPERACION', 'TIPO', 'CODIGO', 'OT', 'UBICACION', 'PROCESO', 'OBSERVACION', 'FECHA', 'INSPECTOR', 'CHAT_ID', 'MESSAGE_ID', 'FILE_ID', 'FILE_ID_MINI', 'ORDEN', 'ESTADO', 'ENLACE_EXCEL', 'DETALLE'].indexOf(n);
+  const liberar = (G, fila, lib, obs, nota) => { const d = get(G, { action: 'data' }), row = d.filas.find(f => f.fila === fila && f.id);
+    return { d, row, r: post(G, liberarBody(d, row, lib, obs, { observacion: nota || '' })) }; };
+  const LIBCHAT = '-1003286835867', OBSCHAT = '-5411486368';
+
+  let G = fresh();
+  const a = liberar(G, 2724, 1, 0, '');
+  const F = a.d.campos, cod = a.row.v[F.CODIGO], ot = a.row.v[F.OT];
+  let w0 = origWrites().length;
+  let r = post(G, { action: 'subirEvidencias', idOperacion: a.r.idOperacion, id: a.row.id, tipo: 'LIBERACION', fotos: [jpg(1), jpg(2), jpg(3)] });
+  ok(a.r.ok && r.ok && !r.duplicado && r.enviadas === 3 && TG_SENT.length === 1 && TG_SENT[0].metodo === 'sendMediaGroup' && TG_SENT[0].n === 3 && TG_SENT[0].chat === LIBCHAT,
+    'Liberación con 3 fotos → UN álbum de 3 en «Calidad Comesa 2026» (' + LIBCHAT + ')');
+  ok(TG_SENT[0].caption === 'COD ' + cod + ' OT: ' + ot + ' 1 UND', 'Mensaje EXACTO de liberación: «' + TG_SENT[0].caption + '» (sin descripción, fecha, nombre ni estado)');
+  let fx = fotosIdx();
+  ok(fx.length === 3 && fx.every((x, i) => x[C('ID_OPERACION')] === a.r.idOperacion && x[C('ID_REGISTRO')] === a.row.id && x[C('TIPO')] === 'LIBERACION' &&
+     x[C('CHAT_ID')] === LIBCHAT && x[C('MESSAGE_ID')] && x[C('FILE_ID')] && x[C('FILE_ID_MINI')] && x[C('ORDEN')] === String(i + 1) && x[C('ESTADO')] === 'DISPONIBLE' && x[C('ENLACE_EXCEL')] === 'NO_APLICA') &&
+     fx[0][C('CODIGO')] === cod && fx[0][C('OT')] === ot,
+    'Índice FOTOS: 3 filas con ID de registro y de operación, tipo, COD, OT, chat_id, message_id, file_id (y miniatura), orden 1-2-3 y DISPONIBLE');
+  ok(origWrites().length === w0, 'Subir fotos de una liberación NO escribe en el Excel PCP');
+  r = post(G, { action: 'subirEvidencias', idOperacion: a.r.idOperacion, id: a.row.id, tipo: 'LIBERACION', fotos: [jpg(1), jpg(2), jpg(3)] });
+  ok(r.ok && r.duplicado && TG_SENT.length === 1 && fotosIdx().length === 3, 'Reintento con el mismo ID de operación → «duplicado», 0 envíos nuevos, índice sin duplicar');
+  r = post(G, { action: 'subirEvidencias', idOperacion: a.r.idOperacion, id: a.row.id, tipo: 'OBSERVACION', fotos: [jpg(4)] });
+  ok(!r.ok && r.code === 'TIPO_NO_CORRESPONDE' && TG_SENT.length === 1, 'Fotos de OBSERVACIÓN para una operación sin cantidad observada → rechazadas (no se mezclan los flujos)');
+
+  // Observación con nota «Sin pieza»: grupo de evidencias, enlace PENDIENTE hasta que exista la página
+  const b = liberar(G, 2722, 0, 1, 'Sin pieza');
+  const ubic = b.row.v[F.UBICACION] || '—';
+  w0 = origWrites().length;
+  r = post(G, { action: 'subirEvidencias', idOperacion: b.r.idOperacion, id: b.row.id, tipo: 'OBSERVACION', fotos: [jpg(5), jpg(6)] });
+  ok(b.r.ok && r.ok && TG_SENT.length === 2 && TG_SENT[1].chat === OBSCHAT && TG_SENT[1].n === 2 &&
+     TG_SENT[1].caption === 'OBSERVACIÓN DE CALIDAD\nCOD: ' + b.row.v[F.CODIGO] + '\nOT: ' + b.row.v[F.OT] + '\nUBICACIÓN: ' + ubic,
+    'Observación con 2 fotos → solo al grupo de EVIDENCIAS (' + OBSCHAT + ', tipo «group»): «' + TG_SENT[1].caption.replace(/\n/g, ' / ') + '»');
+  ok(TG_SENT.filter(t => t.chat === LIBCHAT).every(t => /^COD .+ OT: .+ UND$/.test(t.caption)) && TG_SENT.filter(t => t.chat === OBSCHAT).every(t => t.caption.startsWith('OBSERVACIÓN DE CALIDAD')),
+    'Sin cruces: cada grupo recibió solo su tipo de mensaje');
+  ok(r.enlaceExcel === 'PENDIENTE' && origWrites().length === w0, 'Sin página publicada aún → enlace PENDIENTE y 0 escrituras en el Excel');
+
+  // Página web: registro de la URL con la clave de servicio (derivada; no es la APP_KEY)
+  let rw = JSON.parse(G.doPost({ postData: { contents: JSON.stringify({ svc: 'x', action: 'webRegistrarUrl', url: 'https://script.google.com/macros/s/ABC/exec' }) } }).s);
+  ok(rw.code === 'CLAVE_INVALIDA' && !PROPS.EVIDENCIAS_URL, 'Clave de servicio incorrecta → rechazada');
+  ok(JSON.parse(G.doPost({ postData: { contents: JSON.stringify({ key: PROPS.APP_KEY, action: 'webRegistrarUrl', url: 'https://script.google.com/macros/s/ABC/exec' }) } }).s).code === 'CLAVE_INVALIDA',
+    'La clave de la app NO sirve como clave de servicio de la página');
+  rw = web(G, { action: 'webRegistrarUrl', url: 'https://evil.example/x' });
+  ok(rw.code === 'URL_INVALIDA', 'Solo se acepta una URL de Apps Script (…/macros/s/<id>/exec)');
+  const URL_EV = 'https://script.google.com/macros/s/AKfyEVIDENCIAS/exec';
+  rw = web(G, { action: 'webRegistrarUrl', url: URL_EV });
+  ok(rw.ok && PROPS.EVIDENCIAS_URL === URL_EV, 'URL de la página registrada en el backend');
+  w0 = origWrites().length;
+  G.reiniciarMemo_(); G.tareasEvidencias_(G.getConfig_(), () => false);
+  const sh = sheet2026(), celda = sh.cell(2722, F.OBS + 1);
+  const linkUrl = celda.rt && celda.rt.links[0] && celda.rt.links[0].u;
+  ok(celda.s === 'Sin pieza\n📷 VER EVIDENCIA FOTOGRÁFICA' && linkUrl === URL_EV + '?r=' + encodeURIComponent(b.row.id) &&
+     celda.rt.links[0].a === 'Sin pieza\n'.length && celda.rt.styles[0].st.underline === true && celda.rt.styles[0].st.color === '#1155CC',
+    'Columna U: «Sin pieza» se conserva y debajo «📷 VER EVIDENCIA FOTOGRÁFICA» en azul subrayado, enlazado por ID de registro (no código ni fila)');
+  const wsEnl = origWrites().slice(w0);
+  ok(wsEnl.length === 1 && wsEnl[0].m === 'setRichTextValue' && wsEnl[0].c === F.OBS + 1 && wsEnl[0].r === 2722 && fotosIdx().filter(x => x[C('TIPO')] === 'OBSERVACION').every(x => x[C('ENLACE_EXCEL')] === 'ESCRITO'),
+    'El enlace escribe SOLO la celda OBS de esa fila (1 operación) y el índice queda ESCRITO');
+  assertOnlyWhitelist('Evidencias');
+  G.tareasEvidencias_(G.getConfig_(), () => false);
+  ok(origWrites().length === w0 + 1, 'Idempotente: la tarea periódica no vuelve a escribir un enlace existente');
+  let d = get(G, { action: 'data' }), rowB = d.filas.find(f => f.id === b.row.id);
+  ok(rowB.v[F.OBS] === 'Sin pieza', 'La app recibe la observación original («Sin pieza»), sin la línea del enlace');
+
+  // Nueva liberación del mismo registro: el enlace se conserva
+  let rr = post(G, liberarBody(d, rowB, 1, 1, { observacion: 'Sin pieza' }));
+  ok(rr.ok && celda.s === 'Sin pieza\n📷 VER EVIDENCIA FOTOGRÁFICA' && celda.rt && celda.rt.links.length === 1, 'Liberación posterior con la misma nota → la celda OBS (y su enlace) no se toca');
+  d = get(G, { action: 'data' }); rowB = d.filas.find(f => f.id === b.row.id);
+  rr = post(G, liberarBody(d, rowB, 1, 1, { observacion: 'Inclusiones NM' }));
+  ok(rr.ok && celda.s === 'Inclusiones NM\n📷 VER EVIDENCIA FOTOGRÁFICA' && celda.rt.links[0].u === URL_EV + '?r=' + encodeURIComponent(b.row.id),
+    'Cambio de nota → nueva observación + el MISMO enlace del registro');
+
+  // PCP ordena/mueve filas: el enlace viaja con la celda y el ID sigue resolviendo el registro correcto
+  const tmp = sh.g[2721]; sh.g[2721] = sh.g[2719]; sh.g[2719] = tmp;   // filas 2722 ↔ 2720
+  d = get(G, { action: 'data' }); const movida = d.filas.find(f => f.id === b.row.id);
+  rw = web(G, { action: 'webRegistro', r: b.row.id, email: 'pcp@comesa.com.pe' });
+  ok(movida && movida.fila === 2720 && sh.cell(2720, F.OBS + 1).s.endsWith('📷 VER EVIDENCIA FOTOGRÁFICA') && rw.ok && rw.encontrado &&
+     rw.registro.codigo === b.row.v[F.CODIGO] && rw.registro.ot === b.row.v[F.OT] && rw.registro.observacion === 'Inclusiones NM' && rw.fotos.length === 2,
+    'PCP mueve la fila (2722 → 2720): el enlace se mueve con la celda y la página muestra el registro correcto (COD, OT, observación, 2 fotos)');
+  ok(rw.registro.proceso !== undefined && rw.registro.ubicacion !== undefined && rw.fotos.every(f => f.tipo === 'OBSERVACION'),
+    'La página recibe proceso, ubicación, observación, fecha y las fotografías del registro');
+
+  // Acceso institucional
+  rw = web(G, { action: 'webRegistro', r: b.row.id, email: 'alguien@gmail.com' });
+  ok(!rw.ok && rw.code === 'NO_AUTORIZADO', 'Cuenta ajena a @comesa.com.pe → NO_AUTORIZADO (y queda en LOG)');
+  rw = web(G, { action: 'webRegistro', r: b.row.id, email: '' });
+  ok(!rw.ok && rw.code === 'NO_AUTORIZADO', 'Sin sesión identificada → NO_AUTORIZADO');
+  rw = web(G, { action: 'webRegistro', r: b.row.id, email: 'x@comesa.com.pe.evil.com' });
+  ok(!rw.ok && rw.code === 'NO_AUTORIZADO', 'Dominio falso («@comesa.com.pe.evil.com») → NO_AUTORIZADO');
+  G.setConfig_('EVIDENCIAS_PERMITIDOS', 'jefe.pcp@gmail.com');
+  rw = web(G, { action: 'webRegistro', r: b.row.id, email: 'Jefe.PCP@gmail.com' });
+  ok(rw.ok && rw.encontrado, 'Correo adicional autorizado en CONFIG (EVIDENCIAS_PERMITIDOS) → acceso');
+  rw = web(G, { action: 'webRegistro', r: 'NO-EXISTE', email: 'pcp@comesa.com.pe' });
+  ok(rw.ok && !rw.encontrado && rw.fotos.length === 0, 'Registro sin fotografías → la página informa «sin evidencias» (no muestra datos ajenos)');
+
+  // Fotografías reales recuperadas desde Telegram por el backend
+  const idF = fotosIdx().find(x => x[C('TIPO')] === 'OBSERVACION')[C('ID_FOTO')];
+  const fg = web(G, { action: 'webFoto', r: b.row.id, idFoto: idF, email: 'pcp@comesa.com.pe' });
+  const fm = web(G, { action: 'webFoto', r: b.row.id, idFoto: idF, tam: 'mini', email: 'pcp@comesa.com.pe' });
+  const blobs = TG_SENT[1].blobs.map(x => Buffer.from(x.bytes.map(y => y & 255)).toString('base64'));
+  ok(fg.ok && fg.b64 === blobs[0] && fm.ok && fm.b64.length < fg.b64.length, 'webFoto: la imagen grande es EXACTAMENTE la enviada a Telegram (getFile + descarga en el backend); la miniatura es otra versión');
+  const fm2 = web(G, { action: 'webFoto', r: b.row.id, idFoto: idF, tam: 'mini', email: 'pcp@comesa.com.pe' });
+  ok(fm2.ok && fm2.cache === true, 'Miniatura en caché (segunda consulta sin ir a Telegram)');
+  const idLib = fotosIdx().find(x => x[C('TIPO')] === 'LIBERACION')[C('ID_FOTO')];
+  rw = web(G, { action: 'webFoto', r: b.row.id, idFoto: idLib, email: 'pcp@comesa.com.pe' });
+  ok(!rw.ok && rw.code === 'FOTO_NO_ENCONTRADA', 'Una foto de OTRO registro no se entrega por el enlace de este registro');
+  rw = web(G, { action: 'webFoto', r: b.row.id, idFoto: idF, email: 'otro@gmail.com' });
+  ok(!rw.ok && rw.code === 'NO_AUTORIZADO', 'webFoto sin autorización → NO_AUTORIZADO');
+  const ga = post(G, { action: 'evidencias', tipo: 'OBSERVACION' }), gl = post(G, { action: 'evidencias', q: cod }), gt = post(G, { action: 'evidencias', tam: 1, pagina: 2 });
+  ok(ga.ok && ga.total === 1 && ga.items[0].fotos.length === 2 && ga.items[0].tipo === 'OBSERVACION' && gl.items.some(i => i.tipo === 'LIBERACION' && i.fotos.length === 3) &&
+     gt.items.length === 1 && gt.total === 2, 'Galería (app): filtros por tipo y código/OT, agrupado por operación, paginación');
+  const ap = post(G, { action: 'fotoEvidencia', idFoto: idLib, tam: 'mini' });
+  ok(ap.ok && ap.b64.length > 10, 'App: fotoEvidencia devuelve la miniatura desde Telegram vía backend');
+
+  // El token NUNCA aparece en respuestas ni en registros
+  const LOGT = FILES[PROPS.AUX_ID].getSheetByName('LOG').g.map(r => r.map(x => x && x.s).join('|')).join('\n');
+  const RESP = JSON.stringify([r, rw, fg, fm, ga, gl, ap, post(G, { action: 'diagnostico' })]);
+  ok(!LOGT.includes(TG_TOKEN) && !RESP.includes(TG_TOKEN) && !LOGT.includes('SECRETO') && !RESP.includes('SECRETO'), 'El token del bot no aparece en ninguna respuesta (app ni página) ni en LOG');
+
+  // Errores, reintentos, migración y deduplicación ante fallos
+  {
+    let G2 = fresh();
+    let c = liberar(G2, 2724, 1, 0, '');
+    TG_FAIL = [{ code: 429, desc: 'Too Many Requests: retry after 1', parameters: { retry_after: 1 } }, { code: 502, desc: 'Bad Gateway' }];
+    r = post(G2, { action: 'subirEvidencias', idOperacion: c.r.idOperacion, id: c.row.id, tipo: 'LIBERACION', fotos: [jpg(7)] });
+    ok(r.ok && TG_SENT.length === 1 && TG_SENT[0].metodo === 'sendPhoto' && /3 intento/.test(fotosIdx()[0][C('DETALLE')]), '429 y 502 → reintentos controlados y envío correcto (1 foto = sendPhoto, 3 intentos)');
+    G2 = fresh(); c = liberar(G2, 2724, 1, 0, '');
+    TG_FAIL = [{ code: 500 }, { code: 500 }, { code: 500 }];
+    r = post(G2, { action: 'subirEvidencias', idOperacion: c.r.idOperacion, id: c.row.id, tipo: 'LIBERACION', fotos: [jpg(8)] });
+    ok(!r.ok && r.code === 'TELEGRAM_ERROR' && TG_SENT.length === 0 && fotosIdx().length === 0 && !Object.keys(PROPS).some(k => k.startsWith('EVID_ENV_')),
+      'Telegram caído (3×500) → TELEGRAM_ERROR, nada en el índice, sin marca pendiente (la app reintenta)');
+    r = post(G2, { action: 'subirEvidencias', idOperacion: c.r.idOperacion, id: c.row.id, tipo: 'LIBERACION', fotos: [jpg(8)] });
+    ok(r.ok && TG_SENT.length === 1 && fotosIdx().length === 1, 'Reintento posterior → enviado una sola vez');
+    G2 = fresh(); c = liberar(G2, 2724, 1, 0, '');
+    TG_FAIL = ['red', 'red', 'red'];
+    r = post(G2, { action: 'subirEvidencias', idOperacion: c.r.idOperacion, id: c.row.id, tipo: 'LIBERACION', fotos: [jpg(8)] });
+    const lg = FILES[PROPS.AUX_ID].getSheetByName('LOG').g.map(x => x.map(y => y && y.s).join('|')).join('\n');
+    ok(!r.ok && !JSON.stringify(r).includes(TG_TOKEN) && !lg.includes(TG_TOKEN) && lg.includes('<TOKEN>'), 'Error de red cuyo mensaje contiene la URL con el token → se registra como <TOKEN>');
+
+    G2 = fresh(); c = liberar(G2, 2724, 1, 0, '');
+    const realGuardar = G2.guardarFotos_; G2.guardarFotos_ = () => { throw new Error('base auxiliar no disponible'); };
+    r = post(G2, { action: 'subirEvidencias', idOperacion: c.r.idOperacion, id: c.row.id, tipo: 'LIBERACION', fotos: [jpg(9), jpg(10)] });
+    G2.guardarFotos_ = realGuardar;
+    const r2 = post(G2, { action: 'subirEvidencias', idOperacion: c.r.idOperacion, id: c.row.id, tipo: 'LIBERACION', fotos: [jpg(9), jpg(10)] });
+    ok(r.code === 'INDICE_NO_GUARDADO' && r2.ok && TG_SENT.length === 1 && fotosIdx().length === 2,
+      'Fotos enviadas pero índice caído → el reintento escribe el índice SIN volver a enviar a Telegram (1 solo álbum)');
+
+    G2 = fresh(); c = liberar(G2, 2722, 0, 1, 'Desviación dimensional');
+    TG_CHATS[OBSCHAT].migrado = '-1009876543210'; TG_CHATS['-1009876543210'] = { type: 'supergroup', title: 'EVIDENCIAS DE OBSERVACIONES – COMESA' };
+    r = post(G2, { action: 'subirEvidencias', idOperacion: c.r.idOperacion, id: c.row.id, tipo: 'OBSERVACION', fotos: [jpg(11)] });
+    ok(r.ok && TG_SENT.length === 1 && TG_SENT[0].chat === '-1009876543210' && PROPS.TG_CHAT_OBSERVACIONES === '-1009876543210' && (PROPS.TG_CHAT_LIBERACIONES || LIBCHAT) === LIBCHAT &&
+       logs2(null, 'TELEGRAM_MIGRADO') === 1, 'Grupo de observaciones convertido en supergrupo → se detecta, se actualiza SOLO TG_CHAT_OBSERVACIONES y se envía al nuevo ID');
+
+    G2 = fresh(); delete PROPS.TELEGRAM_BOT_TOKEN; c = liberar(G2, 2724, 1, 0, '');
+    r = post(G2, { action: 'subirEvidencias', idOperacion: c.r.idOperacion, id: c.row.id, tipo: 'LIBERACION', fotos: [jpg(12)] });
+    PROPS.TELEGRAM_BOT_TOKEN = TG_TOKEN;
+    const r3 = post(G2, { action: 'subirEvidencias', idOperacion: c.r.idOperacion, id: c.row.id, tipo: 'LIBERACION', fotos: [jpg(12)] });
+    ok(r.code === 'TELEGRAM_NO_CONFIGURADO' && r3.ok && TG_SENT.length === 1, 'Sin token → TELEGRAM_NO_CONFIGURADO (cola en el teléfono); con token → se envía');
+
+    r = post(G2, { action: 'subirEvidencias', idOperacion: c.r.idOperacion, id: c.row.id, tipo: 'LIBERACION', fotos: [1, 2, 3, 4, 5, 6].map(i => jpg(i)) });
+    const rNoJpg = post(G2, { action: 'subirEvidencias', idOperacion: c.r.idOperacion, id: c.row.id, tipo: 'LIBERACION', fotos: [Buffer.from('PNGxxxx').toString('base64')] });
+    const rOp = post(G2, { action: 'subirEvidencias', idOperacion: '11111111-2222-3333-4444-555555555555', id: c.row.id, tipo: 'LIBERACION', fotos: [jpg(1)] });
+    const rOtro = post(G2, { action: 'subirEvidencias', idOperacion: c.r.idOperacion, id: 'OTRO-ID', tipo: 'LIBERACION', fotos: [jpg(1)] });
+    ok(r.code === 'FOTOS_INVALIDAS' && rNoJpg.code === 'FOTO_NO_JPG' && rOp.code === 'OPERACION_NO_ENCONTRADA' && rOtro.code === 'REGISTRO_NO_CORRESPONDE' && TG_SENT.length === 1,
+      'Validaciones: más de 5 fotos, no-JPG, operación inexistente o de otra solicitud → rechazadas, nada enviado');
+    G2 = fresh(); c = liberar(G2, 2724, 1, 0, '');
+    r = post(G2, { action: 'subirEvidencias', idOperacion: c.r.idOperacion, id: c.row.id, tipo: 'LIBERACION', fotos: [1, 2, 3, 4, 5].map(i => jpg(i, 3000)) });
+    ok(r.ok && TG_SENT[0].n === 5 && fotosIdx().map(x => x[C('ORDEN')]).join() === '1,2,3,4,5', '5 fotos (máximo) → un álbum de 5 en orden');
+
+    // Registro mixto (liberado y observado): cada lote a su grupo
+    G2 = fresh(); c = liberar(G2, 2722, 1, 1, 'Inclusiones NM');
+    const rl = post(G2, { action: 'subirEvidencias', idOperacion: c.r.idOperacion, id: c.row.id, tipo: 'LIBERACION', fotos: [jpg(1)] });
+    const ro = post(G2, { action: 'subirEvidencias', idOperacion: c.r.idOperacion, id: c.row.id, tipo: 'OBSERVACION', fotos: [jpg(2), jpg(3)] });
+    ok(rl.ok && ro.ok && TG_SENT.length === 2 && TG_SENT[0].chat === LIBCHAT && / 1 UND$/.test(TG_SENT[0].caption) && TG_SENT[1].chat === OBSCHAT && TG_SENT[1].n === 2,
+      'Registro mixto: fotos de liberación → Calidad; fotos de observación → Evidencias (sin mezclar)');
+
+    // Diagnóstico remoto de Telegram (sin enviar mensajes)
+    G2.setConfig_('PROBAR_TELEGRAM', 'SI'); G2.reiniciarMemo_();
+    G2.tareasEvidencias_(G2.getConfig_(), k => k === 'PROBAR_TELEGRAM');
+    const cfgSh = FILES[PROPS.AUX_ID].getSheetByName('CONFIG').g.map(x => x.map(y => y && y.s));
+    const pt = (cfgSh.find(x => x[0] === 'PROBAR_TELEGRAM') || [])[1] || '';
+    ok(/^HECHO .*@COMESA_Liberaciones_Bot \| LIB: supergroup · Calidad Comesa 2026 .* \| OBS: group · EVIDENCIAS/.test(pt) && TG_SENT.length === 2,
+      'CONFIG PROBAR_TELEGRAM=SI → getMe/getChat: LIB «supergroup», OBS «group», sin enviar mensajes');
+  }
+
+  // Protección de columnas N–U (modo advertencia) y conservación de liberaciones
+  {
+    let G3 = fresh();
+    G3.tareasEvidencias_(G3.getConfig_(), () => false);
+    const prots = sheet2026().getProtections();
+    const Fz = get(G3, { action: 'data' }).campos;
+    ok(prots.length === 1 && prots[0].isWarningOnly() && prots[0].getRange().getColumn() === Fz.CANT_LIB + 1 && prots[0].getRange().getNumColumns() === Fz.OBS - Fz.CANT_LIB + 1 &&
+       prots[0].getRange().getRow() === 2 && /COMESA QC · Columnas de Calidad \(N–U\)/.test(prots[0].getDescription()),
+      'Protección de N–U en modo ADVERTENCIA (no bloquea a PCP ni impide ordenar): ' + prots[0].getDescription());
+    PROPS.PROT_CALIDAD_DIA = 'ayer'; G3.tareasEvidencias_(G3.getConfig_(), () => false);
+    ok(sheet2026().getProtections().length === 1, 'Idempotente: no duplica la protección');
+    PROPS.PROT_CALIDAD_DIA = 'ayer'; G3.setConfig_('PROTEGER_COLUMNAS_CALIDAD', 'NO'); G3.reiniciarMemo_(); G3.tareasEvidencias_(G3.getConfig_(), () => false);
+    ok(sheet2026().getProtections().length === 0, 'CONFIG PROTEGER_COLUMNAS_CALIDAD=NO → se retira (solo la de COMESA QC)');
+
+    G3 = fresh();
+    const c = liberar(G3, 2724, 1, 0, '');
+    const Fc = c.d.campos, w1 = origWrites().length;
+    ok(G3.verificarConservacion_(Date.now()).length === 0, 'Conservación: liberación presente en el Excel → sin alerta');
+    PROPS.CONSERV_ULT = '0';
+    const x = sheet2026().cell(2724, Fc.CANT_LIB + 1); x.v = ''; x.s = '';         // PCP pega encima de la fila (caso 2850)
+    const y = sheet2026().cell(2724, Fc.LIB_POR + 1); y.v = ''; y.s = '';
+    const perd = G3.verificarConservacion_(Date.now());
+    ok(perd.length === 1 && perd[0] === c.r.idOperacion && logs2(null, 'LIBERACION_NO_CONSERVADA') === 1 && origWrites().length === w1,
+      'PCP borra/pega sobre la liberación → LIBERACION_NO_CONSERVADA con la operación ' + c.r.idOperacion.slice(0, 8) + ' (sin corregir nada)');
+    PROPS.CONSERV_ULT = '0';
+    ok(G3.verificarConservacion_(Date.now()).length === 0 && logs2(null, 'LIBERACION_NO_CONSERVADA') === 1, 'La misma pérdida se informa una sola vez');
+  }
+
+  // v1.8.1 · Hallazgo de revisión (Codex P2): la conservación revisaba solo las últimas 300 filas de HISTORIAL.
+  // Ahora lee hacia atrás por bloques TODO lo registrado en las 48 h.
+  {
+    const G4 = fresh();
+    const hs = () => FILES[PROPS.AUX_ID].getSheetByName('HISTORIAL');
+    const isoLima = ms => new Date(ms - 5 * 3600000).toISOString().slice(0, 19);
+    // 1) Una operación de hace 72 h con un ID inexistente: FUERA de la ventana, no debe revisarse.
+    hs().appendRow([isoLima(Date.now() - 72 * 3600000), 'ID-VIEJO-INEXISTENTE', '9', 'OT', 'C', '', '1', '1', '0', '2026-11-23', '08:00', 'X', '', 'Liberado', '{}', 'OK',
+      'Operación 00000000-aaaa-bbbb-cccc-000000000001 · antigua']);
+    // 2) Dos liberaciones reales (las más antiguas de la ventana).
+    const A = liberar(G4, 2724, 1, 0, ''), B = liberar(G4, 2722, 1, 0, '');
+    // 3) 1 200 operaciones OK más recientes, todas CONSERVADAS (copian el estado actual de filas reales liberadas).
+    const dd = get(G4, { action: 'data' }), Fd = dd.campos;
+    const liberadas = dd.filas.filter(f => f.id && f.v[Fd.LIB_POR] && f.v[Fd.CANT_LIB] && f.id !== A.row.id && f.id !== B.row.id).slice(0, 120);
+    for (let i = 0; i < 1200; i++) {
+      const f = liberadas[i % liberadas.length];
+      hs().appendRow([isoLima(Date.now() - 60000), f.id, String(f.fila), f.v[Fd.OT], f.v[Fd.CODIGO], '', f.v[Fd.CANT], f.v[Fd.CANT_LIB], f.v[Fd.CANT_OBS],
+        '2026-11-26', '10:00', f.v[Fd.LIB_POR], '', f.v[Fd.ESTADO], '{}', 'OK', 'Operación ' + crypto.randomUUID() + ' · relleno']);
+    }
+    const enVentana = hs().g.slice(1).filter(r => r[0] && String(r[0].v) >= isoLima(Date.now() - 48 * 3600000)).length;
+    ok(enVentana > 300 && liberadas.length >= 50, 'Escenario: ' + enVentana + ' operaciones en las últimas 48 h (> 300), las 2 por verificar son las MÁS ANTIGUAS de la ventana');
+    PROPS.CONSERV_ULT = '0';
+    ok(G4.verificarConservacion_(Date.now()).length === 0 && logs2(null, 'LIBERACION_NO_CONSERVADA') === 0,
+      'Todo conservado → 0 alertas (la operación de hace 72 h con ID inexistente queda fuera de la ventana)');
+    // 4) PCP sobrescribe la liberación A y ELIMINA la fila de B.
+    const w0 = origWrites().length, sh = sheet2026();
+    const ca = sh.cell(2724, Fd.CANT_LIB + 1); ca.v = ''; ca.s = '';
+    const pa = sh.cell(2724, Fd.LIB_POR + 1); pa.v = ''; pa.s = '';
+    sh.g.splice(2722 - 1, 1);                                             // fila de B eliminada por PCP
+    const lecturas = []; const origGV = MockRange.prototype.getValues;
+    MockRange.prototype.getValues = function () { if (this.sh.name === 'HISTORIAL' && this.nc > 1) lecturas.push(this.nr); return origGV.apply(this, arguments); };
+    PROPS.CONSERV_ULT = '0';
+    let perd;
+    try { perd = G4.verificarConservacion_(Date.now()); } finally { MockRange.prototype.getValues = origGV; }
+    ok(perd.length === 2 && perd.includes(A.r.idOperacion) && perd.includes(B.r.idOperacion) && logs2(null, 'LIBERACION_NO_CONSERVADA') === 2,
+      'Con 1 200 operaciones posteriores se detectan AMBAS: liberación sobrescrita (A) y fila eliminada (B) (con el límite de 300 se omitían)');
+    const det = FILES[PROPS.AUX_ID].getSheetByName('LOG').g.filter(r => r[1] && r[1].v === 'LIBERACION_NO_CONSERVADA').map(r => String(r[2].v));
+    ok(det.some(t => t.includes(A.r.idOperacion) && /muestra liberada «»/.test(t)) && det.some(t => t.includes(B.r.idOperacion) && /no se encontró la fila|ya no se encuentra/.test(t)),
+      'El LOG distingue la sobrescrita (valores actuales vacíos) de la eliminada (fila no encontrada)');
+    ok(lecturas.length >= 3 && lecturas.length <= 4 && lecturas.every(n => n <= 500),
+      'Lectura por bloques: ' + lecturas.length + ' lecturas de HISTORIAL de hasta 500 filas (' + lecturas.join(' + ') + '), se detiene al salir de la ventana');
+    ok(origWrites().length === w0, 'La verificación no escribe en el Excel PCP');
+  }
+}
+
 console.log('\n[10] Auditoría estática del código');
 const forbidden = ['.clear(', 'clearContent', 'clearFormat', 'clearDataValidations', 'deleteRow', 'deleteColumn', 'deleteSheet', 'deleteCells', 'insertColumn', 'insertRow', 'moveRows', 'moveColumns', 'setTrashed', 'removeFile', '.trash(', 'replaceAllWith', 'createTextFinder', 'copyValuesToRange', 'copyFormatToRange', '.moveTo(', 'DriveApp'];
 const codeNoComments = CODE.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/.*$/gm, '');
@@ -1017,7 +1360,7 @@ ok(hits.length === 0, 'Sin operaciones de borrado/limpieza/inserción en el cód
 { // .sort( solo sobre ARREGLOS en memoria (nunca Range.sort): todas las apariciones están en funciones de cálculo/listado
   const L = codeNoComments.split('\n'); const fnDe2 = i => { for (let j = i; j >= 0; j--) { const m = L[j].match(/^function ([A-Za-z0-9_]+)\s*\(/); if (m) return m[1]; } return '?'; };
   const fns = [...new Set(L.map((l, i) => /\.sort\(/.test(l) ? fnDe2(i) : null).filter(Boolean))];
-  ok(fns.every(f => ['calcularDashboard_', 'syncRegistry_'].includes(f)) && !/getRange\([^)]*\)\.sort/.test(codeNoComments), '.sort( solo en arreglos en memoria (' + fns.join(', ') + '); ningún Range.sort');
+  ok(fns.every(f => ['calcularDashboard_', 'syncRegistry_', 'operacionesPendientes_', 'apiEvidencias_', 'rutaWebEvidencias_'].includes(f)) && !/getRange\([^)]*\)\.sort/.test(codeNoComments), '.sort( solo en arreglos en memoria (' + fns.join(', ') + '); ningún Range.sort');
   const papelera = [...new Set(L.map((l, i) => /trashed:\s*true/.test(l) ? fnDe2(i) : null).filter(Boolean))];
   const ret = CODE.slice(CODE.indexOf('function aplicarRetencion_('), CODE.indexOf('\nfunction ', CODE.indexOf('function aplicarRetencion_(') + 10));
   ok(papelera.join() === 'aplicarRetencion_' && /indexOf\(RESPALDO_PREFIJO\) !== 0 && f\.name\.indexOf\(PRUEBA_PREFIJO\) !== 0/.test(ret) && /f\.id === proteger/.test(ret),
@@ -1113,7 +1456,7 @@ console.log('\n[18] v1.6 · Etapa 2: verificación COMPLETA de PCP dentro del bl
   }
   // Ninguna escritura parcial en rechazos: todos los rechazos ocurren antes del primer setValue.
   const ap = CODE.slice(CODE.indexOf('function apiLiberar_('), CODE.indexOf('\nfunction ', CODE.indexOf('function apiLiberar_(') + 10));
-  const primeraEscritura = ap.indexOf("writeQcCell_(ctx, 'CANT_LIB'");
+  const primeraEscritura = ap.indexOf("escribirBloqueCalidad_(ctx, fila");
   const ultimoRechazo = Math.max(...['SOLICITUD_MODIFICADA', 'CONFLICTO', 'APP_DESACTUALIZADA', 'SOLICITUD_NO_ENCONTRADA', 'IDENTIFICACION_AMBIGUA', 'EXCEDE_SOLICITADO']
     .map(c => ap.lastIndexOf("'" + c + "'")));
   ok(primeraEscritura > 0 && ultimoRechazo < primeraEscritura, 'Todos los rechazos de apiLiberar_ están ANTES de la primera escritura (sin escrituras parciales)');
@@ -1179,23 +1522,27 @@ console.log('\n[20] v1.6 · Escrituras interrumpidas: bitácora con ID de operac
     try { return fn(); } finally { MockRange.prototype[m] = orig; }
   };
   const ids = new Set();
-  // Secuencia real de setValue en el original para 1 liberada, 0 observada, con nota: CANT_LIB, ESTADO, FECHA_LIB, HORA_LIB, LIB_POR, OBS
+  // v1.8 · Secuencia real en el original para 1 liberada, 0 observada, con nota: UNA llamada setValues con el bloque
+  // de Calidad (CANT_LIB, ESTADO, FECHA_LIB, HORA_LIB, LIB_POR; CANT_OBS sin cambio) y luego OBS (setValue).
   const ORDEN = ['CANT_LIB', 'ESTADO', 'FECHA_LIB', 'HORA_LIB', 'LIB_POR', 'OBS'];
-  for (let n = 1; n <= 6; n++) {
+  const ESCENARIOS = [{ m: 'setValues', esperadas: [], txt: 'el bloque de Calidad (1.ª llamada)' },
+                      { m: 'setValue', esperadas: ORDEN.slice(0, 5), txt: 'la celda OBS (2.ª llamada)' }];
+  ESCENARIOS.forEach((esc, idx) => {
+    const n = idx + 1;
     const G = makeContext(); G.instalar();
     const { d, row, body } = cuerpoFresco(G);
     const pcp0 = pcpDe(d, row), h0 = histRows().length, log0 = logs2(null, 'ESCRITURA_PARCIAL');
-    const r = conFallo(n, () => post(G, body));
+    const r = conFallo(1, () => post(G, body), esc.m);
     const hr = histRows(), nuevas = hr.slice(h0);
     const d2 = get(G, { action: 'data' }), row2 = d2.filas.find(f => f.id === row.id);
-    const esperadas = ORDEN.slice(0, n - 1);
+    const esperadas = esc.esperadas;
     ids.add(r.idOperacion);
     const codigo = n === 1 ? 'ESCRITURA_FALLIDA' : 'ESCRITURA_PARCIAL', resHist = n === 1 ? 'FALLIDA_SIN_ESCRITURA' : 'ESCRITURA_PARCIAL';
     ok(r.ok === false && r.code === codigo && UUID.test(r.idOperacion || '') &&
       JSON.stringify(r.celdasEscritas) === JSON.stringify(esperadas) &&
-      ORDEN.slice(n - 1).every(f => r.celdasNoEscritas.includes(f)) && r.celdasEscritas.every(f => !r.celdasNoEscritas.includes(f)) &&
+      ORDEN.filter(f => !esperadas.includes(f)).every(f => r.celdasNoEscritas.includes(f)) && r.celdasEscritas.every(f => !r.celdasNoEscritas.includes(f)) &&
       r.escrituraParcial === (n > 1) && r.escrita !== true,
-      'Fallo en la escritura ' + n + ' → ' + codigo + ' con ID ' + String(r.idOperacion).slice(0, 8) + '…, escritas [' + esperadas.join(', ') + '], no escritas [' + r.celdasNoEscritas.join(', ') + ']');
+      'Fallo en ' + esc.txt + ' → ' + codigo + ' con ID ' + String(r.idOperacion).slice(0, 8) + '…, escritas [' + esperadas.join(', ') + '], no escritas [' + r.celdasNoEscritas.join(', ') + ']');
     ok(nuevas.length === 1 && nuevas[0][iR] === resHist && nuevas[0][iD].startsWith('Operación ' + r.idOperacion) &&
       nuevas[0][iD].includes('No escritas: ') && logs2(null, n === 1 ? 'ESCRITURA_FALLIDA' : 'ESCRITURA_PARCIAL') === (n === 1 ? 1 : log0 + 1) && pcpDe(d2, row2) === pcp0,
       '   … 1 fila de HISTORIAL ' + resHist + ' identificada por el ID, LOG ' + codigo + ', columnas de PCP intactas');
@@ -1203,14 +1550,24 @@ console.log('\n[20] v1.6 · Escrituras interrumpidas: bitácora con ID de operac
       const c = cuerpoFresco(G), w0 = origWrites().length, rr = post(G, c.body);
       ok(rr.ok && origWrites().length > w0, '   … sin celdas escritas no queda nada pendiente: el registro posterior procede normalmente');
     }
+  });
+  ok(ids.size === 2, 'Cada operación recibe un ID único');
+  {
+    // La escritura del bloque es UNA llamada: nunca quedan escritas solo algunas de las columnas N–T.
+    const G = makeContext(); G.instalar();
+    const { body } = cuerpoFresco(G), w0 = origWrites().length;
+    const r = post(G, body), ws = origWrites().slice(w0).filter(w => w.m === 'setValues' || w.m === 'setValue');
+    const F0 = get(G, { action: 'data' }).campos;
+    ok(r.ok && ws.length === 2 && ws[0].m === 'setValues' && ws[0].nc === F0.LIB_POR - F0.CANT_LIB + 1 && ws[0].c === F0.CANT_LIB + 1 &&
+       ws[1].nc === 1 && ws[1].c === F0.OBS + 1,
+      'v1.8 · Escritura única: columnas ' + 'N–T en 1 llamada setValues (' + (ws[0] ? ws[0].nc : 0) + ' columnas) + OBS en otra; antes 6 llamadas');
   }
-  ok(ids.size === 6, 'Cada operación recibe un ID único (6 distintos)');
 
   // Recuperación controlada de una operación interrumpida en la 3.ª escritura (CANT_LIB y ESTADO ya escritos)
   {
     const G = makeContext(); G.instalar();
     const a = cuerpoFresco(G);
-    const r = conFallo(3, () => post(G, a.body));
+    const r = conFallo(1, () => post(G, a.body), 'setValue');   // v1.8: falla OBS → bloque N–T ya escrito
     const idOp = r.idOperacion;
     let w0 = origWrites().length, h0 = histRows().length;
     const r2 = post(G, a.body);                                   // el MISMO formulario, otra vez
@@ -1245,7 +1602,7 @@ console.log('\n[20] v1.6 · Escrituras interrumpidas: bitácora con ID de operac
     const a = cuerpoFresco(G);
     const realAct = G.actualizarHistorial_;
     G.actualizarHistorial_ = function () { throw new Error('Service Spreadsheets failed (base auxiliar, simulado)'); };
-    const r = conFallo(2, () => post(G, a.body));
+    const r = conFallo(1, () => post(G, a.body), 'setValue');
     G.actualizarHistorial_ = realAct;
     let fila = histRows().find(x => x[iD].startsWith('Operación ' + r.idOperacion));
     ok(r.code === 'ESCRITURA_PARCIAL' && fila && fila[iR] === 'EN_CURSO', 'Si falla también HISTORIAL, la operación queda EN_CURSO (no desaparece)');
@@ -1272,7 +1629,7 @@ console.log('\n[20] v1.6 · Escrituras interrumpidas: bitácora con ID de operac
     const a = cuerpoFresco(G);
     const orig = MockRange.prototype.getFormulas, w0 = origWrites().length;
     // Falla la relectura de verificación del paso 7, es decir, DESPUÉS de las escrituras en el original.
-    MockRange.prototype.getFormulas = function () { if (this.sh.ss === 'ORIG' && this.sh.name === '2026' && this.nc > 1 && origWrites().length - w0 >= 6) throw new Error('fallo al releer (simulado)'); return orig.apply(this, arguments); };
+    MockRange.prototype.getFormulas = function () { if (this.sh.ss === 'ORIG' && this.sh.name === '2026' && this.nc > 1 && origWrites().slice(w0).filter(w => w.m === 'setValues' || w.m === 'setValue').length >= 2) throw new Error('fallo al releer (simulado)'); return orig.apply(this, arguments); };
     let r; try { r = post(G, a.body); } finally { MockRange.prototype.getFormulas = orig; }
     ok(!r.ok && r.code === 'ESCRITURA_PARCIAL' && ORDEN.every(f => r.celdasEscritas.includes(f)) && r.celdasNoEscritas.length === 0,
       'Fallo en la verificación posterior → ESCRITURA_PARCIAL con todas las celdas escritas y ninguna pendiente (no se afirma OK)');
@@ -1295,6 +1652,77 @@ console.log('\n[20] v1.6 · Escrituras interrumpidas: bitácora con ID de operac
   }
 }
 
+console.log('\n[21] v1.7 · Seguridad y validaciones (números regionales, fechas reales, lecturas por POST, índice de operaciones)');
+{
+  const G = makeContext(); G.instalar();
+  const casos = [['1,922.00', 1922], ['1.922,50', 1922.5], ['1,5', 1.5], ['0,25', 0.25], ['12,345,678', 12345678], ['1,922', 1922],
+    ['1.922', 1.922], ['7', 7], ['', 0], [' 3 ', 3], ['-2,5', -2.5], [5, 5]];
+  ok(casos.every(([v, e]) => G.toNum_(v) === e) && isNaN(G.toNum_('abc')) && isNaN(G.toNum_('1,2,3')),
+    'toNum_: «1,922.00», «1.922,50», «1,5», «12,345,678», «1.922», vacío y texto no numérico');
+  const hoyL = new Date(Date.now() - 5 * 3600000).toISOString().slice(0, 10);
+  const pre = { key: PROPS.APP_KEY };
+  const codigo = f => { try { f(); return 'OK'; } catch (e) { return e.qcCode || String(e); } };
+  ok(codigo(() => G.validarFechaHoraReal_('2026-02-31', '10:00')) === 'FECHA_INVALIDA' &&
+     codigo(() => G.validarFechaHoraReal_('2026-11-20', '24:10')) === 'HORA_INVALIDA' &&
+     codigo(() => G.validarFechaHoraReal_('2099-01-01', '08:00')) === 'FECHA_FUTURA' &&
+     codigo(() => G.validarFechaHoraReal_('2026-11-20', '08:00')) === 'OK' &&
+     codigo(() => G.validarFechaHoraReal_(hoyL, '00:00')) === 'OK',
+    'Fecha/hora reales: 31/02 → FECHA_INVALIDA, 24:10 → HORA_INVALIDA, futura → FECHA_FUTURA, pasadas → OK');
+  const d = get(G, { action: 'data' });
+  const row = d.filas.find(f => f.fila === 2724 && f.id);
+  const HIST = () => FILES[PROPS.AUX_ID].getSheetByName('HISTORIAL');
+  const h0 = HIST().getLastRow(), w0 = origWrites().length;
+  const r1 = post(G, liberarBody(d, row, 1, 0, { fecha: '2026-02-31' }));
+  const r2 = post(G, liberarBody(d, row, 1, 0, { fecha: '2099-01-01' }));
+  ok(r1.code === 'FECHA_INVALIDA' && r2.code === 'FECHA_FUTURA' && HIST().getLastRow() === h0 && origWrites().length === w0,
+    'Liberación con fecha inexistente o futura → rechazada ANTES de escribir: 0 celdas, 0 filas en HISTORIAL (sin EN_CURSO huérfana)');
+
+  const rp = post(G, { action: 'ping' }), rc = post(G, { action: 'cambios', base: '' });
+  ok(rp.ok && rp.version === VER && rc.ok && Array.isArray(rc.filas), 'Lecturas por POST (sin clave en la URL): ping y cambios responden igual que por GET');
+  get(G, { action: 'cambios', base: '' });
+  const antes = 'EST_ULT' in CACHE;
+  const rk = JSON.parse(G.doPost({ postData: { contents: JSON.stringify({ key: 'mala', action: 'liberar' }) } }).s);
+  ok(antes && rk.code === 'CLAVE_INVALIDA' && 'EST_ULT' in CACHE, 'POST con clave inválida → CLAVE_INVALIDA y la caché compartida NO se invalida');
+  const rg = get(G, { action: 'cambios', base: '', key: 'mala' });
+  ok(rg.code === 'CLAVE_INVALIDA', 'GET con clave inválida → CLAVE_INVALIDA');
+
+  // Índice de operaciones abiertas: una operación interrumpida queda encontrable aunque haya 600 filas después.
+  const orig = MockRange.prototype.setValue; let k = 0;
+  MockRange.prototype.setValue = function () { if (this.sh.ss === 'ORIG' && this.sh.name === '2026' && ++k === 1) throw new Error('fallo simulado'); return orig.apply(this, arguments); };
+  const d2 = get(G, { action: 'data' }), row2 = d2.filas.find(f => f.fila === 2724 && f.id);
+  const ri = post(G, liberarBody(d2, row2, 1, 0, { observacion: 'índice' }));   // v1.8: falla OBS tras el bloque → parcial
+  MockRange.prototype.setValue = orig;
+  const idx1 = JSON.parse(PROPS.OPS_ABIERTAS || '{}');
+  const hs = HIST();
+  for (let i = 0; i < 600; i++) hs.appendRow(['2026-11-20T08:00:00', 'otra-' + i, '9', 'OT', 'C', '', '1', '1', '0', '2026-11-20', '08:00', 'X', '', 'Liberado', '{}', 'OK', 'Operación otra-' + i]);
+  const d3 = get(G, { action: 'data' }), row3 = d3.filas.find(f => f.id === row2.id);
+  const rb = post(G, liberarBody(d3, row3, 1, 0));
+  ok(ri.code === 'ESCRITURA_PARCIAL' && idx1[ri.idOperacion] && rb.code === 'OPERACION_INTERRUMPIDA_PENDIENTE' &&
+     (rb.operacionesPendientes || []).some(p => p.idOperacion === ri.idOperacion),
+    'Índice de operaciones abiertas: la operación interrumpida se encuentra con 600 filas posteriores en HISTORIAL (antes: solo últimas 500)');
+  const rr = post(G, Object.assign(liberarBody(d3, row3, 1, 0), { recuperaOperacion: ri.idOperacion }));
+  ok(rr.ok && !JSON.parse(PROPS.OPS_ABIERTAS || '{}')[ri.idOperacion], 'Al completarla queda RECUPERADA y sale del índice');
+  ok(!(PROPS.OPS_ABIERTAS && Object.keys(JSON.parse(PROPS.OPS_ABIERTAS)).length), 'Sin operaciones abiertas, el índice queda vacío');
+
+  // Revisión periódica: EN_CURSO fuera de las últimas 300 filas también se detecta.
+  const real = G.actualizarHistorial_; G.actualizarHistorial_ = () => { throw new Error('aux caída'); };
+  k = 0; MockRange.prototype.setValue = function () { if (this.sh.ss === 'ORIG' && this.sh.name === '2026' && ++k === 1) throw new Error('fallo simulado'); return orig.apply(this, arguments); };
+  const d4 = get(G, { action: 'data' }), row4 = d4.filas.find(f => f.id === row2.id);
+  const re = post(G, liberarBody(d4, row4, 1, 0, { observacion: 'segunda' }));
+  MockRange.prototype.setValue = orig; G.actualizarHistorial_ = real;
+  for (let i = 0; i < 350; i++) hs.appendRow(['2026-11-20T08:00:00', 'mas-' + i, '9', 'OT', 'C', '', '1', '1', '0', '2026-11-20', '08:00', 'X', '', 'Liberado', '{}', 'OK', 'Operación mas-' + i]);
+  const marcadas = G.revisarOperacionesEnCurso_(Date.now() + 11 * 60000);
+  const filaOp = hs.g.slice(1).map(r => r.map(x => x && x.v != null ? String(x.v) : '')).find(r => r[16].startsWith('Operación ' + re.idOperacion));
+  ok(marcadas.length === 1 && filaOp && filaOp[15] === 'INCOMPLETA_DETECTADA', 'Revisión periódica: EN_CURSO con 350 filas posteriores → INCOMPLETA_DETECTADA (antes: solo últimas 300)');
+
+  const logs = []; G.Logger = { log: (...a) => logs.push(a.join(' ')) };
+  const ctxLog = makeContext(); const capt = [];
+  ctxLog.Logger.log = function () { capt.push(Array.from(arguments).map(String).join(' ')); };
+  ctxLog.instalar();
+  ok(capt.length > 0 && !capt.some(l => l.includes(PROPS.APP_KEY)) && capt.some(l => l.includes(PROPS.APP_KEY.slice(0, 4) + '…')),
+    'instalar(): el registro muestra la clave enmascarada («' + PROPS.APP_KEY.slice(0, 4) + '…»), nunca completa');
+}
+
 const setters = CODE.split('\n').map((l, i) => [i + 1, l]).filter(([, l]) => /\.(setValue|setValues|setFormulaR1C1|setNumberFormat)\(/.test(l));
 // Cada línea con escritura debe pertenecer a una función autorizada (original: solo writeQcCell_/ensurePesoFormula_).
 const lines = CODE.split('\n');
@@ -1302,6 +1730,8 @@ const fnDe = n => { for (let i = n - 1; i >= 0; i--) { const m = lines[i].match(
 const DESTINO = {
   writeQcCell_: 'ORIGINAL (lista blanca de Calidad, celda por celda, sin fórmulas)',
   ensurePesoFormula_: 'ORIGINAL (solo replica la fórmula de PESO LIBERADO en celda vacía)',
+  escribirBloqueCalidad_: 'ORIGINAL (v1.8: bloque N–T de UNA fila, solo si todas sus columnas están en la lista blanca; conserva fórmulas)',
+  guardarFotos_: 'base auxiliar (índice FOTOS)', marcarFotos_: 'base auxiliar (índice FOTOS)',
   ensureAuxSheets_: 'base auxiliar', saveRegistry_: 'base auxiliar', appendHistorial_: 'base auxiliar',
   apiSetInspectores_: 'base auxiliar', setConfig_: 'base auxiliar',
   actualizarHistorial_: 'base auxiliar (cierra la fila EN_CURSO de una operación)',
@@ -1312,11 +1742,18 @@ setters.forEach(([n]) => { const f = fnDe(n); (porFn[f] = porFn[f] || []).push(n
 Object.keys(porFn).forEach(f => console.log('    ' + f + ' (líneas ' + porFn[f].join(', ') + ') → ' + (DESTINO[f] || 'NO AUTORIZADA')));
 ok(Object.keys(porFn).every(f => DESTINO[f]), 'Toda escritura está en una función autorizada');
 const enOriginal = Object.keys(porFn).filter(f => /^ORIGINAL/.test(DESTINO[f]));
-ok(enOriginal.sort().join() === 'ensurePesoFormula_,writeQcCell_', 'Solo writeQcCell_ y ensurePesoFormula_ pueden escribir en el original');
+ok(enOriginal.sort().join() === 'ensurePesoFormula_,escribirBloqueCalidad_,writeQcCell_', 'Solo writeQcCell_, escribirBloqueCalidad_ y ensurePesoFormula_ escriben valores en el original');
 const cuerpo = name => { const i = CODE.indexOf('function ' + name + '('); return CODE.slice(i, CODE.indexOf('\nfunction ', i + 10)); };
 ok(/QC_WRITABLE\.indexOf\(field\) < 0/.test(cuerpo('writeQcCell_')) && /getFormula\(\)/.test(cuerpo('writeQcCell_')),
   'writeQcCell_ valida lista blanca y no sobrescribe fórmulas');
 ok(!/setValues/.test(cuerpo('writeQcCell_')) && !/setValues/.test(cuerpo('ensurePesoFormula_')), 'En el original no hay escrituras de rangos completos (setValues)');
+
+ok(/QC_WRITABLE\.indexOf\(f\) < 0/.test(cuerpo('escribirBloqueCalidad_')) && /porCol\[c\] == null \|\| porCol\[c\] === 'OBS'/.test(cuerpo('escribirBloqueCalidad_')) &&
+   /formulas\[j\]/.test(cuerpo('escribirBloqueCalidad_')) && /COLUMNA_CAMBIO/.test(cuerpo('escribirBloqueCalidad_')),
+  'escribirBloqueCalidad_: lista blanca por campo, bloque sin columnas ajenas (si no, celda por celda), conserva fórmulas y reverifica encabezados');
+const rich = CODE.split('\n').map((l, i) => [i + 1, l]).filter(([, l]) => /\.setRichTextValue\(/.test(l)).map(([n]) => fnDe(n));
+ok(rich.length && rich.every(f => ['escribirObs_', 'escribirEnlaceEvidencia_'].includes(f)) && /FIELD_ALIASES\.OBS/.test(cuerpo('escribirObs_')) && /FIELD_ALIASES\.OBS/.test(cuerpo('escribirEnlaceEvidencia_')),
+  'Texto enriquecido (hipervínculo) solo en la celda OBS, desde escribirObs_ / escribirEnlaceEvidencia_, con verificación del encabezado');
 
 console.log(`\nRESULTADO: ${pass} pruebas OK, ${fail} fallidas`);
 process.exit(fail ? 1 : 0);

@@ -39,6 +39,7 @@ class TiemposArranque extends StatelessWidget {
                     color: r.resultado.startsWith('confirmado') ? verdeComesa : ambar),
                 title: Text(r.tipo == 'frio'
                     ? 'Arranque · pantalla ${_ms(r.primeraPantallaMs)} · caché ${_ms(r.cacheMs)}${r.conCache ? '' : ' (sin datos guardados)'}'
+                        '${r.resumenMs == null ? '' : ' · pendientes ${_ms(r.resumenMs)}'}'
                     : 'Desde segundo plano'),
                 subtitle: Text('${r.fecha.replaceFirst('T', ' ')} · ${textoResultado(r.resultado)}'
                     '${r.confirmadoMs == null ? '' : ' en ${r.confirmadoMs} ms'}'),

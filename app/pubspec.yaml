@@ -1,7 +1,7 @@
 name: comesa_qc
 description: "COMESA QUALITY CONTROL - Visor y registro de liberaciones de Control de Calidad."
 publish_to: 'none'
-version: 1.6.0+1
+version: 1.8.0+1
 
 environment:
   sdk: '>=3.4.0 <4.0.0'
@@ -22,6 +22,8 @@ dependencies:
   path_provider: 2.1.4
   device_info_plus: 10.1.2
   android_intent_plus: 5.1.0
+  image_picker: 1.1.2
+  flutter_image_compress: 2.3.0
 
 dev_dependencies:
   flutter_test:

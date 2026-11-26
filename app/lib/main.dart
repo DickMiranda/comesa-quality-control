@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 
 import 'constantes.dart';
+import 'evidencias.dart';
 import 'notif_routing.dart';
 import 'push.dart';
 import 'screens/ajustes.dart';
@@ -19,6 +20,9 @@ import 'theme.dart';
 import 'widgets/pendientes_modal.dart';
 
 final appState = AppState();
+/// v1.8 · Cola persistente de evidencias fotográficas (se envían después de registrar, con reintentos).
+final colaEvidencias = ColaEvidencias.dispositivo((lote, fotos) => appState.api.subirEvidencias(
+    idOperacion: lote.idOperacion, idRegistro: lote.idRegistro, tipo: lote.tipo, fotosBase64: fotos));
 final messengerKey = GlobalKey<ScaffoldMessengerState>();
 final navKey = GlobalKey<NavigatorState>();
 
@@ -113,12 +117,12 @@ class ComesaQcApp extends StatelessWidget {
 }
 
 ThemeData _tema(Brightness b) {
-  final t = buildTheme(b);
+  final t = buildTheme(b, tema: appState.prefs.tema);
   return appState.prefs.compacto ? t.copyWith(visualDensity: VisualDensity.compact) : t;
 }
 
 /// Menú principal: Inicio · Solicitudes pendientes · Liberaciones · Dashboard gerencial · Historial ·
-/// Notificaciones · Ajustes. En teléfonos los tres últimos están en «Más»; en tablets, en el riel lateral.
+/// Notificaciones · Ajustes. En teléfonos los tres últimos están en «Ajustes» (v1.7); en tablets, en el riel lateral.
 const _destinos = [
   (Icons.dashboard_outlined, Icons.dashboard, 'Inicio'),
   (Icons.pending_actions_outlined, Icons.pending_actions, 'Pendientes'),
@@ -139,6 +143,7 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
   int _tab = 0;
   final Set<int> _visitadas = {0};     // las pantallas se crean al visitarlas (el Dashboard no consulta si no se abre)
   DateTime? _ocultaDesde;
+  Timer? _timerEvidencias;             // v1.8: reintento de fotos pendientes cada 2 min con la app abierta
 
   @override
   void initState() {
@@ -146,6 +151,9 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
     WidgetsBinding.instance.addObserver(this);
     _ir(appState.prefs.pantallaInicio);
     WidgetsBinding.instance.addPostFrameCallback((_) => _alAbrir());
+    _timerEvidencias = Timer.periodic(const Duration(minutes: 2), (_) {
+      if (colaEvidencias.pendientes > 0) colaEvidencias.procesar();
+    });
   }
 
   void _ir(int i) => setState(() {
@@ -155,6 +163,7 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
 
   /// Al abrir la app: resumen de pendientes (si está activado) y, una vez por versión, las novedades.
   Future<void> _alAbrir() async {
+    unawaited(colaEvidencias.procesar(forzar: true)); // v1.8: fotos que quedaron pendientes de una sesión anterior
     if (appState.prefs.modalPendientes) {
       await mostrarResumenPendientes(context, onVerPendientes: () => _ir(1));
     }
@@ -183,6 +192,7 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    _timerEvidencias?.cancel();
     super.dispose();
   }
 
@@ -193,6 +203,7 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
     switch (s) {
       case AppLifecycleState.resumed:
         appState.setVisible(true);
+        if (colaEvidencias.pendientes > 0) colaEvidencias.procesar(forzar: true);
         // Si la app estuvo 30 min o más en segundo plano, se vuelve a mostrar el resumen de pendientes.
         final desde = _ocultaDesde;
         _ocultaDesde = null;
@@ -252,8 +263,8 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
         selectedIndex: movil,
         onDestinationSelected: (i) => i == 4 ? setState(() => _tab = 7) : _ir(i),
         destinations: [
-          for (final d in _destinos.take(4)) NavigationDestination(icon: Icon(d.$1), selectedIcon: Icon(d.$2), label: d.$3),
-          const NavigationDestination(icon: Icon(Icons.menu), label: 'Más'),
+          for (final d in _destinos.take(4)) NavigationDestination(icon: Icon(d.$1), selectedIcon: Icon(d.$2), label: d.$3, tooltip: d.$3),
+          const NavigationDestination(icon: Icon(Icons.settings_outlined), selectedIcon: Icon(Icons.settings), label: 'Ajustes'),
         ],
       ),
     );

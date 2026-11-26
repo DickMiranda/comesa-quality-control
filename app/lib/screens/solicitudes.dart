@@ -4,7 +4,9 @@ import '../main.dart';
 import '../models.dart';
 import '../state.dart';
 import '../theme.dart';
+import '../procesos.dart';
 import '../widgets/estado_sync.dart';
+import '../widgets/filtro_areas.dart';
 import 'dashboard.dart';
 import 'detalle.dart';
 
@@ -35,11 +37,14 @@ class _SolicitudesScreenState extends State<SolicitudesScreen> {
       listenable: appState,
       builder: (context, _) {
         final d = appState.data;
+        // v1.7: en la pestaña Liberaciones se aplican las áreas elegidas (recordadas en el teléfono).
+        // Las listas abiertas desde un aviso, una OT o un acceso directo no se recortan por área.
+        if (widget.enTab) f.areas = appState.areasLiberaciones;
         final lista = d == null ? <Solicitud>[] : f.aplicar(d);
         return Scaffold(
           appBar: AppBar(
             automaticallyImplyLeading: !widget.enTab,
-            title: Text(widget.titulo),
+            title: Text(widget.titulo, maxLines: 1, overflow: TextOverflow.ellipsis),
             actions: [
               IconButton(
                 tooltip: 'Ordenar',
@@ -95,16 +100,17 @@ class _SolicitudesScreenState extends State<SolicitudesScreen> {
                         onSelected: (v) => setState(() => f.estado = v ? e : null),
                       ),
                     ),
-                  for (final c in Categoria.values)
-                    Padding(
-                      padding: const EdgeInsets.only(right: 6),
-                      child: FilterChip(
-                        avatar: Icon(iconoCategoria(c), size: 16),
-                        label: Text(nombreCategoria(c)),
-                        selected: f.categoria == c,
-                        onSelected: (v) => setState(() => f.categoria = v ? c : null),
+                  if (!widget.enTab)
+                    for (final c in Categoria.values)
+                      Padding(
+                        padding: const EdgeInsets.only(right: 6),
+                        child: FilterChip(
+                          avatar: Icon(iconoCategoria(c), size: 16),
+                          label: Text(nombreCategoria(c)),
+                          selected: f.categoria == c,
+                          onSelected: (v) => setState(() => f.categoria = v ? c : null),
+                        ),
                       ),
-                    ),
                   FilterChip(
                     avatar: const Icon(Icons.fiber_new, size: 16),
                     label: const Text('Nuevas'),
@@ -114,6 +120,15 @@ class _SolicitudesScreenState extends State<SolicitudesScreen> {
                 ],
               ),
             ),
+            if (widget.enTab && d != null)
+              FiltroAreasBar(
+                seleccion: appState.areasLiberaciones,
+                conteo: contarPorArea((Filtro(estado: f.estado, soloNuevas: f.soloNuevas, texto: f.texto, campos: f.campos)).aplicar(d)),
+                alCambiar: (sel) {
+                  _limite = 60;
+                  appState.setAreasLiberaciones(sel);
+                },
+              ),
             const SyncBanner(),
             Padding(
               padding: const EdgeInsets.fromLTRB(16, 4, 16, 2),
@@ -274,18 +289,13 @@ class SolicitudCard extends StatelessWidget {
             Row(children: [
               Icon(iconoCategoria(s.categoria), size: 18, color: Theme.of(context).colorScheme.primary),
               const SizedBox(width: 6),
-              Text('OT ${d.val(s, 'OT')}', style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 15)),
-              const SizedBox(width: 8),
-              Expanded(
-                child: Text(d.val(s, 'CODIGO'),
-                    overflow: TextOverflow.ellipsis, style: const TextStyle(fontWeight: FontWeight.w600)),
-              ),
+              Expanded(child: TextoOtCod(ot: d.val(s, 'OT'), cod: d.val(s, 'CODIGO'), tamano: 14.5)),
               if (s.nuevo)
                 Container(
                   margin: const EdgeInsets.only(right: 6),
                   padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                  decoration: BoxDecoration(color: Colors.lightBlue, borderRadius: BorderRadius.circular(6)),
-                  child: const Text('NUEVO', style: TextStyle(color: Colors.white, fontSize: 10, fontWeight: FontWeight.w800)),
+                  decoration: BoxDecoration(color: const Color(0xFF0277BD), borderRadius: BorderRadius.circular(6)),
+                  child: Text('NUEVO', style: TextStyle(color: sobre(const Color(0xFF0277BD)), fontSize: 10, fontWeight: FontWeight.w800)),
                 ),
               EstadoChip(s.estado, d.val(s, 'ESTADO')),
             ]),
@@ -297,7 +307,7 @@ class SolicitudCard extends StatelessWidget {
               _dato(Icons.inventory_2_outlined, 'Cant. ${d.val(s, 'CANT')}', muted),
               if (d.val(s, 'CANT_LIB').isNotEmpty) _dato(Icons.verified, 'Lib. ${d.val(s, 'CANT_LIB')}', muted),
               if (d.val(s, 'CANT_OBS').isNotEmpty) _dato(Icons.report_problem, 'Obs. ${d.val(s, 'CANT_OBS')}', muted),
-              if (d.val(s, 'PROCESO').isNotEmpty) _dato(Icons.settings_suggest, d.val(s, 'PROCESO'), muted),
+              _dato(Icons.settings_suggest, areaPorClave(s.area).nombre, muted),
               if (d.val(s, 'UBICACION').isNotEmpty) _dato(Icons.place_outlined, d.val(s, 'UBICACION'), muted),
               _dato(Icons.event, d.val(s, 'FECHA'), muted),
             ]),

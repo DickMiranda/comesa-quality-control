@@ -53,6 +53,15 @@ class Preferencias {
   String ultimaVersionVista = '';
   /// v1.6: última selección de proceso (FUNDICIÓN, METAL MECÁNICA, TODAS, SIN CLASIFICAR).
   String procesoSeleccionado = 'todas';
+  /// v1.7: áreas seleccionadas en Pendientes (y su ventana) y en Liberaciones. null = elegibles.
+  Set<String>? areasPendientes;
+  Set<String>? areasLiberaciones;
+  /// v1.7: tema visual (ver temas.dart).
+  String tema = 'comesa';
+  /// v1.7: horario de detección periódica en la app (hora de Lima, minutos desde 00:00).
+  bool horarioActivo = true;
+  int horarioInicio = 7 * 60;
+  int horarioFin = 18 * 60;
 
   Future<void> cargar() async {
     final p = await SharedPreferences.getInstance();
@@ -73,6 +82,12 @@ class Preferencias {
     otSeguimiento = (p.getStringList('pref_ot_seg') ?? const []).toSet();
     ultimaVersionVista = p.getString('pref_version_vista') ?? '';
     procesoSeleccionado = p.getString('pref_proceso') ?? 'todas';
+    areasPendientes = p.getStringList('pref_areas_pend')?.toSet();
+    areasLiberaciones = p.getStringList('pref_areas_lib')?.toSet();
+    tema = p.getString('pref_tema') ?? 'comesa';
+    horarioActivo = p.getBool('pref_horario') ?? true;
+    horarioInicio = (p.getInt('pref_h_ini') ?? 7 * 60).clamp(0, 24 * 60 - 1).toInt();
+    horarioFin = (p.getInt('pref_h_fin') ?? 18 * 60).clamp(0, 24 * 60 - 1).toInt();
   }
 
   Future<void> guardar() async {
@@ -95,6 +110,20 @@ class Preferencias {
     await p.setStringList('pref_ot_seg', otSeguimiento.toList());
     await p.setString('pref_version_vista', ultimaVersionVista);
     await p.setString('pref_proceso', procesoSeleccionado);
+    if (areasPendientes == null) {
+      await p.remove('pref_areas_pend');
+    } else {
+      await p.setStringList('pref_areas_pend', areasPendientes!.toList());
+    }
+    if (areasLiberaciones == null) {
+      await p.remove('pref_areas_lib');
+    } else {
+      await p.setStringList('pref_areas_lib', areasLiberaciones!.toList());
+    }
+    await p.setString('pref_tema', tema);
+    await p.setBool('pref_horario', horarioActivo);
+    await p.setInt('pref_h_ini', horarioInicio);
+    await p.setInt('pref_h_fin', horarioFin);
   }
 
   /// Resumen exportable (para el informe de diagnóstico). No contiene credenciales.
@@ -109,7 +138,33 @@ class Preferencias {
         'recordatorios': notifRecordatorios,
         'alertasSistema': notifAlertasSistema,
         'otEnSeguimiento': otSeguimiento.length,
+        'tema': tema,
+        'horarioDeteccion': horarioActivo ? '${fmtMinutos(horarioInicio)}–${fmtMinutos(horarioFin)}' : 'desactivado',
       });
+}
+
+String fmtMinutos(int m) => '${(m ~/ 60).toString().padLeft(2, '0')}:${(m % 60).toString().padLeft(2, '0')}';
+
+/// v1.7 · Horario de detección (hora de Lima). Si inicio > fin, el horario cruza la medianoche.
+class HorarioDeteccion {
+  final bool activo;
+  final int inicio, fin; // minutos desde 00:00
+  const HorarioDeteccion({required this.activo, required this.inicio, required this.fin});
+
+  bool dentro(DateTime lima) {
+    if (!activo || inicio == fin) return true;
+    final m = lima.hour * 60 + lima.minute;
+    return inicio < fin ? (m >= inicio && m < fin) : (m >= inicio || m < fin);
+  }
+
+  /// Tiempo hasta el próximo inicio del horario (Duration.zero si ya está dentro).
+  Duration hastaInicio(DateTime lima) {
+    if (dentro(lima)) return Duration.zero;
+    final m = lima.hour * 60 + lima.minute;
+    var falta = inicio - m;
+    if (falta <= 0) falta += 24 * 60;
+    return Duration(minutes: falta) - Duration(seconds: lima.second);
+  }
 }
 
 /// Rango [desde, hasta] (yyyy-MM-dd) de un período predefinido, en hora de Lima.

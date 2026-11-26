@@ -1,0 +1,134 @@
+# v1.8 · Publica la PÁGINA WEB DE EVIDENCIAS (proyecto Apps Script independiente del backend).
+#
+#  · 1.ª ejecución (script_id vacío): crea el proyecto «COMESA QC – Evidencias (página web)», lo publica como
+#    Web App (Cualquier usuario con cuenta de Google · se ejecuta como el usuario que accede) y registra su URL
+#    en el backend (acción webRegistrarUrl, autenticada con la clave de servicio derivada).
+#  · Siguientes: publica el código en el script_id y actualiza el despliegue indicado (la URL no cambia).
+#
+# Secretos usados: CLASPRC_JSON, BACKEND_URL, APP_KEY (ya existentes). El token de Telegram NO se usa aquí.
+# La clave de servicio = HMAC-SHA256('COMESA-EVIDENCIAS-WEB-v1', APP_KEY): se genera en la ejecución, se inyecta
+# en Configuracion.gs (solo en Apps Script, nunca en el repositorio) y se enmascara en el registro.
+name: Desplegar página de evidencias
+
+on:
+  workflow_dispatch:
+    inputs:
+      script_id:
+        description: 'ID del proyecto Apps Script de EVIDENCIAS (vacío = crear uno nuevo)'
+        type: string
+        default: ''
+      deployment_id:
+        description: 'ID del despliegue existente de la página (vacío = crear uno nuevo)'
+        type: string
+        default: ''
+
+concurrency:
+  group: desplegar-evidencias
+  cancel-in-progress: false
+
+env:
+  SCRIPT_ID_PRODUCCION: 1RJiOwHL846c4zd7QcLWaCMhgUyFhszrSr-2aVDq9EyqGglXdJQvAgYzB
+
+jobs:
+  evidencias:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Validar secretos y generar la configuración
+        env:
+          CLASPRC_JSON: ${{ secrets.CLASPRC_JSON }}
+          BACKEND_URL: ${{ secrets.BACKEND_URL }}
+          APP_KEY: ${{ secrets.APP_KEY }}
+        run: |
+          for v in CLASPRC_JSON BACKEND_URL APP_KEY; do [ -n "${!v}" ] || { echo "::error::Falta el secreto $v"; exit 1; }; done
+          SVC=$(printf '%s' 'COMESA-EVIDENCIAS-WEB-v1' | openssl dgst -sha256 -hmac "$APP_KEY" -hex | awk '{print $NF}')
+          echo "::add-mask::$SVC"
+          echo "SVC=$SVC" >> "$GITHUB_ENV"
+          mkdir -p gas && cp backend/evidencias/Codigo.gs backend/evidencias/Pagina.html backend/evidencias/appsscript.json gas/
+          python3 - <<'PY'
+          import json, os
+          cfg = {'backendUrl': os.environ['BACKEND_URL'], 'svc': os.environ['SVC']}
+          open('gas/Configuracion.gs', 'w').write('/* Generado al desplegar. No editar ni copiar al repositorio. */\nvar CONFIG_EVID = ' + json.dumps(cfg) + ';\n')
+          PY
+          ls gas
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Instalar clasp
+        env:
+          CLASPRC_JSON: ${{ secrets.CLASPRC_JSON }}
+        run: |
+          npm install -g @google/clasp@2.4.2 >/dev/null
+          printf '%s' "$CLASPRC_JSON" > ~/.clasprc.json && chmod 600 ~/.clasprc.json
+
+      - name: Crear o ubicar el proyecto y publicar el código
+        env:
+          SID: ${{ inputs.script_id }}
+        run: |
+          cd gas
+          if [ "$SID" = "$SCRIPT_ID_PRODUCCION" ]; then echo "::error::Ese es el BACKEND de producción, no la página de evidencias."; exit 1; fi
+          if [ -z "$SID" ]; then
+            mv appsscript.json /tmp/manifest.json
+            clasp create --type standalone --title "COMESA QC – Evidencias (página web)" --rootDir . 2>&1 | tee ../create.log
+            SID=$(python3 -c "import json;print(json.load(open('.clasp.json'))['scriptId'])")
+            mv /tmp/manifest.json appsscript.json
+          else
+            printf '{"scriptId":"%s"}' "$SID" > .clasp.json
+          fi
+          [ "$SID" != "$SCRIPT_ID_PRODUCCION" ] || { echo "::error::ID de producción"; exit 1; }
+          clasp push -f
+          echo "SID=$SID" >> "$GITHUB_ENV"
+
+      - name: Publicar el Web App (acceso con cuenta de Google, se ejecuta como el usuario)
+        env:
+          DEP: ${{ inputs.deployment_id }}
+        run: |
+          cd gas
+          if [ -n "$DEP" ]; then
+            clasp deploy --deploymentId "$DEP" --description "Evidencias ${GITHUB_SHA::7} (#${GITHUB_RUN_NUMBER})" | tee ../deploy.log
+          else
+            clasp deploy --description "Evidencias ${GITHUB_SHA::7} (#${GITHUB_RUN_NUMBER})" | tee ../deploy.log
+            DEP=$(grep -oE 'AKfy[A-Za-z0-9_-]+' ../deploy.log | head -1)
+          fi
+          [ -n "$DEP" ] || { echo "::error::No se obtuvo el ID del despliegue"; exit 1; }
+          echo "DEP=$DEP" >> "$GITHUB_ENV"
+          echo "URL_EVID=https://script.google.com/macros/s/$DEP/exec" >> "$GITHUB_ENV"
+
+      - name: Verificar que la página NO es pública (exige iniciar sesión con Google)
+        run: |
+          code=$(curl -s -o /dev/null -w '%{http_code} %{redirect_url}' "$URL_EVID?r=PRUEBA")
+          echo "Respuesta anónima: $code"
+          case "$code" in
+            302*accounts.google.com*|302*ServiceLogin*) echo "OK: sin sesión, Google redirige al inicio de sesión." ;;
+            *) echo "::warning::Respuesta anónima inesperada ($code). Revise la configuración de acceso del Web App." ;;
+          esac
+
+      - name: Registrar la URL en el backend
+        env:
+          BACKEND_URL: ${{ secrets.BACKEND_URL }}
+        run: |
+          body=$(python3 -c "import json,os;print(json.dumps({'action':'webRegistrarUrl','svc':os.environ['SVC'],'url':os.environ['URL_EVID']}))")
+          resp=$(curl -sSL -H 'Content-Type: application/json' -d "$body" "$BACKEND_URL")
+          echo "$resp" | python3 -c "import json,sys; j=json.load(sys.stdin); print('Backend:', 'OK' if j.get('ok') else j); sys.exit(0 if j.get('ok') else 1)" \
+            || { echo "::error::El backend no aceptó la URL (¿backend v1.8 desplegado?)"; exit 1; }
+
+      - name: Resumen
+        run: |
+          {
+            echo "### Página de evidencias publicada"
+            echo "- Proyecto Apps Script: \`$SID\`"
+            echo "- Despliegue: \`$DEP\`"
+            echo "- URL: $URL_EVID"
+            echo "- Acceso: cuenta de Google; el backend autoriza @comesa.com.pe y CONFIG EVIDENCIAS_PERMITIDOS"
+          } >> "$GITHUB_STEP_SUMMARY"
+          echo "SCRIPT_ID_EVIDENCIAS=$SID  DEPLOYMENT_ID_EVIDENCIAS=$DEP"
+
+      - name: Borrar credenciales temporales
+        if: always()
+        run: rm -f ~/.clasprc.json
