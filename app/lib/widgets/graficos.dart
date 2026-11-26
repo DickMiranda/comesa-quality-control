@@ -107,7 +107,7 @@ class GraficoCircular extends StatelessWidget {
                   color: p.color,
                   radius: 48,
                   title: p.valor / total >= .06 ? '${(p.valor / total * 100).round()}%' : '',
-                  titleStyle: TextStyle(color: sobre(p.color), fontWeight: FontWeight.w800, fontSize: 12),
+                  titleStyle: TextStyle(color: sobre(p.color ?? Colors.blueGrey), fontWeight: FontWeight.w800, fontSize: 12),
                 ))
             .toList(),
       )),

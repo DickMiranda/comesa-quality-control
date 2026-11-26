@@ -15,4 +15,4 @@ const kNovedades = [
   'Liberaciones → grupo Calidad Comesa 2026; observaciones → grupo de Evidencias. Nunca se mezclan.',
   'Nueva galería de evidencias (Ajustes → Evidencias fotográficas) con búsqueda por código, OT, fecha, ubicación y tipo.',
   'Registro más ágil: confirmación breve al guardar. Avisos de nuevas solicitudes más compactos (código, OT, ubicación).',
-]
+];

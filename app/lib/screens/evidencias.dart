@@ -1,7 +1,6 @@
 // v1.8 · GALERÍA DE EVIDENCIAS: busca en el índice del backend (código, OT, fecha, ubicación, tipo) y
 // recupera cada fotografía desde Telegram BAJO DEMANDA (miniaturas con caché; la imagen grande solo al abrirla).
 // Nunca se descarga el repositorio completo al teléfono.
-import 'dart:collection';
 import 'dart:io';
 import 'dart:typed_data';
 
@@ -16,7 +15,7 @@ import '../theme.dart';
 class CacheFotos {
   CacheFotos._();
   static final instancia = CacheFotos._();
-  final _mem = LinkedHashMap<String, Uint8List>();
+  final _mem = <String, Uint8List>{}; // orden de inserción (LinkedHashMap): sirve como LRU
   final _enCurso = <String, Future<Uint8List>>{};
   Directory? _dir;
 
