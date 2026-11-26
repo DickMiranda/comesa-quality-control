@@ -167,9 +167,10 @@ class TextoOtCod extends StatelessWidget {
     final st = TextStyle(fontWeight: FontWeight.w800, fontSize: tamano);
     return Text.rich(
       TextSpan(children: [
-        TextSpan(text: 'OT ${ot.isEmpty ? '—' : ot}', style: st),
-        TextSpan(text: '  ·  ', style: TextStyle(fontSize: tamano)),
-        TextSpan(text: 'COD ${cod.isEmpty ? '—' : cod}', style: st),
+        // Espacio no separable: «OT» y «COD» nunca quedan separados de su número.
+        TextSpan(text: 'OT\u00A0${(ot.isEmpty ? '—' : ot)}', style: st),
+        TextSpan(text: ' · ', style: TextStyle(fontSize: tamano)),
+        TextSpan(text: 'COD\u00A0${(cod.isEmpty ? '—' : cod)}', style: st),
       ]),
       maxLines: 2,
       overflow: TextOverflow.ellipsis,

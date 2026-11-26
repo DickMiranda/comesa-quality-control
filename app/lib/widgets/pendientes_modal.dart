@@ -198,9 +198,8 @@ class _Cabecera extends StatelessWidget {
           const Icon(Icons.pending_actions, color: Colors.white, size: 30),
           const SizedBox(width: 12),
           const Expanded(
-            child: Text('Pendientes de liberación',
-                maxLines: 1, overflow: TextOverflow.ellipsis,
-                style: TextStyle(color: Colors.white, fontWeight: FontWeight.w800, fontSize: 16)),
+            child: TituloAjustado('Pendientes de liberación',
+                estilo: TextStyle(color: Colors.white, fontWeight: FontWeight.w800, fontSize: 16)),
           ),
           if (total != null)
             Container(
