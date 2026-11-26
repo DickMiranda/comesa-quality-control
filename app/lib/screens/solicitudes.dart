@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'package:flutter/material.dart';
 
 import '../main.dart';
@@ -24,9 +25,17 @@ class _SolicitudesScreenState extends State<SolicitudesScreen> {
   late Filtro f = widget.inicial;
   final _buscar = TextEditingController();
   int _limite = 60;
+  Timer? _reloj; // v1.8.4: el color de los pendientes cambia solo al cumplir 24 h
+
+  @override
+  void initState() {
+    super.initState();
+    _reloj = Timer.periodic(const Duration(minutes: 1), (_) { if (mounted) setState(() {}); });
+  }
 
   @override
   void dispose() {
+    _reloj?.cancel();
     _buscar.dispose();
     super.dispose();
   }
@@ -283,7 +292,7 @@ class SolicitudCard extends StatelessWidget {
       child: InkWell(
         onTap: () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => DetalleScreen(id: s.id, fila: s.fila))),
         child: Container(
-          decoration: BoxDecoration(border: Border(left: BorderSide(color: colorEstado(s.estado), width: 5))),
+          decoration: BoxDecoration(border: Border(left: BorderSide(color: colorSemaforo(s.estado, antiguedad(d, s, DateTime.now().toUtc())?.$1), width: 5))),
           padding: const EdgeInsets.fromLTRB(12, 10, 12, 10),
           child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
             Row(children: [

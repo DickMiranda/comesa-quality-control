@@ -45,7 +45,7 @@ Future<bool> ejecutarSubidaSegundoPlano({ColaEvidencias? cola, Future<void> Func
       await cfg.load();
       final api = ApiClient(cfg);
       c = ColaEvidencias.dispositivo((l, f) => api.subirEvidencias(
-          idOperacion: l.idOperacion, idRegistro: l.idRegistro, tipo: l.tipo, fotosBase64: f, subidoPor: l.subidoPor));
+          idOperacion: l.idOperacion, idRegistro: l.idRegistro, tipo: l.tipo, fotosBase64: f, subidoPor: l.subidoPor, enlaceExcel: l.enlaceExcel));
     }
     await c.procesar(forzar: true);
     if (c.ultimosEnviados.isNotEmpty) await (avisar ?? avisarEnviadas)(c.ultimosEnviados);

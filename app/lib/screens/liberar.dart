@@ -64,6 +64,7 @@ class _LiberarScreenState extends State<LiberarScreen> {
   }
 
   double _n(TextEditingController c) => parseNum(c.text) ?? 0;
+  DateTime _t0 = DateTime.now();
 
   String? _validarCant(String? v) {
     final t = (v ?? '').trim();
@@ -100,6 +101,7 @@ class _LiberarScreenState extends State<LiberarScreen> {
       return;
     }
     setState(() => _guardando = true);
+    _t0 = DateTime.now(); // v1.8.4 · medición real: desde el toque en GUARDAR
     try {
       // v1.6 · Verificación obligatoria con datos frescos ANTES de la confirmación (y de nuevo antes
       // de enviar si la confirmación tardó). Las reglas y validaciones del backend no cambian.
@@ -171,19 +173,22 @@ class _LiberarScreenState extends State<LiberarScreen> {
         final x = r.respuesta!;
         // v1.8 · Confirmación BREVE (sin ventana): el registro ya está verificado y escrito en el Excel.
         if (!mounted) return;
-        ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-          backgroundColor: verdeComesa,
-          duration: const Duration(seconds: 4),
-          content: Row(children: [
-            const Icon(Icons.check_circle, color: Colors.white),
-            const SizedBox(width: 10),
-            Expanded(
-              child: Text('Registrada: ${x.estado}${x.omitidos.isEmpty ? '' : ' (${x.omitidos.length} nota/s)'}'
-                  '${nFotos > 0 ? ' · $nFotos foto(s) en envío (continúa aunque cierre la app)' : ''}',
-                  style: const TextStyle(color: Colors.white, fontWeight: FontWeight.w700)),
-            ),
-          ]),
-        ));
+        if (nFotos > 0) {
+          avisoFotografiasEnviandose(nFotos, x.estado);
+        } else {
+          ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+            backgroundColor: verdeComesa,
+            duration: const Duration(seconds: 4),
+            content: Row(children: [
+              const Icon(Icons.check_circle, color: Colors.white),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Text('Registrada: ${x.estado}${x.omitidos.isEmpty ? '' : ' (${x.omitidos.length} nota/s)'}',
+                    style: const TextStyle(color: Colors.white, fontWeight: FontWeight.w700)),
+              ),
+            ]),
+          ));
+        }
         Navigator.of(context).pop();
       case DesenlaceLiberacion.registradaConAlerta:
         final x = r.respuesta!;
@@ -191,6 +196,7 @@ class _LiberarScreenState extends State<LiberarScreen> {
             '${x.message}\n\n(Código: ${x.code})\n\nLa liberación quedó escrita en el Excel. PCP modificó datos de esta solicitud '
                 'en el mismo momento; el sistema lo registró y envió una alerta, sin revertir nada.',
             false);
+        if (nFotos > 0) avisoFotografiasEnviandose(nFotos, x.estado);
         if (mounted) Navigator.of(context).pop();
       case DesenlaceLiberacion.bloqueadaSinConexion:
         await _alerta('Sin conexión: no se registró',
@@ -246,6 +252,7 @@ class _LiberarScreenState extends State<LiberarScreen> {
             '${x.message}\n\nLa liberación interrumpida quedó completada y enlazada a esta operación '
                 '(${x.idOperacion.length > 8 ? x.idOperacion.substring(0, 8) : x.idOperacion}).',
             true);
+        if (nFotos > 0) avisoFotografiasEnviandose(nFotos, x.estado);
         if (mounted) Navigator.of(context).pop();
       case DesenlaceLiberacion.errorEnvio:
         await _alerta('Error de conexión', '${r.error}\n\nNo se confirmó la escritura. Actualice y verifique antes de reintentar.', false);
@@ -257,21 +264,25 @@ class _LiberarScreenState extends State<LiberarScreen> {
   Future<int> _encolarFotos(String idOperacion) async {
     if (idOperacion.isEmpty || s.id == null || (_fotosLib.isEmpty && _fotosObs.isEmpty)) return 0;
     var n = 0;
+    final msGuardado = DateTime.now().difference(_t0).inMilliseconds; // GUARDAR → registro confirmado por el backend
     try {
       final base = Directory('${(await getApplicationDocumentsDirectory()).path}/evidencias');
       await base.create(recursive: true);
       for (final (tipo, fotos) in [(tipoLiberacion, _fotosLib), (tipoObservacion, _fotosObs)]) {
         if (fotos.isEmpty) continue;
-        final rutas = <String>[];
-        for (var i = 0; i < fotos.length; i++) {
-          final f = File('${base.path}/${idOperacion}_${tipo}_${i + 1}.jpg');
-          await f.writeAsBytes(fotos[i], flush: true);
-          rutas.add(f.path);
-        }
+        // Las fotos ya vienen comprimidas desde el selector: solo se copian (en paralelo) a la carpeta privada.
+        final rutas = await Future.wait([
+          for (var i = 0; i < fotos.length; i++)
+            File('${base.path}/${idOperacion}_${tipo}_${i + 1}.jpg').writeAsBytes(fotos[i], flush: true).then((f) => f.path),
+        ]);
         final lote = LoteEvidencia(
             idOperacion: idOperacion, idRegistro: s.id!, tipo: tipo, codigo: d.val(s, 'CODIGO'), ot: d.val(s, 'OT'), rutas: rutas,
             // Quién adjunta: el inspector activo del teléfono (Ajustes); si no hay, el que registra en el formulario.
-            subidoPor: appState.prefs.inspectorActivo ?? _inspector ?? '');
+            subidoPor: appState.prefs.inspectorActivo ?? _inspector ?? '',
+            // v1.8.4 · Interruptor de Ajustes (solo aplica a LIBERACIÓN; las observaciones llevan siempre su enlace).
+            enlaceExcel: tipo == tipoLiberacion && appState.prefs.enlaceExcelLiberar,
+            creado: _t0,
+            msGuardado: msGuardado);
         await colaEvidencias.encolar(lote);
         // v1.8.2: tarea de Android que sigue aunque se minimice o cierre la app (sin otra confirmación).
         unawaited(PlanificadorEvidencias.programar(lote.id));
@@ -653,4 +664,25 @@ class DialogoOperacionPendiente extends StatelessWidget {
       ],
     );
   }
+}
+
+/// v1.8.4 · Aviso breve tras guardar con fotos: el registro ya está en el Excel y las fotos siguen en segundo plano
+/// (WorkManager), aunque se cambie de pantalla, se minimice o se cierre la app. «IR A PENDIENTES» vuelve de inmediato.
+void avisoFotografiasEnviandose(int nFotos, String estado) {
+  final m = messengerKey.currentState;
+  if (m == null) return;
+  m.hideCurrentSnackBar();
+  m.showSnackBar(SnackBar(
+    key: const Key('aviso-fotos-enviandose'),
+    backgroundColor: verdeComesa,
+    behavior: SnackBarBehavior.floating,
+    duration: const Duration(seconds: 6),
+    content: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
+      const Text('FOTOGRAFÍAS ENVIÁNDOSE', style: TextStyle(color: Colors.white, fontWeight: FontWeight.w900, letterSpacing: .4)),
+      const SizedBox(height: 2),
+      Text('El registro se guardó ($estado). Las fotografías continúan subiendo en segundo plano ($nFotos).',
+          style: const TextStyle(color: Colors.white)),
+    ]),
+    action: SnackBarAction(label: 'IR A PENDIENTES', textColor: Colors.white, onPressed: irAPendientes),
+  ));
 }

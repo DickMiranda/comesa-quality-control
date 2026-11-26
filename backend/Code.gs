@@ -16,7 +16,7 @@
  */
 
 var QC = {
-  VERSION: '1.8.3',
+  VERSION: '1.8.4',
   TZ: 'America/Lima',
   TOPIC: 'nuevas_solicitudes',
   CANAL_ANDROID: 'nuevas_solicitudes',
@@ -2961,14 +2961,23 @@ function aplicarEnlaceCelda_(rg, texto, urls) {
  */
 function enlaceRegistro_(url, token, foto) { return url + (url.indexOf('?') >= 0 ? '&' : '?') + 't=' + token + (foto ? '&f=' + foto : ''); }
 /** Enlaces del registro: uno por foto de OBSERVACIÓN (en el orden de la página), o uno solo si hay una foto. */
+/** v1.8.4 · Foto que lleva enlace en la columna U: toda foto de OBSERVACIÓN y las de LIBERACIÓN subidas con el interruptor
+ *  «Adjuntar enlace fotográfico al Excel al liberar» activado (ENLACE_EXCEL ≠ NO_APLICA). */
+function fotoEnlazable_(f) { return f.TIPO === 'OBSERVACION' || (f.TIPO === 'LIBERACION' && !!f.ENLACE_EXCEL && f.ENLACE_EXCEL !== 'NO_APLICA'); }
+/** Mismo orden que la página de evidencias (observaciones primero, luego por fecha y orden): «📷 Foto k» abre la foto k. */
+function ordenFotosPagina_(a, c) {
+  return a.TIPO === c.TIPO ? (a.FECHA === c.FECHA ? Number(a.ORDEN) - Number(c.ORDEN) : (a.FECHA < c.FECHA ? -1 : 1)) : (a.TIPO === 'OBSERVACION' ? -1 : 1);
+}
 function enlacesRegistro_(url, recId) {
   var token = tokenDeRegistro_(recId);
-  var n = leerFotos_().filas.filter(function (f) { return f.ID_REGISTRO === String(recId) && f.TIPO === 'OBSERVACION'; }).length;
-  if (!token || !n) return null;
+  var todas = leerFotos_().filas.filter(function (f) { return f.ID_REGISTRO === String(recId); }).sort(ordenFotosPagina_);
+  var pos = []; todas.forEach(function (f, i) { if (fotoEnlazable_(f)) pos.push(i + 1); });
+  if (!token || !pos.length) return null;
   var urls = [];
-  if (n === 1) urls.push(enlaceRegistro_(url, token));
-  else for (var k = 1; k <= n; k++) urls.push(enlaceRegistro_(url, token, k));
-  return { token: token, urls: urls };
+  if (pos.length === 1 && pos[0] === 1) urls.push(enlaceRegistro_(url, token));   // una sola foto enlazada y es la 1.ª: enlace simple
+  else pos.forEach(function (k) { urls.push(enlaceRegistro_(url, token, k)); });
+  return { token: token, urls: urls,
+    obs: todas.some(function (f) { return f.TIPO === 'OBSERVACION'; }), lib: todas.some(function (f) { return f.TIPO === 'LIBERACION' && fotoEnlazable_(f); }) };
 }
 var TOKEN_ENLACE_RE = /^[0-9a-f]{64}$/;
 function nuevoTokenEnlace_() {
@@ -2985,7 +2994,9 @@ function tokenDeRegistro_(recId) {
 function textoEnlaces_(texto, n) {
   var base = obsSinEnlace_(texto), partes = [];
   for (var k = 1; k <= n; k++) partes.push(n === 1 ? EVID_TEXTO : EVID_TEXTO + ' ' + k);
-  return { base: base, partes: partes, full: (base ? base + '\n' : '') + partes.join('  ') };
+  // v1.8.4: el enlace va en la MISMA línea que la observación (antes en una línea nueva, que quedaba oculta o desplazada
+  // hacia abajo en filas de altura fija). La observación original se conserva tal cual.
+  return { base: base, partes: partes, full: (base ? base + '  ' : '') + partes.join('  ') };
 }
 function obsConEnlace_(texto, urls) {
   urls = Array.isArray(urls) ? urls : [urls];
@@ -3201,12 +3212,15 @@ function operacionHistorial_(idOp) {
 
 /** Datos ACTUALES del registro en el Excel (ubicación, proceso, observación…), localizado por su ID interno. */
 function datosRegistro_(recId) {
-  var reg = loadRegistry_(), rec = null;
-  reg.forEach(function (r) { if (String(r.ID) === String(recId)) rec = r; });
-  if (!rec) return null;
-  var ctx = loadSource_({ soloMostrados: true });
-  var cands = ctx.rows.filter(function (r) { return r.huella === rec.HUELLA; });
-  var row = cands.length === 1 ? cands[0] : cands.filter(function (r) { return r.fila === Number(rec.FILA); })[0];
+  var dir = filaDirectaRegistro_(recId);   // v1.8.4: una fila en vez de todo el Excel (más rápido al subir fotos)
+  if (!dir) return null;
+  var rec = dir.rec, ctx, row;
+  if (dir.row) { ctx = dir.ctx; row = dir.row; }
+  else {
+    ctx = loadSource_({ soloMostrados: true });
+    var cands = ctx.rows.filter(function (r) { return r.huella === rec.HUELLA; });
+    row = cands.length === 1 ? cands[0] : cands.filter(function (r) { return r.fila === Number(rec.FILA); })[0];
+  }
   if (!row) return { activo: false };
   var F = ctx.fields, v = function (f) { return F[f] == null ? '' : String(row.display[F[f]] == null ? '' : row.display[F[f]]).trim(); };
   return { activo: rec.ESTADO_REG === 'ACTIVO', fila: row.fila, codigo: v('CODIGO'), ot: v('OT'), proceso: v('PROCESO'),
@@ -3269,9 +3283,11 @@ function apiSubirEvidencias_(b) {
     try { env = tgEnviarFotos_(tipo, blobs, texto); }
     catch (e) { deleteProp_(claveEnv); logAux_('EVIDENCIA_ERROR', tipo + ' · operación ' + idOp.slice(0, 8) + ' · ' + tgSanear_(e.message)); throw e; }
     var ahora = nowIso_(), token = tokenDeRegistro_(op.id) || nuevoTokenEnlace_();
+    // v1.8.4 · Interruptor de Ajustes «Adjuntar enlace fotográfico al Excel al liberar» (lo envía la app con cada lote).
+    var enlaceLib = tipo === 'LIBERACION' && (b.enlaceExcel === true || b.enlaceExcel === 'true');
     filas = env.mensajes.map(function (m, i) {
       return [Utilities.getUuid(), op.id, idOp, tipo, op.codigo, op.ot, ubic, datos.proceso || '', tipo === 'OBSERVACION' ? op.observacion : '',
-        ahora, op.inspector, env.chat, m.message_id, m.file_id, m.mini, i + 1, 'DISPONIBLE', tipo === 'OBSERVACION' ? 'PENDIENTE' : 'NO_APLICA',
+        ahora, op.inspector, env.chat, m.message_id, m.file_id, m.mini, i + 1, 'DISPONIBLE', tipo === 'OBSERVACION' || enlaceLib ? 'PENDIENTE' : 'NO_APLICA',
         'Telegram: ' + env.mensajes.length + ' foto(s), ' + env.intentos + ' intento(s)', token, subidoPor];
     });
     // Enviadas: si el índice fallara, un reintento escribe el índice con estos datos y NO vuelve a enviar.
@@ -3286,7 +3302,7 @@ function apiSubirEvidencias_(b) {
   logAux_('EVIDENCIA_ENVIADA', tipo + ' · COD ' + op.codigo + ' · OT ' + op.ot + ' · ' + filas.length + ' foto(s) · chat ' + filas[0][11] +
     ' · operación ' + idOp.slice(0, 8));
   var out = respuestaEvidencia_(tipo, fotosDeOperacion_(idOp, tipo), false);
-  if (tipo === 'OBSERVACION') {
+  if (tipo === 'OBSERVACION' || (filas[0] && (filas[0][17] || filas[0].ENLACE_EXCEL) === 'PENDIENTE')) {
     try { out.enlaceExcel = escribirEnlaceEvidencia_(op.id); }
     catch (el) { out.enlaceExcel = 'PENDIENTE'; logAux_('ERROR', 'Enlace de evidencia (se reintentará): ' + String(el && el.message || el)); }
   }
@@ -3296,7 +3312,7 @@ function apiSubirEvidencias_(b) {
 function respuestaEvidencia_(tipo, filas, duplicado) {
   return { ok: true, duplicado: duplicado, tipo: tipo, enviadas: filas.length, chatId: filas.length ? filas[0].CHAT_ID || filas[0][11] : '',
     mensajes: filas.map(function (f) { return Number(f.MESSAGE_ID || f[12]); }),
-    enlaceExcel: tipo === 'OBSERVACION' ? (filas[0] && (filas[0].ENLACE_EXCEL || filas[0][17])) || 'PENDIENTE' : 'NO_APLICA' };
+    enlaceExcel: (filas[0] && (filas[0].ENLACE_EXCEL || filas[0][17])) || (tipo === 'OBSERVACION' ? 'PENDIENTE' : 'NO_APLICA') };
 }
 
 /* ----------------------------- Hipervínculo en la columna OBSERVACIÓN ----------------------------- */
@@ -3309,13 +3325,22 @@ function respuestaEvidencia_(tipo, filas, duplicado) {
 function escribirEnlaceEvidencia_(recId) {
   var url = prop_('EVIDENCIAS_URL');
   if (!url) return 'PENDIENTE';
-  var esDelRegistro = function (f) { return f.ID_REGISTRO === String(recId) && f.TIPO === 'OBSERVACION'; };
+  var esDelRegistro = function (f) { return f.ID_REGISTRO === String(recId) && fotoEnlazable_(f); };
   return withLock_(function () {
-    var ctx = loadSource_(), reg = syncRegistry_(ctx), rec = reg.byId[recId], F = ctx.fields;
-    if (!rec || rec.ESTADO_REG !== 'ACTIVO') { marcarFotos_(esDelRegistro, 'ENLACE_EXCEL', 'REGISTRO_NO_ENCONTRADO'); return 'REGISTRO_NO_ENCONTRADO'; }
-    var cands = ctx.rows.filter(function (r) { return r.huella === rec.HUELLA; });
-    var row = cands.length === 1 ? cands[0] : (rec._match === 'HUELLA_FILA' ? reg.rowByFila[rec.FILA] : null);
-    if (!row || row.huella !== rec.HUELLA) return 'PENDIENTE';                 // ambiguo: se reintenta más tarde
+    // v1.8.4 · Atajo: se lee SOLO la fila guardada del registro (antes, todo el Excel). Si la fila no coincide
+    // (PCP ordenó o movió filas), se usa la búsqueda completa de siempre.
+    var dir = filaDirectaRegistro_(recId), ctx, row, F;
+    if (dir && dir.rec && dir.rec.ESTADO_REG !== 'ACTIVO') { marcarFotos_(esDelRegistro, 'ENLACE_EXCEL', 'REGISTRO_NO_ENCONTRADO'); return 'REGISTRO_NO_ENCONTRADO'; }
+    if (dir && dir.row) { ctx = dir.ctx; row = dir.row; }
+    else {
+      ctx = loadSource_();
+      var reg = syncRegistry_(ctx), rec = reg.byId[recId];
+      if (!rec || rec.ESTADO_REG !== 'ACTIVO') { marcarFotos_(esDelRegistro, 'ENLACE_EXCEL', 'REGISTRO_NO_ENCONTRADO'); return 'REGISTRO_NO_ENCONTRADO'; }
+      var cands = ctx.rows.filter(function (r) { return r.huella === rec.HUELLA; });
+      row = cands.length === 1 ? cands[0] : (rec._match === 'HUELLA_FILA' ? reg.rowByFila[rec.FILA] : null);
+      if (!row || row.huella !== rec.HUELLA) return 'PENDIENTE';                 // ambiguo: se reintenta más tarde
+    }
+    F = ctx.fields;
     if (F.OBS == null) return 'PENDIENTE';
     var hdr = norm_(ctx.sheet.getRange(ctx.headerRow, F.OBS + 1).getDisplayValue());
     if (FIELD_ALIASES.OBS.indexOf(hdr) < 0) return 'PENDIENTE';
@@ -3324,12 +3349,13 @@ function escribirEnlaceEvidencia_(recId) {
     var enl = enlacesRegistro_(url, recId);
     if (!enl) return 'PENDIENTE';
     var rt = rg.getRichTextValue(), texto = rt ? rt.getText() : rg.getDisplayValue();
-    // v1.8.3: si PCP/Calidad ya retiró la observación de la fila (CANT_OBS vacía o 0 y sin texto en OBS),
-    // NO se vuelve a escribir el enlace: la celda se deja tal cual y la foto queda marcada OMITIDO.
-    var cantObsTxt = F.CANT_OBS == null ? '' : String(row.display[F.CANT_OBS] == null ? '' : row.display[F.CANT_OBS]).trim();
-    if (!obsSinEnlace_(texto) && (!cantObsTxt || !(toNum_(cantObsTxt) > 0))) {
+    // v1.8.3/1.8.4: no se escribe el enlace si la fila ya no tiene lo que lo justifica: observación vigente (texto u
+    // CANT_OBS > 0) para fotos de observación, o CANT_LIB > 0 para fotos de liberación. La celda queda intacta.
+    var num = function (f) { var t = F[f] == null ? '' : String(row.display[F[f]] == null ? '' : row.display[F[f]]).trim(); return t ? toNum_(t) : 0; };
+    var obsVigente = !!obsSinEnlace_(texto) || num('CANT_OBS') > 0, libVigente = num('CANT_LIB') > 0;
+    if (!((enl.obs && obsVigente) || (enl.lib && libVigente))) {
       marcarFotos_(esDelRegistro, 'ENLACE_EXCEL', 'OMITIDO');
-      logAux_('ENLACE_OMITIDO', 'Fila ' + row.fila + ' sin observación vigente (CANT_OBS/OBS vacías) · registro ' + recId + ' · no se escribe el enlace');
+      logAux_('ENLACE_OMITIDO', 'Fila ' + row.fila + ' sin observación ni liberación vigente · registro ' + recId + ' · no se escribe el enlace');
       return 'OMITIDO';
     }
     var esperado = textoEnlaces_(texto, enl.urls.length).full;
@@ -3344,17 +3370,40 @@ function escribirEnlaceEvidencia_(recId) {
   });
 }
 
+/**
+ * v1.8.4 · Lee únicamente la fila guardada de un registro (FILA de REGISTROS) y comprueba su huella.
+ * Devuelve { rec, ctx, row } si la fila sigue siendo la del registro; { rec } si no coincide (hay que buscar en todo
+ * el Excel); null si el registro no existe. Evita leer las ~5 000 filas en cada subida de fotos.
+ */
+function filaDirectaRegistro_(recId) {
+  var rec = null;
+  loadRegistry_().forEach(function (r) { if (String(r.ID) === String(recId)) rec = r; });
+  if (!rec) return null;
+  var fila = Number(rec.FILA);
+  var id = prop_('SHEET_ID') || (modo_() === 'PRODUCCION' ? QC.SHEET_ID_ORIGINAL : QC.SHEET_ID_PRUEBA);
+  var ss = SpreadsheetApp.openById(id), found = findSheet_(ss), sh = found.sheet, hd = found.header;
+  if (!(fila > hd.row) || fila > sh.getLastRow()) return { rec: rec };
+  var lastCol = sh.getLastColumn(), rg = sh.getRange(fila, 1, 1, lastCol);
+  var d = rg.getDisplayValues()[0], F = hd.fields;
+  if (F.OBS != null && d[F.OBS] && tieneLineaEnlace_(d[F.OBS])) d[F.OBS] = obsSinEnlace_(d[F.OBS]);
+  if (fingerprint_(d, F) !== rec.HUELLA) return { rec: rec };
+  return { rec: rec, ctx: { ss: ss, sheet: sh, headerRow: hd.row, lastCol: lastCol, fields: F },
+    row: { fila: fila, display: d, huella: rec.HUELLA } };
+}
+
 /* ----------------------------- API: galería (app) ----------------------------- */
 
 /** evidencias {tipo?, q? (código u OT), desde?, hasta? (AAAA-MM-DD), ubicacion?, pagina?, tam?} → agrupado por operación. */
 function apiEvidencias_(p) {
-  var tipo = String(p.tipo || '').toUpperCase(), q = norm_(p.q || ''), ub = norm_(p.ubicacion || '');
+  var tipo = String(p.tipo || '').toUpperCase(), q = norm_(p.q || ''), ub = norm_(p.ubicacion || ''), insp = norm_(p.inspector || '');
   var desde = String(p.desde || ''), hasta = String(p.hasta || '');
   var grupos = {}, orden = [];
   leerFotos_().filas.forEach(function (f) {
     if (tipo && f.TIPO !== tipo) return;
     if (q && norm_(f.CODIGO).indexOf(q) < 0 && norm_(f.OT).indexOf(q) < 0) return;
     if (ub && norm_(f.UBICACION).indexOf(ub) < 0) return;
+    // v1.8.4 · Inspector: el responsable del registro o quien adjuntó las fotos.
+    if (insp && norm_(f.INSPECTOR).indexOf(insp) < 0 && norm_(f.SUBIDO_POR || '').indexOf(insp) < 0) return;
     var dia = f.FECHA.slice(0, 10);
     if ((desde && dia < desde) || (hasta && dia > hasta)) return;
     var k = f.ID_OPERACION + '|' + f.TIPO;
@@ -3444,7 +3493,7 @@ function rutaWebEvidencias_(b) {
     if (!fotos.some(function (f) { return f.ID_FOTO === idFoto; })) throw qcErr_('FOTO_NO_ENCONTRADA', 'Fotografía no encontrada.');
     return apiFotoEvidencia_({ idFoto: idFoto, tam: b.tam, idRegistro: fotos[0].ID_REGISTRO });
   }
-  fotos.sort(function (a, c) { return a.TIPO === c.TIPO ? (a.FECHA === c.FECHA ? Number(a.ORDEN) - Number(c.ORDEN) : (a.FECHA < c.FECHA ? -1 : 1)) : (a.TIPO === 'OBSERVACION' ? -1 : 1); });
+  fotos.sort(ordenFotosPagina_);
   var datos = datosRegistro_(fotos[0].ID_REGISTRO) || {};
   var f0 = fotos.filter(function (f) { return f.TIPO === 'OBSERVACION'; })[0] || fotos[0];
   // Sin el ID interno del registro ni datos de otros registros: solo lo que se muestra en la página.
@@ -3475,7 +3524,7 @@ function tareasEvidencias_(cfg, si) {
   }
   if (prop_('EVIDENCIAS_URL')) {
     var pend = {};
-    leerFotos_().filas.forEach(function (f) { if (f.TIPO === 'OBSERVACION' && f.ENLACE_EXCEL === 'PENDIENTE') pend[f.ID_REGISTRO] = true; });
+    leerFotos_().filas.forEach(function (f) { if (fotoEnlazable_(f) && f.ENLACE_EXCEL === 'PENDIENTE') pend[f.ID_REGISTRO] = true; });
     Object.keys(pend).slice(0, 5).forEach(function (id) {
       try { escribirEnlaceEvidencia_(id); } catch (e) { logAux_('ERROR', 'Enlace de evidencia ' + id + ': ' + String(e && e.message || e)); }
     });

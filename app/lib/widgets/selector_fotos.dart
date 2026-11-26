@@ -1,5 +1,5 @@
 // v1.8 · Captura de evidencias en el formulario de registro: cámara o galería, vista previa,
-// eliminación antes de guardar y compresión a JPG de ~1 MB conservando el detalle de la pieza.
+// eliminación antes de guardar y compresión a JPG (~700 KB, 1600 px) conservando el detalle de la pieza.
 import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
@@ -9,14 +9,14 @@ import 'package:image_picker/image_picker.dart';
 import '../evidencias.dart';
 import '../theme.dart';
 
-/// Comprime a JPG: lado mayor ~2560 px y calidad decreciente (90 → 60) hasta ~1 MB.
+/// Comprime a JPG: lado mayor [kLadoMayorFoto] px y calidad decreciente (88 → 60) hasta ~[kObjetivoBytesFoto].
 Future<Uint8List?> comprimirEvidencia(String ruta) async {
   var q = kEscalaCalidad.first;
   while (true) {
     final out = await FlutterImageCompress.compressWithFile(
       ruta,
-      minWidth: 1920,
-      minHeight: 1920,
+      minWidth: kLadoMayorFoto,
+      minHeight: kLadoMayorFoto,
       quality: q,
       format: CompressFormat.jpeg,
       keepExif: false,

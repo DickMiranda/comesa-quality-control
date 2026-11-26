@@ -23,9 +23,18 @@ import 'widgets/pendientes_modal.dart';
 final appState = AppState();
 /// v1.8 · Cola persistente de evidencias fotográficas (se envían después de registrar, con reintentos).
 final colaEvidencias = ColaEvidencias.dispositivo((lote, fotos) => appState.api.subirEvidencias(
-    idOperacion: lote.idOperacion, idRegistro: lote.idRegistro, tipo: lote.tipo, fotosBase64: fotos, subidoPor: lote.subidoPor));
+    idOperacion: lote.idOperacion, idRegistro: lote.idRegistro, tipo: lote.tipo, fotosBase64: fotos, subidoPor: lote.subidoPor, enlaceExcel: lote.enlaceExcel));
 final messengerKey = GlobalKey<ScaffoldMessengerState>();
 final navKey = GlobalKey<NavigatorState>();
+
+/// v1.8.4 · Pestaña pedida desde cualquier pantalla (p. ej. «IR A PENDIENTES» tras guardar con fotos).
+final pestanaPedida = ValueNotifier<int?>(null);
+
+/// Cierra las pantallas abiertas (formulario, detalle…) y muestra Pendientes de inmediato.
+void irAPendientes() {
+  navKey.currentState?.popUntil((r) => r.isFirst);
+  pestanaPedida.value = 1;
+}
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -152,10 +161,18 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     _ir(appState.prefs.pantallaInicio);
+    pestanaPedida.addListener(_pestanaPedida);
     WidgetsBinding.instance.addPostFrameCallback((_) => _alAbrir());
     _timerEvidencias = Timer.periodic(const Duration(minutes: 2), (_) {
       if (colaEvidencias.pendientes > 0) colaEvidencias.procesar();
     });
+  }
+
+  void _pestanaPedida() {
+    final i = pestanaPedida.value;
+    if (i == null || !mounted) return;
+    pestanaPedida.value = null;
+    _ir(i);
   }
 
   void _ir(int i) => setState(() {
@@ -195,6 +212,7 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    pestanaPedida.removeListener(_pestanaPedida);
     _timerEvidencias?.cancel();
     super.dispose();
   }

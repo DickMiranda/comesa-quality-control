@@ -240,20 +240,6 @@ class ApiClient {
     return j;
   }
 
-  /// v1.4.0 · Centro de respaldos (solo lectura).
-  Future<Map<String, dynamic>> getRespaldos() async {
-    final j = await _get({'action': 'respaldos'});
-    _check(j);
-    return j;
-  }
-
-  /// v1.4.0 · Verifica las huellas del último respaldo (no lo modifica).
-  Future<Map<String, dynamic>> verificarRespaldo() async {
-    final j = await _get({'action': 'verificarRespaldo'});
-    _check(j);
-    return Map<String, dynamic>.from(j['verificacion'] as Map);
-  }
-
   Future<Map<String, dynamic>> getDiagnostico() async {
     final j = await _get({'action': 'diagnostico'});
     _check(j);
@@ -277,8 +263,10 @@ class ApiClient {
     required String tipo,
     required List<String> fotosBase64,
     String subidoPor = '',
+    bool enlaceExcel = false,
   }) =>
-      _post({'action': 'subirEvidencias', 'idOperacion': idOperacion, 'id': idRegistro, 'tipo': tipo, 'fotos': fotosBase64, 'subidoPor': subidoPor},
+      _post({'action': 'subirEvidencias', 'idOperacion': idOperacion, 'id': idRegistro, 'tipo': tipo, 'fotos': fotosBase64, 'subidoPor': subidoPor,
+              'enlaceExcel': enlaceExcel},
           timeout: const Duration(seconds: 150));
 
   /// v1.8 · Galería: índice de evidencias con filtros y paginación (sin imágenes).

@@ -22,12 +22,12 @@ String fechaHoraDatos(DateTime? d) =>
   final ult = s.ultimaOk == null ? null : horaCorta(s.ultimaOk!);
   final guardados = 'Datos guardados · última sincronización ${fechaHoraDatos(a.datosConfirmadosEn)} · sin confirmar';
   if (s.estado == EstadoConexion.error) return (Icons.error_outline, rojo, 'Requiere atención');
-  if (a.cargandoCache && a.data == null) return (Icons.hourglass_top, Colors.white70, 'Cargando datos guardados…');
+  if (a.cargandoCache && a.data == null) return (Icons.hourglass_top, Colors.blueGrey, 'Cargando datos guardados…');
   if (s.sincronizando && s.estado != EstadoConexion.sinConexion) {
-    if (ult != null) return (Icons.sync, Colors.lightBlueAccent, 'Sincronizando · última sincronización $ult');
+    if (ult != null) return (Icons.sync, const Color(0xFF0288D1), 'Sincronizando · última sincronización $ult');
     return a.data != null
         ? (Icons.sync, ambar, '$guardados · sincronizando…')
-        : (Icons.sync, Colors.lightBlueAccent, 'Descargando datos…');
+        : (Icons.sync, const Color(0xFF0288D1), 'Descargando datos…');
   }
   if (s.estado == EstadoConexion.enLinea) return (Icons.cloud_done, verdeComesa, 'En línea · sincronizado $ult');
   if (s.estado == EstadoConexion.sinConexion) {
@@ -37,7 +37,7 @@ String fechaHoraDatos(DateTime? d) =>
     return (Icons.cloud_off, ambar,
         a.data != null ? 'Sin conexión · ${guardados[0].toLowerCase()}${guardados.substring(1)}$reintento' : 'Sin conexión$reintento');
   }
-  return a.data != null ? (Icons.cloud_queue, ambar, guardados) : (Icons.cloud_queue, Colors.white70, 'Conectando…');
+  return a.data != null ? (Icons.cloud_queue, ambar, guardados) : (Icons.cloud_queue, Colors.blueGrey, 'Conectando…');
 }
 
 /// Píldora de estado para cabeceras oscuras (Inicio).

@@ -1162,10 +1162,10 @@ console.log('\n[22] v1.8 · Evidencias fotográficas: Telegram (dos destinos), �
     'v1.8.2 · Cada registro recibe un token aleatorio propio de 256 bits (64 hex); todas sus fotos comparten el mismo');
   ok(![b.row.id, a.row.id, PROPS.APP_KEY, TG_TOKEN, svcDe()].some(x => tokB.includes(String(x).toLowerCase()) || String(x).includes(tokB)) && !tokB.includes(String(b.row.fila)),
     'El token no contiene ni deriva visiblemente del ID del registro, la fila, la clave de la app, la clave de servicio ni el token del bot');
-  ok(celda.s === 'Sin pieza\n📷 Foto 1  📷 Foto 2' && linkUrl === URL_EV + '?t=' + tokB + '&f=1' && celda.rt.links[1].u === URL_EV + '?t=' + tokB + '&f=2' &&
-     !linkUrl.includes(b.row.id) && celda.rt.links[0].a === 'Sin pieza\n'.length && celda.rt.links.length === 2 &&
+  ok(celda.s === 'Sin pieza  📷 Foto 1  📷 Foto 2' && linkUrl === URL_EV + '?t=' + tokB + '&f=1' && celda.rt.links[1].u === URL_EV + '?t=' + tokB + '&f=2' &&
+     !linkUrl.includes(b.row.id) && celda.rt.links[0].a === 'Sin pieza  '.length && celda.rt.links.length === 2 &&
      celda.rt.styles.every(x => x.st.underline === true && x.st.color === '#1155CC'),
-    'Columna U: «Sin pieza» se conserva y debajo «📷 Foto 1  📷 Foto 2» (2 fotos, un enlace por foto) en azul subrayado, por el TOKEN del registro (sin ID ni fila en la URL)');
+    'Columna U: «Sin pieza» se conserva y a continuación, en la misma línea, «📷 Foto 1  📷 Foto 2» (2 fotos, un enlace por foto) en azul subrayado, por el TOKEN del registro (sin ID ni fila en la URL)');
   const wsEnl = origWrites().slice(w0);
   ok(wsEnl.length === 3 && wsEnl.map(w => w.m).join() === 'setRichTextValue,setVerticalAlignment,setHorizontalAlignment' &&
      wsEnl.every(w => w.c === F.OBS + 1 && w.r === 2722 && w.nr === 1 && w.nc === 1) && fotosIdx().filter(x => x[C('TIPO')] === 'OBSERVACION').every(x => x[C('ENLACE_EXCEL')] === 'ESCRITO'),
@@ -1182,10 +1182,10 @@ console.log('\n[22] v1.8 · Evidencias fotográficas: Telegram (dos destinos), �
 
   // Nueva liberación del mismo registro: el enlace se conserva
   let rr = post(G, liberarBody(d, rowB, 1, 1, { observacion: 'Sin pieza' }));
-  ok(rr.ok && celda.s === 'Sin pieza\n📷 Foto 1  📷 Foto 2' && celda.rt && celda.rt.links.length === 2, 'Liberación posterior con la misma nota → la celda OBS (y su enlace) no se toca');
+  ok(rr.ok && celda.s === 'Sin pieza  📷 Foto 1  📷 Foto 2' && celda.rt && celda.rt.links.length === 2, 'Liberación posterior con la misma nota → la celda OBS (y su enlace) no se toca');
   d = get(G, { action: 'data' }); rowB = d.filas.find(f => f.id === b.row.id);
   rr = post(G, liberarBody(d, rowB, 1, 1, { observacion: 'Inclusiones NM' }));
-  ok(rr.ok && celda.s === 'Inclusiones NM\n📷 Foto 1  📷 Foto 2' && celda.rt.links[0].u === URL_EV + '?t=' + tokB + '&f=1',
+  ok(rr.ok && celda.s === 'Inclusiones NM  📷 Foto 1  📷 Foto 2' && celda.rt.links[0].u === URL_EV + '?t=' + tokB + '&f=1',
     'Cambio de nota → nueva observación + el MISMO enlace del registro');
 
   // v1.8.3 · PCP retira la observación de la fila (CANT_OBS y OBS vacías) → el enlace NO se vuelve a escribir
@@ -1204,6 +1204,38 @@ console.log('\n[22] v1.8 · Evidencias fotográficas: Telegram (dos destinos), �
     ok(origWrites().slice(w1).filter(w => w.c === F.OBS + 1).length === 0, 'v1.8.3 · OMITIDO no se reintenta en la siguiente pasada');
     [celda, cObs].forEach((x, k) => { Object.keys(x).forEach(key => delete x[key]); Object.assign(x, snap[k]); });
     filasB.forEach(r => { r[cE].v = 'ESCRITO'; r[cE].s = 'ESCRITO'; });
+  }
+
+  // v1.8.4 · Interruptor «Adjuntar enlace fotográfico al Excel al liberar» + lectura de UNA fila al subir
+  {
+    const realLoad2 = G.loadSource_; let lecturasCompletas = 0;
+    G.loadSource_ = function () { lecturasCompletas++; return realLoad2.apply(this, arguments); };
+    const dLib = get(G, { action: 'data' });
+    const libres = dLib.filas.filter(f => f.id && f.fila > 2600 && ![2722, 2724].includes(f.fila) && !String(f.v[F.CANT_LIB] || '').trim() &&
+      !String(f.v[F.CANT_OBS] || '').trim() && Number(String(f.v[F.CANT] || '').replace(',', '.')) >= 2).map(f => f.fila);
+    const filaOn = libres[0], filaOff = libres[1];
+    const on = liberar(G, filaOn, 1, 0, '');
+    const celOn = sheet2026().cell(filaOn, F.OBS + 1), antes = celOn.s || '';
+    let w1 = origWrites().length; lecturasCompletas = 0;
+    let rl = post(G, { action: 'subirEvidencias', idOperacion: on.r.idOperacion, id: on.row.id, tipo: 'LIBERACION', fotos: [jpg(7), jpg(8)], enlaceExcel: true });
+    const tokOn = (fotosIdx().find(x => x[C('ID_REGISTRO')] === on.row.id) || [])[C('TOKEN_ENLACE')];
+    ok(on.r.ok && rl.ok && rl.enlaceExcel === 'ESCRITO' && TG_SENT[TG_SENT.length - 1].chat === LIBCHAT &&
+       celOn.s === (antes ? antes + '  ' : '') + '📷 Foto 1  📷 Foto 2' && celOn.rt.links[0].u === URL_EV + '?t=' + tokOn + '&f=1' && celOn.va === 'middle' && celOn.ha === 'left',
+      'v1.8.4 · Interruptor ACTIVADO: liberación con 2 fotos confirmadas → enlace en la columna U (misma línea, izquierda, centrado vertical), solo al grupo de liberaciones');
+    ok(origWrites().slice(w1).every(w => w.r === filaOn && w.c === F.OBS + 1), 'v1.8.4 · Solo se escribe la celda U de esa fila');
+    ok(lecturasCompletas === 0, 'v1.8.4 · Subida rápida: se lee solo la fila del registro, no todo el Excel (lecturas completas: ' + lecturasCompletas + ')');
+    rl = post(G, { action: 'subirEvidencias', idOperacion: on.r.idOperacion, id: on.row.id, tipo: 'LIBERACION', fotos: [jpg(7), jpg(8)], enlaceExcel: true });
+    ok(rl.ok && rl.duplicado && celOn.rt.links.length === 2, 'v1.8.4 · Reintento → duplicado, sin enlace repetido');
+    const off = liberar(G, filaOff, 1, 0, '');
+    const celOff = sheet2026().cell(filaOff, F.OBS + 1), antesOff = celOff.s;
+    w1 = origWrites().length;
+    rl = post(G, { action: 'subirEvidencias', idOperacion: off.r.idOperacion, id: off.row.id, tipo: 'LIBERACION', fotos: [jpg(9)], enlaceExcel: false });
+    ok(off.r.ok && rl.ok && rl.enlaceExcel === 'NO_APLICA' && origWrites().length === w1 && celOff.s === antesOff && !celOff.rt &&
+       fotosIdx().filter(x => x[C('ID_REGISTRO')] === off.row.id).every(x => x[C('ENLACE_EXCEL')] === 'NO_APLICA'),
+      'v1.8.4 · Interruptor DESACTIVADO: la liberación con fotos NO agrega enlace (0 escrituras en el Excel)');
+    G.reiniciarMemo_(); G.tareasEvidencias_(G.getConfig_(), () => false);
+    ok(origWrites().length === w1, 'v1.8.4 · La tarea periódica tampoco agrega enlaces a liberaciones subidas con el interruptor desactivado');
+    G.loadSource_ = realLoad2;
   }
 
   // PCP ordena/mueve filas: el enlace viaja con la celda y el ID sigue resolviendo el registro correcto
@@ -1300,8 +1332,11 @@ console.log('\n[22] v1.8 · Evidencias fotográficas: Telegram (dos destinos), �
   }
 
   const ga = post(G, { action: 'evidencias', tipo: 'OBSERVACION' }), gl = post(G, { action: 'evidencias', q: cod }), gt = post(G, { action: 'evidencias', tam: 1, pagina: 2 });
+  const gi = post(G, { action: 'evidencias', inspector: 'victor' }), gn = post(G, { action: 'evidencias', inspector: 'nadie-xyz' });
+  ok(gi.ok && gi.total === 1 && gi.items[0].subidoPor === 'Victor Terry' && gn.ok && gn.total === 0,
+    'v1.8.4 · Búsqueda por inspector (responsable o quien adjuntó las fotos), sin distinguir mayúsculas');
   ok(ga.ok && ga.total === 1 && ga.items[0].fotos.length === 2 && ga.items[0].tipo === 'OBSERVACION' && gl.items.some(i => i.tipo === 'LIBERACION' && i.fotos.length === 3) &&
-     gt.items.length === 1 && gt.total === 2, 'Galería (app): filtros por tipo y código/OT, agrupado por operación, paginación');
+     gt.items.length === 1 && gt.total === 4, 'Galería (app): filtros por tipo y código/OT, agrupado por operación, paginación');
   const ap = post(G, { action: 'fotoEvidencia', idFoto: idLib, tam: 'mini' });
   ok(ap.ok && ap.b64.length > 10, 'App: fotoEvidencia devuelve la miniatura desde Telegram vía backend');
 
@@ -1379,7 +1414,7 @@ console.log('\n[22] v1.8 · Evidencias fotográficas: Telegram (dos destinos), �
     const c7 = liberar(G7, 2722, 0, 1, 'prueba');
     post(G7, { action: 'subirEvidencias', idOperacion: c7.r.idOperacion, id: c7.row.id, tipo: 'OBSERVACION', fotos: [jpg(1)], subidoPor: 'Dick Miranda' });
     const cel = sheet2026().cell(2722, F7.OBS + 1), tk = fotosIdx()[0][C('TOKEN_ENLACE')];
-    ok(cel.s === 'prueba\n📷 Foto' && cel.rt.links.length === 1 && cel.rt.links[0].u === PROPS.EVIDENCIAS_URL + '?t=' + tk,
+    ok(cel.s === 'prueba  📷 Foto' && cel.rt.links.length === 1 && cel.rt.links[0].u === PROPS.EVIDENCIAS_URL + '?t=' + tk,
       'Una sola foto → «📷 Foto» con un enlace (sin número)');
     // Estado como el de producción v1.8.1: fila FOTOS sin token, enlace viejo ?r=<ID> con el texto largo.
     const fs7 = FILES[PROPS.AUX_ID].getSheetByName('FOTOS');
@@ -1390,7 +1425,7 @@ console.log('\n[22] v1.8 · Evidencias fotográficas: Telegram (dos destinos), �
     const w7 = origWrites().length;
     delete PROPS.MIGRA_ENLACES_182; G7.reiniciarMemo_(); G7.tareasEvidencias_(G7.getConfig_(), () => false);
     const tk2 = fotosIdx()[0][C('TOKEN_ENLACE')];
-    ok(/^[0-9a-f]{64}$/.test(tk2) && cel.s === 'prueba\n📷 Foto' && cel.rt.links[0].u === PROPS.EVIDENCIAS_URL + '?t=' + tk2 && cel.va === 'middle' && cel.ha === 'left' &&
+    ok(/^[0-9a-f]{64}$/.test(tk2) && cel.s === 'prueba  📷 Foto' && cel.rt.links[0].u === PROPS.EVIDENCIAS_URL + '?t=' + tk2 && cel.va === 'middle' && cel.ha === 'left' &&
        origWrites().slice(w7).every(w => w.c === F7.OBS + 1 && w.r === 2722) && PROPS.MIGRA_ENLACES_182 === 'OK' && logs2(null, 'MIGRACION_ENLACES') === 1,
       'Migración v1.8.1 → v1.8.2: token asignado y la celda pasa de «📷 VER EVIDENCIA FOTOGRÁFICA» (?r=ID) a «📷 Foto» (?t=token), conservando «prueba»; solo esa celda');
     const svc7 = crypto.createHmac('sha256', PROPS.APP_KEY).update('COMESA-EVIDENCIAS-WEB-v1').digest('hex');
@@ -1564,7 +1599,7 @@ ok(hits.length === 0, 'Sin operaciones de borrado/limpieza/inserción en el cód
 { // .sort( solo sobre ARREGLOS en memoria (nunca Range.sort): todas las apariciones están en funciones de cálculo/listado
   const L = codeNoComments.split('\n'); const fnDe2 = i => { for (let j = i; j >= 0; j--) { const m = L[j].match(/^function ([A-Za-z0-9_]+)\s*\(/); if (m) return m[1]; } return '?'; };
   const fns = [...new Set(L.map((l, i) => /\.sort\(/.test(l) ? fnDe2(i) : null).filter(Boolean))];
-  ok(fns.every(f => ['calcularDashboard_', 'syncRegistry_', 'operacionesPendientes_', 'apiEvidencias_', 'rutaWebEvidencias_'].includes(f)) && !/getRange\([^)]*\)\.sort/.test(codeNoComments), '.sort( solo en arreglos en memoria (' + fns.join(', ') + '); ningún Range.sort');
+  ok(fns.every(f => ['calcularDashboard_', 'syncRegistry_', 'operacionesPendientes_', 'apiEvidencias_', 'rutaWebEvidencias_', 'enlacesRegistro_'].includes(f)) && !/getRange\([^)]*\)\.sort/.test(codeNoComments), '.sort( solo en arreglos en memoria (' + fns.join(', ') + '); ningún Range.sort');
   const papelera = [...new Set(L.map((l, i) => /trashed:\s*true/.test(l) ? fnDe2(i) : null).filter(Boolean))];
   const ret = CODE.slice(CODE.indexOf('function aplicarRetencion_('), CODE.indexOf('\nfunction ', CODE.indexOf('function aplicarRetencion_(') + 10));
   ok(papelera.join() === 'aplicarRetencion_' && /indexOf\(RESPALDO_PREFIJO\) !== 0 && f\.name\.indexOf\(PRUEBA_PREFIJO\) !== 0/.test(ret) && /f\.id === proteger/.test(ret),

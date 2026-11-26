@@ -13,7 +13,6 @@ import 'diagnostico.dart';
 import 'evidencias.dart';
 import 'historial.dart';
 import 'notificaciones.dart';
-import 'respaldos.dart';
 import 'solicitudes.dart';
 
 class MasScreen extends StatelessWidget {
@@ -86,10 +85,9 @@ class MasScreen extends StatelessWidget {
               item(Icons.tune, 'Preferencias de uso', 'Inspector activo, pantalla inicial, ventana de pendientes, Dashboard',
                   () => _push(context, const AjustesScreen())),
             ]),
-            grupo('SISTEMA Y SEGURIDAD', [
-              item(Icons.shield_outlined, 'Respaldos', 'Ubicación, integridad y verificación', () => _push(context, const RespaldosScreen())),
+            grupo('SISTEMA', [
               item(Icons.monitor_heart_outlined, 'Diagnóstico', 'Producción, sincronización, versiones e informe', () => _push(context, const DiagnosticoScreen())),
-              item(Icons.info_outline, 'Acerca de', 'COMESA QUALITY CONTROL v$kAppVersion · conexión y administración',
+              item(Icons.info_outline, 'Acerca de', 'COMESA QUALITY CONTROL v$kAppVersion · sincronización y estado',
                   () => _push(context, const AjustesScreen(seccion: SeccionAjustes.sistema))),
             ]),
           ]);

@@ -41,6 +41,8 @@ class Preferencias {
   String? inspectorActivo;
   int pantallaInicio = 0;
   bool modalPendientes = true;
+  /// v1.8.4 · Agregar «📷 Foto» en la columna U del Excel cuando se confirman las fotos de una LIBERACIÓN.
+  bool enlaceExcelLiberar = true;
   double escalaTexto = 1.0;            // 1.0 · 1.15 · 1.3
   bool compacto = false;               // densidad de tarjetas
   bool animaciones = true;
@@ -69,6 +71,7 @@ class Preferencias {
     pantallaInicio = p.getInt('pref_inicio') ?? 0;
     if (!pantallasInicio.containsKey(pantallaInicio)) pantallaInicio = 0;
     modalPendientes = p.getBool('pref_modal') ?? true;
+    enlaceExcelLiberar = p.getBool('pref_enlace_excel_lib') ?? true;
     escalaTexto = p.getDouble('pref_escala') ?? 1.0;
     compacto = p.getBool('pref_compacto') ?? false;
     animaciones = p.getBool('pref_anim') ?? true;
@@ -99,6 +102,7 @@ class Preferencias {
     }
     await p.setInt('pref_inicio', pantallaInicio);
     await p.setBool('pref_modal', modalPendientes);
+    await p.setBool('pref_enlace_excel_lib', enlaceExcelLiberar);
     await p.setDouble('pref_escala', escalaTexto);
     await p.setBool('pref_compacto', compacto);
     await p.setBool('pref_anim', animaciones);
@@ -131,6 +135,7 @@ class Preferencias {
         'inspectorActivo': inspectorActivo ?? '(no definido)',
         'pantallaInicio': pantallasInicio[pantallaInicio],
         'resumenPendientesAlIniciar': modalPendientes,
+        'enlaceExcelAlLiberar': enlaceExcelLiberar,
         'escalaTexto': escalaTexto,
         'compacto': compacto,
         'animaciones': animaciones,

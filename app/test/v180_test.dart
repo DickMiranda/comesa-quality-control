@@ -302,11 +302,12 @@ void main() {
 
   group('Compresión de fotografías', () {
     test('Calidad decreciente hasta ~1 MB, sin bajar de 60', () {
-      expect(siguienteCalidad(800 * 1024, 90), isNull);
-      expect(siguienteCalidad(1150 * 1024, 90), isNull, reason: 'margen del 15 %');
-      expect(siguienteCalidad(2 * 1024 * 1024, 90), 84);
-      expect(siguienteCalidad(2 * 1024 * 1024, 66), 60);
+      expect(siguienteCalidad(600 * 1024, 88), isNull);
+      expect(siguienteCalidad(800 * 1024, 88), isNull, reason: 'margen del 15 %');
+      expect(siguienteCalidad(2 * 1024 * 1024, 88), 82);
+      expect(siguienteCalidad(2 * 1024 * 1024, 64), 60);
       expect(siguienteCalidad(5 * 1024 * 1024, 60), isNull, reason: 'no se destruye el detalle');
+      expect(kLadoMayorFoto, 1600);
       expect(kMaxFotosRegistro, 5);
     });
     test('Solo JPG', () {

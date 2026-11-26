@@ -1,3 +1,4 @@
+import 'dart:async';
 // v1.5.0 · LIBERACIONES PENDIENTES agrupadas por FECHA DECLARADA (col. A del Excel).
 // Usa los datos ya sincronizados (cero consultas adicionales al backend). No confunde la fecha
 // declarada con la hora real de creación (no verificable) ni con la referencia de detección del sistema.
@@ -119,13 +120,8 @@ List<GrupoDia> agruparPorDia(List<ItemPendiente> todas, DateTime hoyLima,
   return out;
 }
 
-Color colorEdad(Duration? e) {
-  if (e == null) return Colors.blueGrey;
-  if (e.inHours >= 72) return rojo;
-  if (e.inHours >= 48) return Colors.deepOrange;
-  if (e.inHours >= 24) return ambar;
-  return verdeComesa;
-}
+/// v1.8.4 · Pendientes: amarillo con menos de 24 h, rojo desde las 24 h (sin fecha: gris, no se inventa la antigüedad).
+Color colorEdad(Duration? e) => e == null ? Colors.blueGrey : colorSemaforo(EstadoQC.pendiente, e);
 
 class PendientesScreen extends StatefulWidget {
   final VoidCallback? onVerTodas;
@@ -139,9 +135,17 @@ class _PendientesScreenState extends State<PendientesScreen> {
   String _proceso = '', _cliente = '', _texto = '';
   final Set<String> _contraidos = {};
   final _buscar = TextEditingController();
+  Timer? _reloj; // v1.8.4: redibuja cada minuto → el color pasa a rojo justo al cumplir 24 h, sin recargar datos
+
+  @override
+  void initState() {
+    super.initState();
+    _reloj = Timer.periodic(const Duration(minutes: 1), (_) { if (mounted) setState(() {}); });
+  }
 
   @override
   void dispose() {
+    _reloj?.cancel();
     _buscar.dispose();
     super.dispose();
   }
@@ -388,7 +392,7 @@ class _Item extends StatelessWidget {
               padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
               decoration: BoxDecoration(color: col.withOpacity(.15), borderRadius: BorderRadius.circular(20)),
               child: Text(x.edad == null ? 'sin fecha' : '${h >= 72 ? '> 72 h · ' : (h >= 48 ? '> 48 h · ' : (h >= 24 ? '> 24 h · ' : ''))}${textoDuracion(x.edad!.$1)}',
-                  style: TextStyle(color: col, fontWeight: FontWeight.w800, fontSize: 11.5)),
+                  style: TextStyle(color: tonoLegible(context, col), fontWeight: FontWeight.w800, fontSize: 11.5)),
             ),
           ]),
           if (v('DESCRIPCION') != '—')

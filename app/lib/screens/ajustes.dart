@@ -17,7 +17,6 @@ import '../theme.dart';
 import '../widgets/estado_sync.dart';
 import 'diagnostico.dart';
 import 'notificaciones.dart';
-import 'respaldos.dart';
 
 /// v1.7: sección a mostrar cuando se entra desde el menú Ajustes (null = todas las preferencias).
 enum SeccionAjustes { apariencia, horario, sistema }
@@ -30,34 +29,10 @@ class AjustesScreen extends StatefulWidget {
 }
 
 class _AjustesScreenState extends State<AjustesScreen> {
-  late final _url = TextEditingController(text: appState.config.url);
-  late final _key = TextEditingController(text: appState.config.key);
-  final _nuevo = TextEditingController();
-  late List<String> _inspectores = List.of(appState.data?.config.inspectores ?? const <String>[]);
-  bool _ocultarKey = true;
-  bool _guardandoLista = false;
   bool _probando = false;
   int? _latencia;
 
-  @override
-  void dispose() {
-    _url.dispose();
-    _key.dispose();
-    _nuevo.dispose();
-    super.dispose();
-  }
-
   void _snack(String m) => ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(m)));
-
-  Future<void> _guardarConexion() async {
-    await appState.config.save(_url.text, _key.text);
-    appState.sync.raw = null; // con otra URL/clave, la siguiente consulta es completa
-    await appState.refresh();
-    if (!mounted) return;
-    final s = appState.sync;
-    _snack(s.estado == EstadoConexion.enLinea ? 'Conexión correcta.' : 'No se pudo conectar: ${s.errorCritico ?? s.ultimoFallo ?? 'sin respuesta'}');
-    setState(() => _inspectores = List.of(appState.data?.config.inspectores ?? _inspectores));
-  }
 
   Future<void> _verificarConexion() async {
     setState(() => _probando = true);
@@ -71,22 +46,6 @@ class _AjustesScreenState extends State<AjustesScreen> {
       if (mounted) _snack('Sin conexión con el backend: $e');
     } finally {
       if (mounted) setState(() => _probando = false);
-    }
-  }
-
-  Future<void> _guardarLista() async {
-    setState(() => _guardandoLista = true);
-    try {
-      final r = await appState.api.setInspectores(_inspectores);
-      await appState.refresh(silent: true);
-      if (mounted) {
-        setState(() => _inspectores = r);
-        _snack('Lista de inspectores actualizada para todo el equipo.');
-      }
-    } catch (e) {
-      if (mounted) _snack('No se guardó: $e');
-    } finally {
-      if (mounted) setState(() => _guardandoLista = false);
     }
   }
 
@@ -190,6 +149,17 @@ class _AjustesScreenState extends State<AjustesScreen> {
                   ],
                   onChanged: (v) => _guardar(() => p.inspectorActivo = v),
                 ),
+              ),
+            ]),
+            _Seccion(icono: Icons.photo_camera, titulo: 'Evidencias fotográficas', ayuda: 'Fotos de liberaciones y observaciones.', children: [
+              SwitchListTile(
+                secondary: const Icon(Icons.link),
+                value: p.enlaceExcelLiberar,
+                onChanged: (v) => _guardar(() => p.enlaceExcelLiberar = v),
+                title: const Text('Adjuntar enlace fotográfico al Excel al liberar'),
+                subtitle: Text(p.enlaceExcelLiberar
+                    ? 'ACTIVADO: al confirmarse las fotos de una liberación, se agrega «📷 Foto» en la columna OBSERVACIÓN (U).'
+                    : 'DESACTIVADO: las fotos de liberación van a Telegram sin agregar enlace al Excel.'),
               ),
             ]),
             _Seccion(icono: Icons.home, titulo: 'Inicio', ayuda: 'Qué ver al abrir la aplicación.', children: [
@@ -333,15 +303,6 @@ class _AjustesScreenState extends State<AjustesScreen> {
                 onTap: _abrirExcelOficial,
               ),
             ]),
-            _Seccion(icono: Icons.shield, titulo: 'Seguridad y copias de respaldo', ayuda: 'Consulta de solo lectura. Sin restauraciones desde la app.', children: [
-              ListTile(
-                leading: const Icon(Icons.backup),
-                title: const Text('Centro de respaldos'),
-                subtitle: const Text('Ubicación real, último respaldo, integridad, retención y verificación.'),
-                trailing: const Icon(Icons.chevron_right),
-                onTap: () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => const RespaldosScreen())),
-              ),
-            ]),
             _Seccion(icono: Icons.monitor_heart, titulo: 'Diagnóstico del sistema', ayuda: 'Para soporte técnico; el informe excluye credenciales.', children: [
               ListTile(
                 leading: const Icon(Icons.medical_information),
@@ -352,44 +313,9 @@ class _AjustesScreenState extends State<AjustesScreen> {
               ),
             ]),
 
-            // ======================= ADMINISTRACIÓN =======================
-            const _Grupo('ADMINISTRACIÓN', 'Cambios que afectan a TODO el equipo.'),
-            _Seccion(icono: Icons.groups, titulo: 'Inspectores (lista de «Liberado por»)', ayuda: 'Se guarda en la base auxiliar del backend y se aplica a todos los teléfonos.', children: [
-              for (var i = 0; i < _inspectores.length; i++)
-                ListTile(
-                  dense: true,
-                  leading: CircleAvatar(radius: 14, child: Text('${i + 1}')),
-                  title: Text(_inspectores[i]),
-                  trailing: IconButton(icon: const Icon(Icons.delete_outline), onPressed: () => setState(() => _inspectores.removeAt(i))),
-                ),
-              Padding(
-                padding: const EdgeInsets.fromLTRB(16, 4, 8, 4),
-                child: Row(children: [
-                  Expanded(child: TextField(controller: _nuevo, decoration: const InputDecoration(labelText: 'Agregar integrante'))),
-                  IconButton.filled(
-                    icon: const Icon(Icons.person_add),
-                    onPressed: () {
-                      final n = _nuevo.text.trim();
-                      if (n.length >= 3 && !_inspectores.contains(n)) {
-                        setState(() {
-                          _inspectores.add(n);
-                          _nuevo.clear();
-                        });
-                      }
-                    },
-                  ),
-                ]),
-              ),
-              Padding(
-                padding: const EdgeInsets.fromLTRB(16, 4, 16, 12),
-                child: OutlinedButton.icon(
-                  icon: const Icon(Icons.save),
-                  label: Text(_guardandoLista ? 'Guardando…' : 'GUARDAR LISTA PARA TODO EL EQUIPO'),
-                  onPressed: _guardandoLista || d == null || _inspectores.isEmpty ? null : _guardarLista,
-                ),
-              ),
-            ]),
-            _Seccion(icono: Icons.lock, titulo: 'Configuración crítica del backend (solo lectura)',
+            // v1.8.4 · Funciones administrativas (lista de inspectores, conexión técnica, respaldos) retiradas del APK operativo:
+            // se gestionan en la base auxiliar del backend (hoja CONFIG). Los inspectores solo ven lo necesario.
+            _Seccion(icono: Icons.lock, titulo: 'Configuración del backend (solo lectura)',
                 ayuda: 'Modo, hoja, columnas autorizadas y reglas de liberación: no se pueden cambiar desde la aplicación.', children: [
               ListTile(dense: true, leading: const Icon(Icons.verified_user), title: const Text('Modo'), subtitle: Text(d?.modo ?? '—')),
               ListTile(dense: true, leading: const Icon(Icons.table_rows), title: const Text('Hoja del Excel original'), subtitle: Text(d == null ? '—' : '${d.hojaNombre} · ${d.filas.length} solicitudes')),
@@ -404,29 +330,6 @@ class _AjustesScreenState extends State<AjustesScreen> {
                 leading: Icon(d?.escrituraHabilitada == true ? Icons.lock_open : Icons.lock, color: d?.escrituraHabilitada == true ? verdeComesa : rojo),
                 title: const Text('Escritura de liberaciones'),
                 subtitle: Text(d == null ? '—' : (d.escrituraHabilitada ? 'Habilitada' : 'Bloqueada: ${d.faltantesEscritura.join(', ')}')),
-              ),
-              ExpansionTile(
-                leading: const Icon(Icons.settings_ethernet),
-                title: const Text('Conexión técnica de este teléfono'),
-                subtitle: const Text('Solo para instalación o soporte'),
-                childrenPadding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
-                children: [
-                  TextField(controller: _url, decoration: const InputDecoration(labelText: 'URL del backend (Apps Script /exec)')),
-                  const SizedBox(height: 10),
-                  TextField(
-                    controller: _key,
-                    obscureText: _ocultarKey,
-                    decoration: InputDecoration(
-                      labelText: 'Clave de la aplicación (APP_KEY)',
-                      suffixIcon: IconButton(
-                        icon: Icon(_ocultarKey ? Icons.visibility : Icons.visibility_off),
-                        onPressed: () => setState(() => _ocultarKey = !_ocultarKey),
-                      ),
-                    ),
-                  ),
-                  const SizedBox(height: 10),
-                  FilledButton.icon(icon: const Icon(Icons.link), label: const Text('GUARDAR Y PROBAR'), onPressed: _guardarConexion),
-                ],
               ),
             ]),
 

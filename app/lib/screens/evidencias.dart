@@ -64,7 +64,7 @@ class EvidenciasScreen extends StatefulWidget {
 }
 
 class _EvidenciasScreenState extends State<EvidenciasScreen> {
-  final _q = TextEditingController(), _ubic = TextEditingController();
+  final _q = TextEditingController(), _ubic = TextEditingController(), _insp = TextEditingController();
   String _tipo = '';
   DateTime? _desde, _hasta;
   final List<Map<String, dynamic>> _items = [];
@@ -83,6 +83,7 @@ class _EvidenciasScreenState extends State<EvidenciasScreen> {
   void dispose() {
     _q.dispose();
     _ubic.dispose();
+    _insp.dispose();
     super.dispose();
   }
 
@@ -103,6 +104,7 @@ class _EvidenciasScreenState extends State<EvidenciasScreen> {
         'tipo': _tipo,
         'q': _q.text.trim(),
         'ubicacion': _ubic.text.trim(),
+        'inspector': _insp.text.trim(),
         'desde': _desde == null ? '' : _ymd(_desde!),
         'hasta': _hasta == null ? '' : _ymd(_hasta!),
         'pagina': '${_pagina + 1}',
@@ -131,12 +133,25 @@ class _EvidenciasScreenState extends State<EvidenciasScreen> {
   @override
   Widget build(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
-    return Scaffold(
-      appBar: AppBar(title: const Text('Evidencias fotográficas')),
-      body: RefreshIndicator(
+    // v1.8.4 · Dos apartados: «Historial de subidas» (estado real de cada envío) y «Búsqueda de evidencias» (índice FOTOS
+    // del backend con filtros; las imágenes se descargan bajo demanda al abrir cada tarjeta).
+    return DefaultTabController(
+      length: 2,
+      child: Scaffold(
+      appBar: AppBar(
+        title: const Text('Evidencias fotográficas'),
+        bottom: const TabBar(
+          labelColor: Colors.white,
+          unselectedLabelColor: Colors.white70,
+          indicatorColor: Colors.white,
+          tabs: [Tab(icon: Icon(Icons.cloud_upload_outlined), text: 'Historial de subidas'), Tab(icon: Icon(Icons.search), text: 'Búsqueda de evidencias')],
+        ),
+      ),
+      body: TabBarView(children: [
+        const _HistorialSubidas(),
+        RefreshIndicator(
         onRefresh: () => _buscar(),
         child: ListView(padding: const EdgeInsets.only(bottom: 24), children: [
-          const _ColaEnvio(),
           Padding(
             padding: const EdgeInsets.fromLTRB(12, 10, 12, 0),
             child: Column(children: [
@@ -197,6 +212,13 @@ class _EvidenciasScreenState extends State<EvidenciasScreen> {
                 onSubmitted: (_) => _buscar(),
                 decoration: const InputDecoration(labelText: 'Ubicación (opcional)', prefixIcon: Icon(Icons.place_outlined)),
               ),
+              const SizedBox(height: 8),
+              TextField(
+                controller: _insp,
+                textInputAction: TextInputAction.search,
+                onSubmitted: (_) => _buscar(),
+                decoration: const InputDecoration(labelText: 'Inspector (opcional)', prefixIcon: Icon(Icons.person_search_outlined)),
+              ),
             ]),
           ),
           Padding(
@@ -218,6 +240,79 @@ class _EvidenciasScreenState extends State<EvidenciasScreen> {
             ),
         ]),
       ),
+      ]),
+      ),
+    );
+  }
+}
+
+/// v1.8.4 · Historial de subidas: lo enviado desde ESTE teléfono (estado real y tiempos medidos) y las últimas
+/// subidas de todo el equipo según el índice del backend (fecha, código, OT, inspector, cantidad de fotos, estado).
+class _HistorialSubidas extends StatefulWidget {
+  const _HistorialSubidas();
+  @override
+  State<_HistorialSubidas> createState() => _HistorialSubidasState();
+}
+
+class _HistorialSubidasState extends State<_HistorialSubidas> with AutomaticKeepAliveClientMixin {
+  List<Map<String, dynamic>> _equipo = [];
+  bool _cargando = false;
+  String? _error;
+
+  @override
+  bool get wantKeepAlive => true;
+
+  @override
+  void initState() {
+    super.initState();
+    _cargar();
+  }
+
+  Future<void> _cargar() async {
+    setState(() { _cargando = true; _error = null; });
+    try {
+      await colaEvidencias.cargar();
+      final j = await appState.api.getEvidencias({'pagina': '1', 'tam': '30'});
+      if (mounted) setState(() => _equipo = (j['items'] as List? ?? const []).map((e) => Map<String, dynamic>.from(e as Map)).toList());
+    } catch (e) {
+      if (mounted) setState(() => _error = '$e');
+    } finally {
+      if (mounted) setState(() => _cargando = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    super.build(context);
+    final suave = Theme.of(context).colorScheme.onSurfaceVariant;
+    return RefreshIndicator(
+      onRefresh: _cargar,
+      child: ListView(padding: const EdgeInsets.only(bottom: 24), children: [
+        const _ColaEnvio(),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(16, 16, 16, 4),
+          child: Text('ÚLTIMAS SUBIDAS DEL EQUIPO', style: TextStyle(fontWeight: FontWeight.w800, letterSpacing: .8, fontSize: 12.5, color: suave)),
+        ),
+        if (_cargando && _equipo.isEmpty) const Padding(padding: EdgeInsets.all(16), child: Center(child: CircularProgressIndicator())),
+        if (_error != null)
+          Card(color: rojo.withOpacity(.08), child: ListTile(leading: const Icon(Icons.error_outline, color: rojo), title: const Text('No se pudo consultar'), subtitle: Text(_error!))),
+        if (!_cargando && _error == null && _equipo.isEmpty)
+          const ListTile(leading: Icon(Icons.photo_library_outlined), title: Text('Aún no hay evidencias registradas')),
+        for (final it in _equipo)
+          Card(
+            child: ListTile(
+              leading: Icon(it['tipo'] == tipoLiberacion ? Icons.verified : Icons.report_problem,
+                  color: it['tipo'] == tipoLiberacion ? verdeComesa : rojoIntenso),
+              title: Text('COD ${it['codigo']} · OT ${it['ot']}', style: const TextStyle(fontWeight: FontWeight.w700)),
+              subtitle: Text('${'${it['fecha']}'.replaceFirst('T', ' ')} · ${'${it['subidoPor']}'.isNotEmpty ? it['subidoPor'] : it['inspector']}\n'
+                  '${(it['fotos'] as List? ?? const []).length} foto(s) · ${it['tipo'] == tipoLiberacion ? 'Liberación' : 'Observación'}'),
+              isThreeLine: true,
+              trailing: const Text('ENVIADA', style: TextStyle(color: verdeComesa, fontWeight: FontWeight.w800, fontSize: 12)),
+              onTap: () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => VisorEvidencia(
+                  item: it, fotos: (it['fotos'] as List? ?? const []).map((e) => Map<String, dynamic>.from(e as Map)).toList(), inicial: 0))),
+            ),
+          ),
+      ]),
     );
   }
 }
@@ -367,10 +462,12 @@ class _ColaEnvio extends StatelessWidget {
   const _ColaEnvio();
 
   static String _seg(double? s) => s == null ? '—' : '${s.toStringAsFixed(1).replaceAll('.', ',')} s';
+  static String _fecha(DateTime t) =>
+      '${t.day.toString().padLeft(2, '0')}/${t.month.toString().padLeft(2, '0')} ${t.hour.toString().padLeft(2, '0')}:${t.minute.toString().padLeft(2, '0')}';
 
   static (IconData, Color?) _icono(LoteEvidencia l) => switch (l.etiqueta) {
         'ENVIADA' => (Icons.cloud_done_outlined, verdeComesa),
-        'ENVIANDO' => (Icons.cloud_upload_outlined, ambar),
+        'ENVIANDO' => (Icons.cloud_upload_outlined, const Color(0xFF0288D1)),
         'ERROR' => (Icons.error_outline, rojo),
         _ => (Icons.schedule, null),
       };
@@ -394,14 +491,16 @@ class _ColaEnvio extends StatelessWidget {
                     ? const SizedBox(width: 22, height: 22, child: CircularProgressIndicator(strokeWidth: 2))
                     : (porEnviar == 0 ? null : TextButton(onPressed: () => colaEvidencias.procesar(forzar: true), child: const Text('ENVIAR AHORA'))),
               ),
-              for (final l in todos.take(15))
+              for (final l in todos.take(30))
                 ListTile(
                   dense: true,
                   leading: Icon(_icono(l).$1, color: _icono(l).$2),
-                  title: Text('${l.tipo == tipoLiberacion ? 'Liberación' : 'Observación'} · COD ${l.codigo} · OT ${l.ot} · ${l.rutas.length} foto(s)'),
+                  title: Text('${l.tipo == tipoLiberacion ? 'Liberación' : 'Observación'} · COD ${l.codigo} · OT ${l.ot} · ${l.rutas.length} foto(s)'
+                      '\n${_fecha(l.creado)}${l.subidoPor.isEmpty ? '' : ' · ${l.subidoPor}'}'),
                   subtitle: Text(
                       l.etiqueta == 'ENVIADA'
-                          ? 'ENVIADA · inicio ${_seg(l.segundosHastaInicio)} · confirmada por Telegram ${_seg(l.segundosHastaConfirmacion)} después de guardar'
+                          ? 'ENVIADA · guardado ${_seg(l.segundosGuardado)} · inicio ${_seg(l.segundosHastaInicio)} · confirmada por Telegram '
+                              '${_seg(l.segundosHastaConfirmacion)} después de pulsar GUARDAR'
                               '${l.ultimoError.isEmpty ? '' : ' · ${l.ultimoError}'}'
                           : '${l.etiqueta}${l.ultimoError.isEmpty ? '' : ' · ${l.ultimoError}'}',
                       maxLines: 3,
