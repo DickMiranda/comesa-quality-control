@@ -17,4 +17,4 @@ const kNovedades = [
   'Colores: pendiente < 24 h amarillo, ≥ 24 h rojo, observado rojo intenso, liberado verde.',
   'Textos legibles en tema claro y oscuro (filtros, menús, búsquedas y ventanas).',
   'Evidencias: «Historial de subidas» y «Búsqueda de evidencias» (también por inspector).',
-]
+];

@@ -12,7 +12,6 @@ import '../main.dart';
 import '../models.dart';
 import '../state.dart';
 import '../prefs.dart';
-import '../sync.dart';
 import '../theme.dart';
 import '../widgets/estado_sync.dart';
 import 'diagnostico.dart';
