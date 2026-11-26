@@ -1096,7 +1096,7 @@ console.log('\n[22] v1.8 · Evidencias fotográficas: Telegram (dos destinos), �
   const svcDe = () => crypto.createHmac('sha256', PROPS.APP_KEY).update('COMESA-EVIDENCIAS-WEB-v1').digest('hex');
   const web = (G, body) => JSON.parse(G.doPost({ postData: { contents: JSON.stringify(Object.assign({ svc: svcDe() }, body)) } }).s);
   const fotosIdx = () => { const sh = FILES[PROPS.AUX_ID].getSheetByName('FOTOS'); return sh ? sh.g.slice(1).filter(r => r[0] && r[0].v).map(r => r.map(x => x && x.v != null ? String(x.v) : '')) : []; };
-  const C = n => ['ID_FOTO', 'ID_REGISTRO', 'ID_OPERACION', 'TIPO', 'CODIGO', 'OT', 'UBICACION', 'PROCESO', 'OBSERVACION', 'FECHA', 'INSPECTOR', 'CHAT_ID', 'MESSAGE_ID', 'FILE_ID', 'FILE_ID_MINI', 'ORDEN', 'ESTADO', 'ENLACE_EXCEL', 'DETALLE'].indexOf(n);
+  const C = n => ['ID_FOTO', 'ID_REGISTRO', 'ID_OPERACION', 'TIPO', 'CODIGO', 'OT', 'UBICACION', 'PROCESO', 'OBSERVACION', 'FECHA', 'INSPECTOR', 'CHAT_ID', 'MESSAGE_ID', 'FILE_ID', 'FILE_ID_MINI', 'ORDEN', 'ESTADO', 'ENLACE_EXCEL', 'DETALLE', 'TOKEN_ENLACE'].indexOf(n);
   const liberar = (G, fila, lib, obs, nota) => { const d = get(G, { action: 'data' }), row = d.filas.find(f => f.fila === fila && f.id);
     return { d, row, r: post(G, liberarBody(d, row, lib, obs, { observacion: nota || '' })) }; };
   const LIBCHAT = '-1003286835867', OBSCHAT = '-5411486368';
@@ -1146,9 +1146,16 @@ console.log('\n[22] v1.8 · Evidencias fotográficas: Telegram (dos destinos), �
   G.reiniciarMemo_(); G.tareasEvidencias_(G.getConfig_(), () => false);
   const sh = sheet2026(), celda = sh.cell(2722, F.OBS + 1);
   const linkUrl = celda.rt && celda.rt.links[0] && celda.rt.links[0].u;
-  ok(celda.s === 'Sin pieza\n📷 VER EVIDENCIA FOTOGRÁFICA' && linkUrl === URL_EV + '?r=' + encodeURIComponent(b.row.id) &&
+  const tokB = (fotosIdx().find(x => x[C('ID_REGISTRO')] === b.row.id) || [])[C('TOKEN_ENLACE')] || '';
+  const tokA = (fotosIdx().find(x => x[C('ID_REGISTRO')] === a.row.id) || [])[C('TOKEN_ENLACE')] || '';
+  ok(/^[0-9a-f]{64}$/.test(tokB) && /^[0-9a-f]{64}$/.test(tokA) && tokA !== tokB &&
+     fotosIdx().filter(x => x[C('ID_REGISTRO')] === b.row.id).every(x => x[C('TOKEN_ENLACE')] === tokB),
+    'v1.8.2 · Cada registro recibe un token aleatorio propio de 256 bits (64 hex); todas sus fotos comparten el mismo');
+  ok(![b.row.id, a.row.id, PROPS.APP_KEY, TG_TOKEN, svcDe()].some(x => tokB.includes(String(x).toLowerCase()) || String(x).includes(tokB)) && !tokB.includes(String(b.row.fila)),
+    'El token no contiene ni deriva visiblemente del ID del registro, la fila, la clave de la app, la clave de servicio ni el token del bot');
+  ok(celda.s === 'Sin pieza\n📷 VER EVIDENCIA FOTOGRÁFICA' && linkUrl === URL_EV + '?t=' + tokB && !linkUrl.includes(b.row.id) &&
      celda.rt.links[0].a === 'Sin pieza\n'.length && celda.rt.styles[0].st.underline === true && celda.rt.styles[0].st.color === '#1155CC',
-    'Columna U: «Sin pieza» se conserva y debajo «📷 VER EVIDENCIA FOTOGRÁFICA» en azul subrayado, enlazado por ID de registro (no código ni fila)');
+    'Columna U: «Sin pieza» se conserva y debajo «📷 VER EVIDENCIA FOTOGRÁFICA» en azul subrayado, enlazado por el TOKEN del registro (sin ID, código ni fila en la URL)');
   const wsEnl = origWrites().slice(w0);
   ok(wsEnl.length === 1 && wsEnl[0].m === 'setRichTextValue' && wsEnl[0].c === F.OBS + 1 && wsEnl[0].r === 2722 && fotosIdx().filter(x => x[C('TIPO')] === 'OBSERVACION').every(x => x[C('ENLACE_EXCEL')] === 'ESCRITO'),
     'El enlace escribe SOLO la celda OBS de esa fila (1 operación) y el índice queda ESCRITO');
@@ -1163,45 +1170,95 @@ console.log('\n[22] v1.8 · Evidencias fotográficas: Telegram (dos destinos), �
   ok(rr.ok && celda.s === 'Sin pieza\n📷 VER EVIDENCIA FOTOGRÁFICA' && celda.rt && celda.rt.links.length === 1, 'Liberación posterior con la misma nota → la celda OBS (y su enlace) no se toca');
   d = get(G, { action: 'data' }); rowB = d.filas.find(f => f.id === b.row.id);
   rr = post(G, liberarBody(d, rowB, 1, 1, { observacion: 'Inclusiones NM' }));
-  ok(rr.ok && celda.s === 'Inclusiones NM\n📷 VER EVIDENCIA FOTOGRÁFICA' && celda.rt.links[0].u === URL_EV + '?r=' + encodeURIComponent(b.row.id),
+  ok(rr.ok && celda.s === 'Inclusiones NM\n📷 VER EVIDENCIA FOTOGRÁFICA' && celda.rt.links[0].u === URL_EV + '?t=' + tokB,
     'Cambio de nota → nueva observación + el MISMO enlace del registro');
 
   // PCP ordena/mueve filas: el enlace viaja con la celda y el ID sigue resolviendo el registro correcto
   const tmp = sh.g[2721]; sh.g[2721] = sh.g[2719]; sh.g[2719] = tmp;   // filas 2722 ↔ 2720
   d = get(G, { action: 'data' }); const movida = d.filas.find(f => f.id === b.row.id);
-  rw = web(G, { action: 'webRegistro', r: b.row.id, email: 'pcp@comesa.com.pe' });
+  rw = web(G, { action: 'webRegistro', t: tokB });
   ok(movida && movida.fila === 2720 && sh.cell(2720, F.OBS + 1).s.endsWith('📷 VER EVIDENCIA FOTOGRÁFICA') && rw.ok && rw.encontrado &&
      rw.registro.codigo === b.row.v[F.CODIGO] && rw.registro.ot === b.row.v[F.OT] && rw.registro.observacion === 'Inclusiones NM' && rw.fotos.length === 2,
     'PCP mueve la fila (2722 → 2720): el enlace se mueve con la celda y la página muestra el registro correcto (COD, OT, observación, 2 fotos)');
   ok(rw.registro.proceso !== undefined && rw.registro.ubicacion !== undefined && rw.fotos.every(f => f.tipo === 'OBSERVACION'),
     'La página recibe proceso, ubicación, observación, fecha y las fotografías del registro');
 
-  // Acceso institucional
-  rw = web(G, { action: 'webRegistro', r: b.row.id, email: 'alguien@gmail.com' });
-  ok(!rw.ok && rw.code === 'NO_AUTORIZADO', 'Cuenta ajena a @comesa.com.pe → NO_AUTORIZADO (y queda en LOG)');
-  rw = web(G, { action: 'webRegistro', r: b.row.id, email: '' });
-  ok(!rw.ok && rw.code === 'NO_AUTORIZADO', 'Sin sesión identificada → NO_AUTORIZADO');
-  rw = web(G, { action: 'webRegistro', r: b.row.id, email: 'x@comesa.com.pe.evil.com' });
-  ok(!rw.ok && rw.code === 'NO_AUTORIZADO', 'Dominio falso («@comesa.com.pe.evil.com») → NO_AUTORIZADO');
-  G.setConfig_('EVIDENCIAS_PERMITIDOS', 'jefe.pcp@gmail.com');
-  rw = web(G, { action: 'webRegistro', r: b.row.id, email: 'Jefe.PCP@gmail.com' });
-  ok(rw.ok && rw.encontrado, 'Correo adicional autorizado en CONFIG (EVIDENCIAS_PERMITIDOS) → acceso');
-  rw = web(G, { action: 'webRegistro', r: 'NO-EXISTE', email: 'pcp@comesa.com.pe' });
-  ok(rw.ok && !rw.encontrado && rw.fotos.length === 0, 'Registro sin fotografías → la página informa «sin evidencias» (no muestra datos ajenos)');
+  // v1.8.2 · Acceso SIN inicio de sesión: el enlace (token) es la autorización. Manipulación de enlaces:
+  ok(!JSON.stringify(rw).includes(b.row.id) && !('idRegistro' in rw.registro), 'La respuesta de la página no expone el ID interno del registro');
+  const invalido = (resp) => !resp.ok && resp.code === 'ENLACE_NO_VALIDO' && !resp.registro && !resp.fotos;
+  const cambiaUno = tokB.slice(0, 63) + (tokB.slice(63) === '0' ? '1' : '0');
+  const casos = [
+    ['ID del registro en lugar del token (?r=)', { action: 'webRegistro', r: b.row.id }],
+    ['ID del registro como token', { action: 'webRegistro', t: b.row.id }],
+    ['token con 1 carácter cambiado', { action: 'webRegistro', t: cambiaUno }],
+    ['token en MAYÚSCULAS', { action: 'webRegistro', t: tokB.toUpperCase() }],
+    ['token recortado', { action: 'webRegistro', t: tokB.slice(0, 32) }],
+    ['token vacío', { action: 'webRegistro', t: '' }],
+    ['comodín «*»', { action: 'webRegistro', t: '*' }],
+    ['ID de foto como token', { action: 'webRegistro', t: (fotosIdx()[0] || [])[C('ID_FOTO')] }],
+    ['inyección «t || 1»', { action: 'webRegistro', t: tokB + "' || '1" }],
+  ];
+  const resCasos = casos.map(([n, body]) => [n, web(G, body)]);
+  ok(resCasos.every(([, x]) => invalido(x)), 'Enlaces manipulados → ENLACE_NO_VALIDO sin datos: ' + resCasos.map(([n]) => n).join('; '));
+  const listados = ['webListar', 'webBuscar', 'evidencias', 'fotoEvidencia', 'data'].map(a => web(G, { action: a, t: tokB }));
+  ok(listados.every(x => !x.ok && !x.items && !x.filas), 'La página no puede listar ni buscar evidencias, ni leer datos del Excel (solo webRegistro / webFoto)');
+  const sinClaveApp = [post(G, { key: 'x', action: 'evidencias' }), post(G, { key: 'x', action: 'fotoEvidencia', idFoto: (fotosIdx()[0] || [])[C('ID_FOTO')] })];
+  ok(sinClaveApp.every(x => x.code === 'CLAVE_INVALIDA'), 'La galería del APK (búsqueda) sigue exigiendo la clave de la app');
+  const rA = web(G, { action: 'webRegistro', t: tokA });
+  ok(rA.ok && rA.fotos.length === 3 && rA.fotos.every(f => f.tipo === 'LIBERACION') && rA.registro.codigo === cod && !rA.fotos.some(f => rw.fotos.some(g => g.id === f.id)),
+    'El enlace de OTRO registro muestra solo SUS 3 fotos: ningún enlace revela evidencias ajenas');
+  const lg = FILES[PROPS.AUX_ID].getSheetByName('LOG').g.filter(r => r[1] && r[1].v === 'EVIDENCIA_ENLACE_INVALIDO').map(r => String(r[2].v));
+  ok(lg.length >= 1 && lg.length <= 2 && lg.every(t => !t.includes(tokB)), 'Intentos inválidos registrados en LOG de forma resumida (' + lg.length + ' líneas por ' + casos.length + ' intentos) y sin tokens completos');
 
   // Fotografías reales recuperadas desde Telegram por el backend
   const idF = fotosIdx().find(x => x[C('TIPO')] === 'OBSERVACION')[C('ID_FOTO')];
-  const fg = web(G, { action: 'webFoto', r: b.row.id, idFoto: idF, email: 'pcp@comesa.com.pe' });
-  const fm = web(G, { action: 'webFoto', r: b.row.id, idFoto: idF, tam: 'mini', email: 'pcp@comesa.com.pe' });
+  const fg = web(G, { action: 'webFoto', t: tokB, idFoto: idF });
+  const fm = web(G, { action: 'webFoto', t: tokB, idFoto: idF, tam: 'mini' });
   const blobs = TG_SENT[1].blobs.map(x => Buffer.from(x.bytes.map(y => y & 255)).toString('base64'));
   ok(fg.ok && fg.b64 === blobs[0] && fm.ok && fm.b64.length < fg.b64.length, 'webFoto: la imagen grande es EXACTAMENTE la enviada a Telegram (getFile + descarga en el backend); la miniatura es otra versión');
-  const fm2 = web(G, { action: 'webFoto', r: b.row.id, idFoto: idF, tam: 'mini', email: 'pcp@comesa.com.pe' });
+  const fm2 = web(G, { action: 'webFoto', t: tokB, idFoto: idF, tam: 'mini' });
   ok(fm2.ok && fm2.cache === true, 'Miniatura en caché (segunda consulta sin ir a Telegram)');
   const idLib = fotosIdx().find(x => x[C('TIPO')] === 'LIBERACION')[C('ID_FOTO')];
-  rw = web(G, { action: 'webFoto', r: b.row.id, idFoto: idLib, email: 'pcp@comesa.com.pe' });
-  ok(!rw.ok && rw.code === 'FOTO_NO_ENCONTRADA', 'Una foto de OTRO registro no se entrega por el enlace de este registro');
-  rw = web(G, { action: 'webFoto', r: b.row.id, idFoto: idF, email: 'otro@gmail.com' });
-  ok(!rw.ok && rw.code === 'NO_AUTORIZADO', 'webFoto sin autorización → NO_AUTORIZADO');
+  rw = web(G, { action: 'webFoto', t: tokB, idFoto: idLib });
+  ok(!rw.ok && rw.code === 'FOTO_NO_ENCONTRADA' && !rw.b64, 'Una foto de OTRO registro (ID de foto válido) no se entrega con el enlace de este registro');
+  rw = web(G, { action: 'webFoto', t: cambiaUno, idFoto: idF });
+  ok(!rw.ok && rw.code === 'ENLACE_NO_VALIDO' && !rw.b64, 'webFoto con token alterado → ENLACE_NO_VALIDO, sin imagen');
+  rw = web(G, { action: 'webFoto', r: b.row.id, idFoto: idF });
+  ok(!rw.ok && rw.code === 'ENLACE_NO_VALIDO' && !rw.b64, 'webFoto por ID de registro (sin token) → ENLACE_NO_VALIDO');
+  {
+    // v1.8.2 · Página (proyecto aparte) de extremo a extremo: navegador anónimo → Codigo.gs → backend (simulado).
+    const PCODE = fs.readFileSync(path.join(__dirname, '..', 'evidencias', 'Codigo.gs'), 'utf8');
+    const PHTML = fs.readFileSync(path.join(__dirname, '..', 'evidencias', 'Pagina.html'), 'utf8');
+    const PMAN = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'evidencias', 'appsscript.json'), 'utf8'));
+    let tplT = null, llamadasBackend = 0;
+    const pctx = {
+      CONFIG_EVID: { backendUrl: 'https://script.google.com/macros/s/BACKEND/exec', svc: svcDe() },
+      HtmlService: { createTemplateFromFile: () => { const tpl = { evaluate() { tplT = tpl.t; const o = { setTitle: () => o, addMetaTag: () => o }; return o; } }; return tpl; } },
+      UrlFetchApp: { fetch: (u, o) => { llamadasBackend++; const out = G.doPost({ postData: { contents: o.payload } }); return { getContentText: () => out.s, getResponseCode: () => 200 }; } },
+    };
+    vm.createContext(pctx); vm.runInContext(PCODE, pctx);
+    pctx.doGet({ parameter: { t: tokB } }); const t1 = tplT;
+    pctx.doGet({ parameter: { r: b.row.id } }); const t2 = tplT;
+    pctx.doGet({ parameter: { t: tokB.toUpperCase() } }); const t3 = tplT;
+    pctx.doGet({ parameter: { t: '</script><script>alert(1)</script>' } }); const t4 = tplT;
+    ok(t1 === tokB && t2 === '' && t3 === '' && t4 === '', 'Página: abre con ?t=<token> válido; ?r=<ID>, token alterado o con código inyectado → página «Enlace no válido»');
+    const pr = pctx.obtenerRegistro(tokB);
+    const pf = pctx.obtenerFoto(tokB, idF, 'grande'), pfm = pctx.obtenerFoto(tokB, idF, 'mini');
+    ok(pr.ok && pr.registro.codigo === b.row.v[F.CODIGO] && pr.registro.ot === b.row.v[F.OT] && pr.fotos.length === 2 && pf.ok && pf.b64 && pfm.ok && pfm.b64,
+      'Sin sesión: la página muestra código, OT y ubicación y entrega las 2 fotografías (grande y miniatura) del enlace');
+    const n0 = llamadasBackend;
+    const malos = [pctx.obtenerRegistro(''), pctx.obtenerRegistro(b.row.id), pctx.obtenerRegistro(cambiaUno), pctx.obtenerFoto(cambiaUno, idF), pctx.obtenerFoto(tokB, idLib), pctx.obtenerFoto(tokA, idF)];
+    ok(malos.every(x => !x.ok && !x.b64 && !x.fotos) && malos.slice(0, 2).every(x => x.code === 'ENLACE_NO_VALIDO') && llamadasBackend - n0 === 4,
+      'Página: token vacío o con forma de ID se rechaza sin consultar al backend; token alterado → rechazado; la foto de un registro no se obtiene con el enlace de otro (en ambos sentidos)');
+    const publicas = (PCODE.match(/^function ([A-Za-z0-9_]+)\s*\(/gm) || []).map(x => x.replace(/^function |\s*\($/g, '')).filter(n => !n.endsWith('_')).sort();
+    ok(JSON.stringify(publicas) === JSON.stringify(['autorizar', 'doGet', 'obtenerFoto', 'obtenerRegistro']),
+      'Funciones invocables desde el navegador: solo ' + publicas.join(', ') + ' (todas de lectura con token; autorizar = ping)');
+    ok(PMAN.webapp.access === 'ANYONE_ANONYMOUS' && PMAN.webapp.executeAs === 'USER_DEPLOYING' && JSON.stringify(PMAN.oauthScopes) === JSON.stringify(['https://www.googleapis.com/auth/script.external_request']) &&
+       !/Session\./.test(PCODE), 'Manifiesto: acceso anónimo (sin inicio de sesión ni selección de cuenta), un solo permiso (conexión externa), sin leer la identidad del visitante');
+    ok(!/api\.telegram\.org|TELEGRAM_BOT_TOKEN|APP_KEY/.test(PCODE + PHTML) && /referrer/.test(PCODE) && !/<\?!=(?!\s*JSON\.stringify\(t\))/.test(PHTML),
+      'Página: sin URL ni token de Telegram ni clave de la app; política no-referrer; única salida sin escapar = JSON del token validado');
+  }
+
   const ga = post(G, { action: 'evidencias', tipo: 'OBSERVACION' }), gl = post(G, { action: 'evidencias', q: cod }), gt = post(G, { action: 'evidencias', tam: 1, pagina: 2 });
   ok(ga.ok && ga.total === 1 && ga.items[0].fotos.length === 2 && ga.items[0].tipo === 'OBSERVACION' && gl.items.some(i => i.tipo === 'LIBERACION' && i.fotos.length === 3) &&
      gt.items.length === 1 && gt.total === 2, 'Galería (app): filtros por tipo y código/OT, agrupado por operación, paginación');
@@ -1212,6 +1269,23 @@ console.log('\n[22] v1.8 · Evidencias fotográficas: Telegram (dos destinos), �
   const LOGT = FILES[PROPS.AUX_ID].getSheetByName('LOG').g.map(r => r.map(x => x && x.s).join('|')).join('\n');
   const RESP = JSON.stringify([r, rw, fg, fm, ga, gl, ap, post(G, { action: 'diagnostico' })]);
   ok(!LOGT.includes(TG_TOKEN) && !RESP.includes(TG_TOKEN) && !LOGT.includes('SECRETO') && !RESP.includes('SECRETO'), 'El token del bot no aparece en ninguna respuesta (app ni página) ni en LOG');
+
+  {
+    // v1.8.2 · Tokens: 2 000 generados → todos distintos, 64 hex, sin sesgo apreciable por carácter.
+    const toks = Array.from({ length: 2000 }, () => G.nuevoTokenEnlace_());
+    const freq = {}; toks.join('').split('').forEach(ch => { freq[ch] = (freq[ch] || 0) + 1; });
+    const esperado = 2000 * 64 / 16, desv = Math.max(...Object.values(freq).map(v => Math.abs(v - esperado) / esperado));
+    ok(new Set(toks).size === 2000 && toks.every(t => /^[0-9a-f]{64}$/.test(t)) && Object.keys(freq).length === 16 && desv < 0.05,
+      'Tokens aleatorios: 2 000 distintos, 64 hex (256 bits), distribución uniforme (desvío máx. ' + (desv * 100).toFixed(1) + ' %)');
+    // Migración: una hoja FOTOS creada por v1.8.1 (19 columnas, como en producción) recibe TOKEN_ENLACE al guardar.
+    const G5 = fresh(); const aux5 = FILES[PROPS.AUX_ID];
+    const f5 = aux5.getSheetByName('FOTOS'); const h20 = f5.cell(1, 20); h20.v = null; h20.s = '';   // encabezado como el de v1.8.1
+    const antes19 = f5.getLastColumn();
+    const c5 = liberar(G5, 2722, 0, 1, 'Sin pieza');
+    const r5 = post(G5, { action: 'subirEvidencias', idOperacion: c5.r.idOperacion, id: c5.row.id, tipo: 'OBSERVACION', fotos: [jpg(1)] });
+    ok(antes19 === 19 && r5.ok && String(f5.cell(1, 20).v) === 'TOKEN_ENLACE' && /^[0-9a-f]{64}$/.test(String(f5.cell(2, 20).v)),
+      'Hoja FOTOS de v1.8.1 (19 columnas, la de producción) → se agrega TOKEN_ENLACE a la derecha y la foto queda con su token');
+  }
 
   // Errores, reintentos, migración y deduplicación ante fallos
   {

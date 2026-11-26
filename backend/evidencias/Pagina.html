@@ -15,7 +15,7 @@
   header .marca { font-weight: 700; letter-spacing: .5px; font-size: 19px; }
   header .marca small { display: block; font-weight: 400; font-size: 12px; opacity: .75; letter-spacing: .3px; }
   header .usuario { margin-left: auto; font-size: 13px; opacity: .85; text-align: right; }
-  header button { background: transparent; color: #fff; border: 1px solid rgba(255,255,255,.45); border-radius: 6px; padding: 7px 14px; cursor: pointer; font-size: 13px; }
+  header button { margin-left: auto; background: transparent; color: #fff; border: 1px solid rgba(255,255,255,.45); border-radius: 6px; padding: 7px 14px; cursor: pointer; font-size: 13px; }
   header button:hover { background: rgba(255,255,255,.12); }
   main { display: grid; grid-template-columns: 360px 1fr; gap: 22px; padding: 22px 28px; max-width: 1500px; margin: 0 auto; }
   @media (max-width: 900px) { main { grid-template-columns: 1fr; padding: 14px; } }
@@ -73,7 +73,6 @@
 <body>
 <header>
   <div class="marca">COMESA – EVIDENCIA DE OBSERVACIÓN<small>Control de Calidad · Consorcio Metalúrgico S.A.</small></div>
-  <div class="usuario" id="usuario"></div>
   <button onclick="cerrar()">Cerrar</button>
 </header>
 <div id="contenido">
@@ -88,7 +87,7 @@
 <footer>Las fotografías se recuperan de forma segura desde el repositorio de evidencias de Control de Calidad. Uso interno de COMESA.</footer>
 
 <script>
-  var R = <?!= JSON.stringify(r) ?>;
+  var T = <?!= JSON.stringify(t) ?>;   // token del enlace (64 hex) o vacío
   var DATOS = null, FOTOS = [], ACTUAL = 0, GRANDES = {}, MINIS = {};
 
   function esc(s) { return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]; }); }
@@ -101,16 +100,14 @@
   function fallo(err) { aviso('No se pudo cargar la evidencia', esc(err && err.message ? err.message : err) + '<br>Actualice la página para reintentar.'); }
 
   function iniciar() {
-    if (!R) { aviso('Enlace incompleto', 'El enlace no identifica ningún registro. Ábralo nuevamente desde la columna OBSERVACIÓN del Excel PCP.'); return; }
-    google.script.run.withSuccessHandler(mostrarRegistro).withFailureHandler(fallo).obtenerRegistro(R);
+    if (!T) { aviso('Enlace no válido', 'Abra la evidencia desde «📷 VER EVIDENCIA FOTOGRÁFICA» en la columna OBSERVACIÓN del Excel PCP.'); return; }
+    google.script.run.withSuccessHandler(mostrarRegistro).withFailureHandler(fallo).obtenerRegistro(T);
   }
 
   function mostrarRegistro(res) {
-    if (res && res.usuario) $('usuario').textContent = res.usuario;
     if (!res || !res.ok) {
-      if (res && res.code === 'NO_AUTORIZADO') {
-        aviso('Acceso no autorizado', 'La cuenta <b>' + esc(res.usuario || '(sin identificar)') + '</b> no está autorizada para consultar evidencias de Control de Calidad.<br><br>' +
-          'Inicie sesión con su correo institucional <b>@comesa.com.pe</b> o solicite acceso al administrador de COMESA QC.');
+      if (res && res.code === 'ENLACE_NO_VALIDO') {
+        aviso('Enlace no válido', 'Este enlace no corresponde a ninguna evidencia.<br>Ábralo nuevamente desde «📷 VER EVIDENCIA FOTOGRÁFICA» en la columna OBSERVACIÓN del Excel PCP.');
       } else aviso('No se pudo cargar la evidencia', esc(res && res.message ? res.message : 'Error desconocido.'));
       return;
     }
@@ -157,7 +154,7 @@
             activos--;
             if (res && res.ok) { MINIS[i] = 'data:' + res.mime + ';base64,' + res.b64; var el = $('mini' + i); if (el) el.style.backgroundImage = 'url(' + MINIS[i] + ')'; }
             siguiente();
-          }).withFailureHandler(function () { activos--; siguiente(); }).obtenerFoto(R, FOTOS[i].id, 'mini');
+          }).withFailureHandler(function () { activos--; siguiente(); }).obtenerFoto(T, FOTOS[i].id, 'mini');
         })(i);
       }
     }
@@ -182,7 +179,7 @@
       else if (pedida === ACTUAL) $('marco').innerHTML = '<div class="mensaje-visor">⚠ Esta fotografía no está disponible.<br><small>' + esc(res && res.message || '') + '</small></div>';
     }).withFailureHandler(function (e) {
       if (pedida === ACTUAL) $('marco').innerHTML = '<div class="mensaje-visor">⚠ No se pudo recuperar la fotografía.<br><small>' + esc(e && e.message || e) + '</small></div>';
-    }).obtenerFoto(R, f.id, 'grande');
+    }).obtenerFoto(T, f.id, 'grande');
   }
   function mostrarGrande(i) { $('marco').innerHTML = '<img src="' + GRANDES[i] + '" alt="Fotografía ' + (i + 1) + '" onclick="ampliar()">'; }
   function mover(d) { ver(ACTUAL + d); if ($('ampliada').classList.contains('abierta')) ampliar(); }

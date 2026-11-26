@@ -1,28 +1,30 @@
 /**
- * COMESA QC · Página web de EVIDENCIAS (v1.8) — proyecto Apps Script independiente del backend.
+ * COMESA QC · Página web de EVIDENCIAS (v1.8.2) — proyecto Apps Script independiente del backend.
  * ------------------------------------------------------------------------------------------------
- * Acceso: Web App «Cualquier usuario con cuenta de Google» que se ejecuta COMO EL USUARIO QUE ACCEDE.
- *   · Google exige iniciar sesión (la página nunca es pública) y entrega el correo verificado del usuario.
- *   · El backend autoriza el correo: dominios institucionales (CONFIG EVIDENCIAS_DOMINIOS, por defecto
- *     comesa.com.pe) y correos adicionales (CONFIG EVIDENCIAS_PERMITIDOS). Si no está autorizado, no ve nada.
- * Fotografías: se piden al backend, que las descarga de Telegram con el token del bot. Este proyecto NO tiene
- * el token: solo la URL del backend y una clave de servicio derivada (HMAC) que no permite escribir nada.
- * CONFIG_EVID se genera al desplegar (archivo Configuracion.gs, fuera del repositorio).
+ * Acceso por ENLACE DE CAPACIDAD: la URL lleva un token aleatorio de 256 bits propio de un registro
+ * (…/exec?t=<64 hex>). No se pide iniciar sesión ni se elige cuenta: el enlace es la autorización.
+ *   · Sin el token exacto no se ve nada; cambiar la URL no lleva a otro registro (no hay acceso por ID).
+ *   · Esta página no puede listar ni buscar evidencias: solo pide al backend las de SU token.
+ *   · El token de Telegram nunca llega aquí: el backend descarga la foto y entrega la imagen.
+ * Funciones públicas (las únicas que un navegador puede invocar con google.script.run): doGet, obtenerRegistro,
+ * obtenerFoto y autorizar. Todas son de solo lectura y exigen el token, salvo autorizar (solo un «ping»).
+ * CONFIG_EVID (URL del backend + clave de servicio derivada) se genera al desplegar: Configuracion.gs.
  */
 
+var TOKEN_RE = /^[0-9a-f]{64}$/;
+
 function doGet(e) {
-  var t = HtmlService.createTemplateFromFile('Pagina');
-  t.r = String((e && e.parameter && e.parameter.r) || '').replace(/[^A-Za-z0-9_\-.:]/g, '').slice(0, 80);
-  return t.evaluate()
+  var t = String((e && e.parameter && e.parameter.t) || '');
+  var tpl = HtmlService.createTemplateFromFile('Pagina');
+  tpl.t = TOKEN_RE.test(t) ? t : '';
+  return tpl.evaluate()
     .setTitle('COMESA – EVIDENCIA DE OBSERVACIÓN')
-    .addMetaTag('viewport', 'width=device-width, initial-scale=1');
+    .addMetaTag('viewport', 'width=device-width, initial-scale=1')
+    .addMetaTag('referrer', 'no-referrer');
 }
 
 function llamarBackend_(cuerpo) {
-  var email = '';
-  try { email = Session.getActiveUser().getEmail(); } catch (e) { email = ''; }
   cuerpo.svc = CONFIG_EVID.svc;
-  cuerpo.email = email;
   var resp;
   try {
     resp = UrlFetchApp.fetch(CONFIG_EVID.backendUrl, {
@@ -31,21 +33,28 @@ function llamarBackend_(cuerpo) {
   } catch (e) {
     return { ok: false, code: 'BACKEND_NO_DISPONIBLE', message: 'No se pudo conectar con el servidor de COMESA QC. Intente nuevamente.' };
   }
-  try {
-    var j = JSON.parse(resp.getContentText());
-    j.usuario = email;
-    return j;
-  } catch (e2) {
-    return { ok: false, code: 'BACKEND_NO_DISPONIBLE', message: 'El servidor respondió de forma inesperada (' + resp.getResponseCode() + ').', usuario: email };
-  }
+  try { return JSON.parse(resp.getContentText()); }
+  catch (e2) { return { ok: false, code: 'BACKEND_NO_DISPONIBLE', message: 'El servidor respondió de forma inesperada (' + resp.getResponseCode() + ').' }; }
 }
 
-/** Datos del registro y lista de fotografías (sin imágenes). */
-function obtenerRegistro(r) {
-  return llamarBackend_({ action: 'webRegistro', r: String(r || '') });
+/** Datos del registro y lista de fotografías del enlace (sin imágenes). */
+function obtenerRegistro(t) {
+  t = String(t || '');
+  if (!TOKEN_RE.test(t)) return { ok: false, code: 'ENLACE_NO_VALIDO', message: 'El enlace no es válido.' };
+  return llamarBackend_({ action: 'webRegistro', t: t });
 }
 
-/** Una fotografía (miniatura o tamaño completo) en base64, recuperada de Telegram por el backend. */
-function obtenerFoto(r, idFoto, tam) {
-  return llamarBackend_({ action: 'webFoto', r: String(r || ''), idFoto: String(idFoto || ''), tam: tam === 'mini' ? 'mini' : 'grande' });
+/** Una fotografía del registro del enlace (miniatura o grande), recuperada de Telegram por el backend. */
+function obtenerFoto(t, idFoto, tam) {
+  t = String(t || '');
+  if (!TOKEN_RE.test(t)) return { ok: false, code: 'ENLACE_NO_VALIDO', message: 'El enlace no es válido.' };
+  return llamarBackend_({ action: 'webFoto', t: t, idFoto: String(idFoto || '').slice(0, 64), tam: tam === 'mini' ? 'mini' : 'grande' });
+}
+
+/**
+ * Ejecutar UNA vez desde el editor (cuenta propietaria) para conceder el permiso de conexión externa que usa la
+ * página. Solo consulta el «ping» del backend; no devuelve nada.
+ */
+function autorizar() {
+  UrlFetchApp.fetch(CONFIG_EVID.backendUrl + '?action=ping', { muteHttpExceptions: true });
 }
