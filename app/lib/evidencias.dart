@@ -56,6 +56,8 @@ class LoteEvidencia {
   final List<String> rutas;
   final DateTime creado;
   String estado; // PENDIENTE | ENVIANDO | ENVIADO | ERROR | DESCARTADO
+  /// v1.8.4 · Marca única de quien reservó el envío (app o tarea de fondo); si otro ejecutor reservó después, cede.
+  String reserva;
   int intentos;
   String ultimoError;
   DateTime? proximoIntento, enviado, enviandoDesde;
@@ -75,6 +77,7 @@ class LoteEvidencia {
     this.msGuardado,
     DateTime? creado,
     this.estado = 'PENDIENTE',
+    this.reserva = '',
     this.intentos = 0,
     this.ultimoError = '',
     this.proximoIntento,
@@ -103,7 +106,7 @@ class LoteEvidencia {
 
   Map<String, dynamic> toJson() => {
         'idOperacion': idOperacion, 'idRegistro': idRegistro, 'tipo': tipo, 'codigo': codigo, 'ot': ot, 'rutas': rutas, 'subidoPor': subidoPor, 'enlaceExcel': enlaceExcel, 'msGuardado': msGuardado,
-        'creado': creado.toIso8601String(), 'estado': estado, 'intentos': intentos, 'ultimoError': ultimoError,
+        'creado': creado.toIso8601String(), 'estado': estado, 'reserva': reserva, 'intentos': intentos, 'ultimoError': ultimoError,
         'proximoIntento': proximoIntento?.toIso8601String(), 'enviado': enviado?.toIso8601String(),
         'enviandoDesde': enviandoDesde?.toIso8601String(), 'inicioEnvio': inicioEnvio?.toIso8601String(), 'actualizado': actualizado,
       };
@@ -115,7 +118,7 @@ class LoteEvidencia {
         subidoPor: '${j['subidoPor'] ?? ''}',
         enlaceExcel: j['enlaceExcel'] == true,
         msGuardado: (j['msGuardado'] as num?)?.toInt(),
-        creado: DateTime.tryParse('${j['creado']}'), estado: '${j['estado'] ?? 'PENDIENTE'}',
+        creado: DateTime.tryParse('${j['creado']}'), estado: '${j['estado'] ?? 'PENDIENTE'}', reserva: '${j['reserva'] ?? ''}',
         intentos: (j['intentos'] as num?)?.toInt() ?? 0, ultimoError: '${j['ultimoError'] ?? ''}',
         proximoIntento: DateTime.tryParse('${j['proximoIntento']}'), enviado: DateTime.tryParse('${j['enviado']}'),
         enviandoDesde: DateTime.tryParse('${j['enviandoDesde']}'), inicioEnvio: DateTime.tryParse('${j['inicioEnvio']}'), actualizado: (j['actualizado'] as num?)?.toInt() ?? 0,
@@ -168,6 +171,7 @@ class ColaEvidencias extends ChangeNotifier {
   };
 
   List<LoteEvidencia> _todos = [];
+  int _secuencia = 0;
   bool _procesando = false;
   /// Lotes confirmados por Telegram en la última pasada (para el aviso «Fotografías enviadas»).
   List<LoteEvidencia> ultimosEnviados = [];
@@ -205,7 +209,10 @@ class ColaEvidencias extends ChangeNotifier {
 
   /// Lee el almacenamiento (lo último de la app y de la tarea de fondo) y lo une con lo que hay en memoria.
   Future<void> cargar() async {
-    _todos = _fusionar(_todos, await _leerAlmacen());
+    // v1.8.4 · Se lee el almacén ANTES de tomar la lista en memoria: antes, `_fusionar(_todos, await …)` tomaba `_todos`
+    // previo al await y podía descartar un cambio hecho mientras tanto por otro envío simultáneo.
+    final alm = await _leerAlmacen();
+    _todos = _fusionar(_todos, alm);
     // Los enviados se muestran 7 días; luego salen de la lista (las fotos ya están en Telegram).
     final limite = ahora().subtract(const Duration(days: 7));
     _todos.removeWhere((l) => (l.estado == 'ENVIADO' || l.estado == 'DESCARTADO') && (l.enviado ?? l.creado).isBefore(limite));
@@ -213,7 +220,8 @@ class ColaEvidencias extends ChangeNotifier {
   }
 
   Future<void> _persistir() async {
-    _todos = _fusionar(await _leerAlmacen(), _todos);
+    final alm = await _leerAlmacen();
+    _todos = _fusionar(alm, _todos);
     await guardarEstado(jsonEncode(_todos.map((l) => l.toJson()).toList()));
     notifyListeners();
   }
@@ -269,12 +277,21 @@ class ColaEvidencias extends ChangeNotifier {
     final l = _todos[i];
     if (!l.pendienteEn(ahora())) return false;
     if (!forzar && l.proximoIntento != null && l.proximoIntento!.isAfter(ahora())) return false;
+    final marca = '${identityHashCode(this)}-${_secuencia++}';
     l
       ..estado = 'ENVIANDO'
+      ..reserva = marca
       ..enviandoDesde = ahora()
       ..inicioEnvio ??= ahora();
     _toca(l);
     await _persistir();
+    // Comprobación de la reserva: si otro ejecutor (la tarea de fondo o la app) reservó el mismo lote al mismo
+    // tiempo, el último en escribir conserva la reserva y este cede. El backend, además, nunca reenvía a Telegram
+    // una operación + tipo ya recibida (idempotencia), así que incluso un empate no duplica fotos.
+    await Future<void>.delayed(const Duration(milliseconds: 5));
+    await cargar();
+    final vig = _todos.firstWhere((x) => x.id == id, orElse: () => l);
+    if (vig.reserva != marca || vig.estado != 'ENVIANDO') return false;
     final rutas = List<String>.of(l.rutas);
     Map<String, dynamic>? r;
     String error = '';

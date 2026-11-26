@@ -62,9 +62,11 @@ void main() {
       expect(c.fotosPendientes, 5);
       final n = await c.procesar();
       expect(n, 2);
-      expect(b.llamadas.map((x) => x['tipo']), [tipoLiberacion, tipoObservacion], reason: 'cada tipo viaja por separado');
-      expect((b.llamadas[0]['fotos'] as List).length, 3);
-      expect(base64Decode((b.llamadas[0]["fotos"] as List).first as String).sublist(0, 3), [0xFF, 0xD8, 0xFF]);
+      // v1.8.4: los dos lotes viajan en paralelo (el orden de llegada puede variar).
+      expect(b.llamadas.map((x) => x['tipo']).toSet(), {tipoLiberacion, tipoObservacion}, reason: 'cada tipo viaja por separado');
+      final lib = b.llamadas.firstWhere((x) => x['tipo'] == tipoLiberacion);
+      expect((lib['fotos'] as List).length, 3);
+      expect(base64Decode((lib["fotos"] as List).first as String).sublist(0, 3), [0xFF, 0xD8, 0xFF]);
       expect(b.llamadas.every((x) => x['idOperacion'] == 'op1' && x['id'] == 'R-op1'), isTrue);
       expect(b.archivos, isEmpty, reason: 'enviadas → se liberan del teléfono');
       expect(c.lotes.every((l) => l.estado == 'ENVIADO'), isTrue);

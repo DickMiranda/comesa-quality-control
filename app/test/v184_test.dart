@@ -54,6 +54,19 @@ class BancoLento {
 
   /// Responde a la llamada [i] (ok de Telegram o un error).
   void responder(int i, Map<String, dynamic> r) => pendientes[i].complete(r);
+  /// Índice de la llamada de ese tipo (los envíos en paralelo pueden llegar en cualquier orden).
+  int de(String tipo) => llamadas.indexWhere((x) => x['tipo'] == tipo);
+  /// Como el backend real: la primera llamada de una operación + tipo llega a Telegram; las demás responden «duplicado».
+  final telegram = <String>[];
+  void responderTodo() {
+    for (var i = 0; i < pendientes.length; i++) {
+      if (pendientes[i].isCompleted) continue;
+      final k = '${llamadas[i]['idOperacion']}|${llamadas[i]['tipo']}';
+      final dup = telegram.contains(k);
+      if (!dup) telegram.add(k);
+      pendientes[i].complete({'ok': true, 'duplicado': dup});
+    }
+  }
 }
 
 Future<void> esperarLlamadas(BancoLento b, int n) async {
@@ -104,8 +117,8 @@ void main() {
       await c.encolar(b.lote('opA', tipoObservacion, 1));
       final f = c.procesar();
       await esperarLlamadas(b, 2);
-      b.pendientes[0].completeError(Exception('SocketException: sin red'));
-      b.responder(1, {'ok': true});
+      b.pendientes[b.de(tipoLiberacion)].completeError(Exception('SocketException: sin red'));
+      b.responder(b.de(tipoObservacion), {'ok': true});
       await f;
       final lib = c.lotes.firstWhere((l) => l.tipo == tipoLiberacion), obs = c.lotes.firstWhere((l) => l.tipo == tipoObservacion);
       expect(lib.etiqueta, 'PENDIENTE');
@@ -125,12 +138,16 @@ void main() {
       await app.encolar(b.lote('opD', tipoObservacion, 1));
       final f1 = app.procesar(forzar: true), f2 = fondo.procesar(forzar: true);
       await esperarLlamadas(b, 2);
-      await Future<void>.delayed(const Duration(milliseconds: 20));
-      expect(b.llamadas.length, 2, reason: 'la reserva ENVIANDO impide el doble envío');
-      b.responder(0, {'ok': true});
-      b.responder(1, {'ok': true});
+      await Future<void>.delayed(const Duration(milliseconds: 40));
+      expect(b.llamadas.length, 2, reason: 'la reserva con marca única hace ceder al otro ejecutor');
+      for (var k = 0; k < 20 && !(b.pendientes.every((c) => c.isCompleted)); k++) {
+        b.responderTodo();
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+      }
       await Future.wait([f1, f2]);
-      expect(b.llamadas.map((x) => '${x['idOperacion']}|${x['tipo']}').toSet().length, 2);
+      expect(b.telegram.length, 2, reason: 'Telegram recibe cada lote UNA sola vez');
+      await app.cargar();
+      expect(app.lotes.every((l) => l.estado == 'ENVIADO'), isTrue);
     });
 
     test('Medición real: guardado, inicio de la subida y confirmación (desde el toque en GUARDAR)', () async {
@@ -264,11 +281,11 @@ void main() {
 
     testWidgets('Texto de estado legible en ambos temas (amarillo oscurecido en claro, rojo intenso aclarado en oscuro)', (t) async {
       late Color enClaro, enOscuro;
-      await t.pumpWidget(MaterialApp(theme: buildTheme(Brightness.light), home: Builder(builder: (c) {
+      await t.pumpWidget(Theme(data: buildTheme(Brightness.light), child: Builder(builder: (c) {
         enClaro = tonoLegible(c, amarilloPendiente);
         return const SizedBox();
       })));
-      await t.pumpWidget(MaterialApp(theme: buildTheme(Brightness.dark), home: Builder(builder: (c) {
+      await t.pumpWidget(Theme(key: const Key('oscuro'), data: buildTheme(Brightness.dark), child: Builder(builder: (c) {
         enOscuro = tonoLegible(c, rojoIntenso);
         return const SizedBox();
       })));
