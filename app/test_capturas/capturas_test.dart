@@ -154,7 +154,7 @@ void main() {
     await preparar(t, confirmado: true);
     await t.pumpWidget(app(const DetalleScreen(id: 'a1', fila: 10)));
     await t.pump();
-    await t.scrollUntilVisible(find.text('TRAZABILIDAD DE TIEMPOS'), 300, scrollable: find.byType(Scrollable).first);
+    await t.scrollUntilVisible(find.byKey(const ValueKey('recuadro_tiempos')), 300, scrollable: find.byType(Scrollable).first);
     await capturar(t, '4_detalle_tiempos_con_deteccion');
   });
 
@@ -162,7 +162,7 @@ void main() {
     await preparar(t, confirmado: true);
     await t.pumpWidget(app(const DetalleScreen(id: 'a2', fila: 9)));
     await t.pump();
-    await t.scrollUntilVisible(find.text('TRAZABILIDAD DE TIEMPOS'), 300, scrollable: find.byType(Scrollable).first);
+    await t.scrollUntilVisible(find.byKey(const ValueKey('recuadro_tiempos')), 300, scrollable: find.byType(Scrollable).first);
     await capturar(t, '5_detalle_historico_linea_base');
   });
 
@@ -200,7 +200,7 @@ void main() {
     await preparar(t, confirmado: true);
     await t.pumpWidget(app(const DetalleScreen(id: 'm1', fila: 30)));
     await t.pump();
-    await t.scrollUntilVisible(find.text('MODIFICACIONES DETECTADAS'), 400, scrollable: find.byType(Scrollable).first);
+    await t.scrollUntilVisible(find.byKey(const ValueKey('recuadro_tiempos')), 400, scrollable: find.byType(Scrollable).first);
     await t.drag(find.byType(Scrollable).first, const Offset(0, -500));
     await capturar(t, '10_v160_detalle_modificaciones');
   });
