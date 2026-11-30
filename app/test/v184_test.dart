@@ -346,7 +346,7 @@ void main() {
       expect(src.contains("label: 'IR A PENDIENTES'"), isTrue);
     });
     test('Registro, encolado, inicio y confirmación se miden por separado y sobreviven al cierre de la app', () {
-      final l = LoteEvidencia(idOperacion: 'o', idRegistro: 'r', tipo: tipoLiberacion, rutas: const ['/x'], msGuardado: 4200, msEncolado: 35);
+      final l = LoteEvidencia(idOperacion: 'o', idRegistro: 'r', tipo: tipoLiberacion, codigo: 'C', ot: 'O', rutas: const ['/x'], msGuardado: 4200, msEncolado: 35);
       final j = LoteEvidencia.fromJson(l.toJson());
       expect(j.segundosGuardado, 4.2);
       expect(j.segundosEncolado, closeTo(0.035, 1e-9));
