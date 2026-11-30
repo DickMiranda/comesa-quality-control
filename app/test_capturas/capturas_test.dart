@@ -48,7 +48,7 @@ Map<String, dynamic> _conCantidad(Map<String, dynamic> m) {
     final v = (f as Map)['v'] as List;
     v.addAll(<String>['${const [4, 12, 1, 32, 200, 2, 7][i % 7]}', i % 3 == 0 ? 'Nave 2 – Acabados' : '']);
     // La mitad de las pendientes con fecha de HOY (hace 3 h): amarillo; el resto, días atrás: rojo.
-    if (i.isEven && '${v[9]}'.isEmpty) {
+    if (i.isEven && '${v[9]}'.isEmpty && '${f['id']}'.startsWith('f')) {
       final h = DateTime.now().subtract(const Duration(hours: 3));
       v[0] = '${h.day.toString().padLeft(2, '0')}/${h.month.toString().padLeft(2, '0')}/${h.year}';
       v[1] = '${h.hour.toString().padLeft(2, '0')}:${h.minute.toString().padLeft(2, '0')}';

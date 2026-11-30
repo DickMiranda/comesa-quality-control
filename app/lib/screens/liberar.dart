@@ -349,7 +349,7 @@ class _LiberarScreenState extends State<LiberarScreen> {
                 child: TextFormField(
                   controller: _lib,
                   keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                  decoration: const InputDecoration(labelText: '1. Cantidad liberada', prefixIcon: Icon(Icons.verified, color: verdeComesa)),
+                  decoration: const InputDecoration(labelText: '1. Liberada', prefixIcon: Icon(Icons.verified, color: verdeComesa)),
                   validator: _validarCant,
                   onChanged: (_) => setState(() {}),
                 ),
@@ -359,7 +359,7 @@ class _LiberarScreenState extends State<LiberarScreen> {
                 child: TextFormField(
                   controller: _obs,
                   keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                  decoration: const InputDecoration(labelText: '2. Cantidad observada', prefixIcon: Icon(Icons.report_problem, color: rojo)),
+                  decoration: const InputDecoration(labelText: '2. Observada', prefixIcon: Icon(Icons.report_problem, color: rojo)),
                   validator: _validarCant,
                   onChanged: (_) => setState(() {}),
                 ),
@@ -378,7 +378,7 @@ class _LiberarScreenState extends State<LiberarScreen> {
               Expanded(
                 child: _Selector(
                   icon: Icons.event,
-                  label: '3. Fecha de liberación',
+                  label: '3. Fecha',
                   value: dmy(_fecha),
                   onTap: () async {
                     final x = await showDatePicker(
@@ -391,7 +391,7 @@ class _LiberarScreenState extends State<LiberarScreen> {
               Expanded(
                 child: _Selector(
                   icon: Icons.schedule,
-                  label: '4. Hora de liberación',
+                  label: '4. Hora',
                   value: '${two(_hora.hour)}:${two(_hora.minute)}',
                   onTap: () async {
                     final x = await showTimePicker(
