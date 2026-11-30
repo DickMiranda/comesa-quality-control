@@ -93,6 +93,7 @@ class ConsultaCancelada implements Exception {
 class SyncEngine {
   SyncEngine({
     required this.consultar,
+    this.consultarFresco,
     required this.alAplicar,
     this.cancelar,
     this.alCambiar,
@@ -107,6 +108,10 @@ class SyncEngine {
   }) : reloj = reloj ?? DateTime.now;
 
   final Consulta consultar;
+  /// v1.8.4 · Consulta que lee el Excel en el momento (sin la respuesta «sin cambios» compartida entre teléfonos).
+  /// Se usa para la verificación obligatoria antes de liberar.
+  final Consulta? consultarFresco;
+  bool _pedidoFresco = false;
   /// Aplica los datos recibidos. v1.5.1: puede ser asíncrono (los datos se construyen fuera del
   /// hilo de la interfaz); la sincronización se da por confirmada SOLO cuando termina.
   final FutureOr<void> Function(Map<String, dynamic> raw, bool filasCambiaron) alAplicar;
@@ -147,7 +152,10 @@ class SyncEngine {
   bool get visible => _visible;
 
   /// Sincroniza ahora. Si ya hay una consulta en curso, devuelve esa misma (sin duplicar).
-  Future<void> sincronizar() => _enCurso ??= _ejecutar().whenComplete(() => _enCurso = null);
+  Future<void> sincronizar({bool fresco = false}) {
+    if (fresco) _pedidoFresco = true;
+    return _enCurso ??= _ejecutar().whenComplete(() => _enCurso = null);
+  }
 
   void iniciar() => unawaited(sincronizar());
 
@@ -205,7 +213,9 @@ class SyncEngine {
     try {
       if (listo != null) await listo!();
       final inicio = reloj();
-      final r = await consultar(raw?['datosVersion'] as String?);
+      final fresco = _pedidoFresco && consultarFresco != null;
+      _pedidoFresco = false;
+      final r = await (fresco ? consultarFresco! : consultar)(raw?['datosVersion'] as String?);
       consultas++;
       if (r['ok'] != true) throw ApiException('${r['code'] ?? 'ERROR'}', '${r['message'] ?? 'Error del servidor'}');
       final (nuevo, cambiaron) = aplicarRespuesta(raw, r);

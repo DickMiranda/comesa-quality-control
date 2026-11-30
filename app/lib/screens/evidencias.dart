@@ -583,8 +583,8 @@ class _ColaEnvio extends StatelessWidget {
                       '\n${_fecha(l.creado)}${l.subidoPor.isEmpty ? '' : ' · ${l.subidoPor}'}'),
                   subtitle: Text(
                       l.etiqueta == 'ENVIADA'
-                          ? 'ENVIADA · guardado ${_seg(l.segundosGuardado)} · inicio ${_seg(l.segundosHastaInicio)} · confirmada por Telegram '
-                              '${_seg(l.segundosHastaConfirmacion)} después de pulsar GUARDAR'
+                          ? 'ENVIADA · registro ${_seg(l.segundosGuardado)} · encolado ${_seg(l.segundosEncolado)} · '
+                              'inicio ${_seg(l.segundosHastaInicio)} · Telegram ${_seg(l.segundosHastaConfirmacion)} (desde GUARDAR)'
                               '${l.ultimoError.isEmpty ? '' : ' · ${l.ultimoError}'}'
                           : '${l.etiqueta}${l.ultimoError.isEmpty ? '' : ' · ${l.ultimoError}'}',
                       maxLines: 3,

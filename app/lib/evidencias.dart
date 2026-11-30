@@ -53,6 +53,8 @@ class LoteEvidencia {
   final bool enlaceExcel;
   /// v1.8.4 · Medición real: milisegundos desde GUARDAR hasta la confirmación del registro por el backend.
   final int? msGuardado;
+  /// v1.8.4 · Milisegundos desde la confirmación del registro hasta que las fotos quedaron en la cola persistente.
+  final int? msEncolado;
   final List<String> rutas;
   final DateTime creado;
   String estado; // PENDIENTE | ENVIANDO | ENVIADO | ERROR | DESCARTADO
@@ -75,6 +77,7 @@ class LoteEvidencia {
     this.subidoPor = '',
     this.enlaceExcel = false,
     this.msGuardado,
+    this.msEncolado,
     DateTime? creado,
     this.estado = 'PENDIENTE',
     this.reserva = '',
@@ -100,12 +103,13 @@ class LoteEvidencia {
   double? get segundosHastaConfirmacion => enviado == null ? null : enviado!.difference(creado).inMilliseconds / 1000;
   /// v1.8.4 · Segundos desde GUARDAR hasta que el backend confirmó el registro (antes de encolar las fotos).
   double? get segundosGuardado => msGuardado == null ? null : msGuardado! / 1000;
+  double? get segundosEncolado => msEncolado == null ? null : msEncolado! / 1000;
 
   /// Estado para mostrar: PENDIENTE, ENVIANDO, ENVIADA o ERROR.
   String get etiqueta => switch (estado) { 'ENVIADO' => 'ENVIADA', 'ENVIANDO' => 'ENVIANDO', 'ERROR' => 'ERROR', _ => 'PENDIENTE' };
 
   Map<String, dynamic> toJson() => {
-        'idOperacion': idOperacion, 'idRegistro': idRegistro, 'tipo': tipo, 'codigo': codigo, 'ot': ot, 'rutas': rutas, 'subidoPor': subidoPor, 'enlaceExcel': enlaceExcel, 'msGuardado': msGuardado,
+        'idOperacion': idOperacion, 'idRegistro': idRegistro, 'tipo': tipo, 'codigo': codigo, 'ot': ot, 'rutas': rutas, 'subidoPor': subidoPor, 'enlaceExcel': enlaceExcel, 'msGuardado': msGuardado, 'msEncolado': msEncolado,
         'creado': creado.toIso8601String(), 'estado': estado, 'reserva': reserva, 'intentos': intentos, 'ultimoError': ultimoError,
         'proximoIntento': proximoIntento?.toIso8601String(), 'enviado': enviado?.toIso8601String(),
         'enviandoDesde': enviandoDesde?.toIso8601String(), 'inicioEnvio': inicioEnvio?.toIso8601String(), 'actualizado': actualizado,
@@ -118,6 +122,7 @@ class LoteEvidencia {
         subidoPor: '${j['subidoPor'] ?? ''}',
         enlaceExcel: j['enlaceExcel'] == true,
         msGuardado: (j['msGuardado'] as num?)?.toInt(),
+        msEncolado: (j['msEncolado'] as num?)?.toInt(),
         creado: DateTime.tryParse('${j['creado']}'), estado: '${j['estado'] ?? 'PENDIENTE'}', reserva: '${j['reserva'] ?? ''}',
         intentos: (j['intentos'] as num?)?.toInt() ?? 0, ultimoError: '${j['ultimoError'] ?? ''}',
         proximoIntento: DateTime.tryParse('${j['proximoIntento']}'), enviado: DateTime.tryParse('${j['enviado']}'),

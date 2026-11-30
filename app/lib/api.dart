@@ -116,10 +116,10 @@ class ApiClient {
 
   /// Consulta incremental (backend v1.3.0+): envía la versión que ya se tiene y recibe solo los cambios.
   /// Si el backend desplegado aún no la conoce, usa la consulta completa clásica.
-  Future<Map<String, dynamic>> getCambios(String? base) async {
+  Future<Map<String, dynamic>> getCambios(String? base, {bool fresco = false}) async {
     final c = _clienteParaSync();
     try {
-      final j = await _get({'action': 'cambios', 'base': base ?? ''}, cliente: c);
+      final j = await _get({'action': 'cambios', 'base': base ?? '', if (fresco) 'fresco': '1'}, cliente: c);
       if (j['ok'] != true && j['code'] == 'ACCION_DESCONOCIDA') {
         return await _get({'action': 'data'}, cliente: c);
       }

@@ -9,6 +9,9 @@ import 'package:comesa_qc/evidencias.dart';
 import 'package:comesa_qc/models.dart';
 import 'package:comesa_qc/prefs.dart';
 import 'package:comesa_qc/theme.dart';
+import 'package:comesa_qc/sync.dart';
+import 'package:comesa_qc/widgets/recuadro_tiempos.dart';
+import 'package:comesa_qc/widgets/recuadro_cantidad.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -177,8 +180,8 @@ void main() {
       expect(g.contains('_t0 = DateTime.now()'), isTrue, reason: 'se mide desde el toque en GUARDAR');
       final aviso = src.substring(src.indexOf('void avisoFotografiasEnviandose('));
       expect(aviso.contains('FOTOGRAFÍAS ENVIÁNDOSE'), isTrue);
-      expect(aviso.contains('El registro se guardó'), isTrue);
-      expect(aviso.contains('continúan subiendo en segundo plano'), isTrue);
+      expect(aviso.contains('puede seguir liberando'), isTrue);
+      expect(aviso.contains('subiendo en segundo plano'), isTrue);
       expect(aviso.contains("label: 'IR A PENDIENTES'"), isTrue);
       expect(aviso.contains('onPressed: irAPendientes'), isTrue);
       expect(aviso.contains('showDialog'), isFalse, reason: 'aviso breve, sin ventana que obligue a esperar');
@@ -303,6 +306,98 @@ void main() {
         expect(s.contains(k), isTrue, reason: k);
       }
       expect(s.contains('getFotoEvidencia'), isTrue, reason: 'las imágenes se piden al abrir cada tarjeta');
+    });
+  });
+
+
+  group('1 · Liberación tras editar la solicitud (PDF): verificación SIN la respuesta compartida', () {
+    test('La verificación antes de liberar usa la consulta fresca; la sincronización normal no', () async {
+      final normal = <String?>[], fresca = <String?>[];
+      Map<String, dynamic> resp(String v) => {'ok': true, 'datosVersion': v, 'filas': <Map<String, dynamic>>[], 'columnas': [], 'campos': {}};
+      final e = SyncEngine(
+        consultar: (b) async { normal.add(b); return resp('v1'); },
+        consultarFresco: (b) async { fresca.add(b); return resp('v2'); },
+        alAplicar: (_, __) {},
+      );
+      await e.sincronizar();
+      await e.sincronizar(fresco: true);
+      await e.sincronizar();
+      expect(normal.length, 2);
+      expect(fresca.length, 1, reason: 'solo la consulta pedida como fresca salta la caché compartida');
+      e.detener();
+    });
+
+    test('La app pide fresco=1 al verificar, y tras un rechazo del servidor relee el Excel', () {
+      expect(File('lib/api.dart').readAsStringSync().contains("if (fresco) 'fresco': '1'"), isTrue);
+      final st = File('lib/state.dart').readAsStringSync();
+      expect(st.contains('consultarFresco: (b) => api.getCambios(b, fresco: true)'), isTrue);
+      final g = st.substring(st.indexOf('Future<bool> obtenerDatosFrescos'));
+      expect(g.substring(0, 900).contains('sincronizar(fresco: true)'), isTrue);
+      final lib = File('lib/screens/liberar.dart').readAsStringSync();
+      final r = lib.substring(lib.indexOf('case DesenlaceLiberacion.rechazadaCerrarFormulario:'));
+      expect(r.substring(0, 900).contains('sincronizar(fresco: true)'), isTrue);
+    });
+  });
+
+  group('2 · Aviso tras guardar y medición separada', () {
+    test('Texto exacto «LIBERACIÓN REGISTRADA — FOTOGRAFÍAS ENVIÁNDOSE» con «IR A PENDIENTES»', () {
+      final src = File('lib/screens/liberar.dart').readAsStringSync();
+      expect(src.contains("'LIBERACIÓN REGISTRADA — FOTOGRAFÍAS ENVIÁNDOSE'"), isTrue);
+      expect(src.contains("label: 'IR A PENDIENTES'"), isTrue);
+    });
+    test('Registro, encolado, inicio y confirmación se miden por separado y sobreviven al cierre de la app', () {
+      final l = LoteEvidencia(idOperacion: 'o', idRegistro: 'r', tipo: tipoLiberacion, rutas: const ['/x'], msGuardado: 4200, msEncolado: 35);
+      final j = LoteEvidencia.fromJson(l.toJson());
+      expect(j.segundosGuardado, 4.2);
+      expect(j.segundosEncolado, closeTo(0.035, 1e-9));
+    });
+  });
+
+  group('4 · Pendientes compacto', () {
+    test('La tarjeta muestra solo lote, código, lugar, solicitante, hora del Excel y el recuadro de cantidad', () {
+      final src = File('lib/screens/pendientes.dart').readAsStringSync();
+      final it = src.substring(src.indexOf('class _Item extends StatelessWidget'));
+      final cuerpo = it.substring(0, it.indexOf('\n}\n'));
+      for (final k in ["v('OT')", "v('CODIGO')", "v('UBICACION')", "v('SOLICITADO_POR')", "v('FECHA')", "v('HORA_SOL')", "RecuadroCantidad(cantidad: v('CANT')"]) {
+        expect(cuerpo.contains(k), isTrue, reason: k);
+      }
+      for (final k in ["'DESCRIPCION'", "'CLIENTE'", 'textoHoraDetectado']) {
+        expect(cuerpo.contains(k), isFalse, reason: 'no se repite: $k');
+      }
+    });
+    testWidgets('Recuadro de cantidad visible y legible', (t) async {
+      await t.pumpWidget(MaterialApp(theme: buildTheme(Brightness.light), home: const Scaffold(body: Center(child: RecuadroCantidad(cantidad: '32', color: amarilloPendiente)))));
+      expect(find.text('32'), findsOneWidget);
+      expect(find.text('CANT'), findsOneWidget);
+      final sz = t.getSize(find.byKey(const ValueKey('recuadro_cantidad')));
+      expect(sz.height, lessThan(44), reason: 'pequeño, no ocupa demasiado');
+    });
+  });
+
+  group('5-6 · Tiempos compactos', () {
+    test('HORA EXCEL y HORA DETECTADA; sin dato → aviso breve (no se inventan horas)', () {
+      final d = SheetData.fromJson({
+        'columnas': [{'indice': 0, 'nombre': 'FECHA', 'campo': 'FECHA'}, {'indice': 1, 'nombre': 'HORA', 'campo': 'HORA_SOL'}],
+        'campos': {'FECHA': 0, 'HORA_SOL': 1}, 'config': {},
+        'filas': [
+          {'id': 'a', 'fila': 2, 'huella': 'h', 'lista': true, 'v': ['28/11', '10:00'], 'd': '2026-11-28 10:04:11', 'b': false},
+          {'id': 'b', 'fila': 3, 'huella': 'h', 'lista': true, 'v': ['', ''], 'd': '', 'b': true},
+        ],
+      });
+      expect(horaExcel(d, d.filas[0]), '28/11 10:00');
+      expect(horaDetectada(d.filas[0]), isNot(contains('no disponible')));
+      expect(horaExcel(d, d.filas[1]), 'sin dato en el Excel');
+      expect(horaDetectada(d.filas[1]), 'no disponible (ya existía)');
+    });
+    test('Al FINAL del detalle y del formulario; detalles ocultos inicialmente', () {
+      final det = File('lib/screens/detalle.dart').readAsStringSync();
+      expect(det.indexOf('RecuadroTiempos(d: d, s: s)') > det.indexOf("'TODOS LOS CAMPOS DEL EXCEL"), isTrue, reason: 'al final');
+      expect(det.contains('_ResumenTiempos'), isFalse, reason: 'sin resumen al comienzo');
+      final lib = File('lib/screens/liberar.dart').readAsStringSync();
+      expect(lib.indexOf('RecuadroTiempos(d: d, s: s)') > lib.indexOf("'GUARDAR LIBERACIÓN'"), isTrue, reason: 'al final del formulario');
+      final rt = File('lib/widgets/recuadro_tiempos.dart').readAsStringSync();
+      expect(rt.contains('bool _abierto = false;'), isTrue, reason: 'detalles ocultos al inicio');
+      expect(rt.contains("'HORA EXCEL'") && rt.contains("'HORA DETECTADA'"), isTrue);
     });
   });
 

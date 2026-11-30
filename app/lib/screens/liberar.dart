@@ -11,6 +11,8 @@ import '../evidencias_segundo_plano.dart';
 import '../widgets/selector_fotos.dart';
 import '../verificacion_liberacion.dart';
 import 'detalle.dart' show AvisoModificacionPcp;
+import '../widgets/recuadro_cantidad.dart';
+import '../widgets/recuadro_tiempos.dart';
 
 import '../main.dart';
 import '../models.dart';
@@ -224,6 +226,9 @@ class _LiberarScreenState extends State<LiberarScreen> {
             '${x.message}\n\n(Código: ${x.code})\n\nEl servidor detectó el cambio al momento de escribir y no modificó el Excel. '
                 'Se abrirá el detalle con los datos actualizados para que los revise.',
             false);
+        // v1.8.4 · Lectura REAL del Excel (sin la respuesta compartida): el detalle muestra la versión vigente y el
+        // siguiente intento usa la cantidad y los datos corregidos por PCP.
+        unawaited(appState.sync.sincronizar(fresco: true));
         if (mounted) Navigator.of(context).pop();
       case DesenlaceLiberacion.rechazadaOtra:
         final x = r.respuesta!;
@@ -264,7 +269,8 @@ class _LiberarScreenState extends State<LiberarScreen> {
   Future<int> _encolarFotos(String idOperacion) async {
     if (idOperacion.isEmpty || s.id == null || (_fotosLib.isEmpty && _fotosObs.isEmpty)) return 0;
     var n = 0;
-    final msGuardado = DateTime.now().difference(_t0).inMilliseconds; // GUARDAR → registro confirmado por el backend
+    final tConfirmado = DateTime.now();
+    final msGuardado = tConfirmado.difference(_t0).inMilliseconds; // GUARDAR → registro confirmado por el backend
     try {
       final base = Directory('${(await getApplicationDocumentsDirectory()).path}/evidencias');
       await base.create(recursive: true);
@@ -282,7 +288,8 @@ class _LiberarScreenState extends State<LiberarScreen> {
             // v1.8.4 · Interruptor de Ajustes (solo aplica a LIBERACIÓN; las observaciones llevan siempre su enlace).
             enlaceExcel: tipo == tipoLiberacion && appState.prefs.enlaceExcelLiberar,
             creado: _t0,
-            msGuardado: msGuardado);
+            msGuardado: msGuardado,
+            msEncolado: DateTime.now().difference(tConfirmado).inMilliseconds); // confirmado → fotos en la cola
         await colaEvidencias.encolar(lote);
         // v1.8.2: tarea de Android que sigue aunque se minimice o cierre la app (sin otra confirmación).
         unawaited(PlanificadorEvidencias.programar(lote.id));
@@ -322,22 +329,21 @@ class _LiberarScreenState extends State<LiberarScreen> {
         absorbing: _guardando,
         child: Form(
           key: _form,
-          child: ListView(padding: const EdgeInsets.all(16), children: [
-            Card(
-              margin: EdgeInsets.zero,
-              child: ListTile(
-                leading: const CircleAvatar(backgroundColor: azulComesa, child: Icon(Icons.assignment, color: Colors.white)),
-                title: Text('OT ${d.val(s, 'OT')} · ${d.val(s, 'CODIGO')}', style: const TextStyle(fontWeight: FontWeight.w800)),
-                subtitle: Text('${d.val(s, 'DESCRIPCION')}\nSolicitada: ${d.val(s, 'CANT')}  ·  Fila ${s.fila}'),
-                isThreeLine: true,
+          child: ListView(padding: const EdgeInsets.fromLTRB(12, 10, 12, 16), children: [
+            // v1.8.4 · Cabecera compacta: OT, código, descripción (1 línea) y recuadro con la cantidad solicitada.
+            Row(children: [
+              Expanded(
+                child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                  Text('${d.val(s, 'OT')}  ${d.val(s, 'CODIGO')}', style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 15)),
+                  Text(d.val(s, 'DESCRIPCION'), maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 12.5)),
+                ]),
               ),
-            ),
+              RecuadroCantidad(cantidad: d.val(s, 'CANT'), color: azulComesa),
+            ]),
             // v1.6: avisos (solo visuales; la lógica de liberación no cambia).
-            AvisoModificacionPcp(s: s, margen: const EdgeInsets.only(top: 10)),
+            AvisoModificacionPcp(s: s, margen: const EdgeInsets.only(top: 6)),
             CambiosDuranteRegistro(d: d, s: s),
-            const SizedBox(height: 14),
-            const Text('Cantidades totales de la solicitud', style: TextStyle(fontWeight: FontWeight.w700)),
-            const SizedBox(height: 8),
+            const SizedBox(height: 10),
             Row(children: [
               Expanded(
                 child: TextFormField(
@@ -359,13 +365,15 @@ class _LiberarScreenState extends State<LiberarScreen> {
                 ),
               ),
             ]),
-            const SizedBox(height: 6),
             if (pendiente != null)
-              Text(
-                pendiente < 0 ? 'Excede lo solicitado en ${fmtNum(-pendiente)}' : 'Pendiente por inspeccionar: ${fmtNum(pendiente)}',
-                style: TextStyle(color: pendiente < 0 ? rojo : null, fontWeight: FontWeight.w600),
+              Padding(
+                padding: const EdgeInsets.only(top: 3),
+                child: Text(
+                  pendiente < 0 ? 'Excede lo solicitado en ${fmtNum(-pendiente)}' : 'Pendiente por inspeccionar: ${fmtNum(pendiente)}',
+                  style: TextStyle(color: pendiente < 0 ? rojo : null, fontWeight: FontWeight.w600, fontSize: 12.5),
+                ),
               ),
-            const SizedBox(height: 14),
+            const SizedBox(height: 10),
             Row(children: [
               Expanded(
                 child: _Selector(
@@ -396,11 +404,7 @@ class _LiberarScreenState extends State<LiberarScreen> {
                 ),
               ),
             ]),
-            const Padding(
-              padding: EdgeInsets.only(top: 4),
-              child: Text('Hora local de Perú, completada automáticamente. Revísela antes de guardar.', style: TextStyle(fontSize: 12)),
-            ),
-            const SizedBox(height: 14),
+            const SizedBox(height: 10),
             DropdownButtonFormField<String>(
               value: _inspector,
               isExpanded: true,
@@ -409,10 +413,10 @@ class _LiberarScreenState extends State<LiberarScreen> {
               onChanged: (v) => setState(() => _inspector = v),
               validator: (v) => v == null ? 'Seleccione el inspector' : null,
             ),
-            const SizedBox(height: 14),
+            const SizedBox(height: 10),
             TextFormField(
               controller: _nota,
-              maxLines: 3,
+              maxLines: 2,
               maxLength: 500,
               decoration: const InputDecoration(labelText: '6. Observaciones', prefixIcon: Icon(Icons.comment), alignLabelWithHint: true),
             ),
@@ -439,9 +443,8 @@ class _LiberarScreenState extends State<LiberarScreen> {
                 ),
               if (totalFotos > 0)
                 const Padding(
-                  padding: EdgeInsets.only(top: 6),
-                  child: Text('Las fotos se envían después de guardar, en segundo plano. Si no hay señal, se reintentan solas.',
-                      style: TextStyle(fontSize: 12)),
+                  padding: EdgeInsets.only(top: 4),
+                  child: Text('Se envían en segundo plano después de guardar.', style: TextStyle(fontSize: 11.5)),
                 ),
             ],
             const SizedBox(height: 10),
@@ -452,6 +455,8 @@ class _LiberarScreenState extends State<LiberarScreen> {
               label: Text(_guardando ? 'GUARDANDO…' : 'GUARDAR LIBERACIÓN'),
               onPressed: _guardando ? null : _guardar,
             ),
+            // v1.8.4 · Tiempos al final del formulario, compactos (detalles ocultos).
+            RecuadroTiempos(d: d, s: s),
           ]),
         ),
       ),
@@ -678,10 +683,11 @@ void avisoFotografiasEnviandose(int nFotos, String estado) {
     behavior: SnackBarBehavior.floating,
     duration: const Duration(seconds: 6),
     content: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
-      const Text('FOTOGRAFÍAS ENVIÁNDOSE', style: TextStyle(color: Colors.white, fontWeight: FontWeight.w900, letterSpacing: .4)),
+      const Text('LIBERACIÓN REGISTRADA — FOTOGRAFÍAS ENVIÁNDOSE',
+          style: TextStyle(color: Colors.white, fontWeight: FontWeight.w900, letterSpacing: .3)),
       const SizedBox(height: 2),
-      Text('El registro se guardó ($estado). Las fotografías continúan subiendo en segundo plano ($nFotos).',
-          style: const TextStyle(color: Colors.white)),
+      Text('Estado: $estado. $nFotos foto(s) subiendo en segundo plano; puede seguir liberando.',
+          style: const TextStyle(color: Colors.white, fontSize: 12.5)),
     ]),
     action: SnackBarAction(label: 'IR A PENDIENTES', textColor: Colors.white, onPressed: irAPendientes),
   ));

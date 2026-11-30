@@ -143,7 +143,7 @@ function rutaLectura_(p) {
     switch (p.action || 'ping') {
       case 'ping': return { ok: true, version: QC.VERSION, modo: modo_(), serverTime: nowIso_() };
       case 'data': return apiData_();
-      case 'cambios': return apiCambios_(String(p.base || ''));
+      case 'cambios': return apiCambios_(String(p.base || ''), p.fresco === '1' || p.fresco === true);
       case 'historial': return apiHistorial_(Number(p.limit) || 300);
       case 'diagnostico': return apiDiagnostico_();
       case 'dashboard': return apiDashboard_(p);                 // v1.4.0: solo lectura
@@ -206,9 +206,12 @@ function apiData_() {
  *  - si cambió la estructura (encabezados, configuración) o la base no está en caché → respuesta completa.
  * Siempre se lee el Excel en el momento: la exactitud no depende de la caché.
  */
-function apiCambios_(base) {
+function apiCambios_(base, fresco) {
   // v1.5.0: si otro teléfono acaba de consultar y nada cambió, se responde «sin cambios» sin leer el Excel.
-  var comp = leerCompartida_();
+  // v1.8.4: EXCEPTO en la verificación obligatoria antes de liberar (fresco): ahí siempre se lee el Excel. Antes, una
+  // corrección de PCP (cantidad, datos del PDF) hecha dentro de esos 45 s no se veía: la app «verificaba» la versión
+  // vieja, el backend rechazaba con SOLICITUD_MODIFICADA y cada reintento volvía a fallar mientras duraba la caché.
+  var comp = fresco ? null : leerCompartida_();
   if (base && comp && comp.v === base) {
     return { ok: true, version: QC.VERSION, datosVersion: base, sinCambios: true, modo: modo_(), serverTime: nowIso_(),
       resumen: comp.r, backend: QC.VERSION, compartida: true };
@@ -406,9 +409,12 @@ function apiLiberar_(b) {
         '. No se escribió nada. Revise los encabezados del Excel.');
     var reg = syncRegistry_(ctx);
     var rec = reg.byId[b.id];
-    if (!rec || rec.ESTADO_REG !== 'ACTIVO')
+    if (!rec || rec.ESTADO_REG !== 'ACTIVO') {
+      invalidarCompartida_();
       throw qcErr_('SOLICITUD_NO_ENCONTRADA', 'La solicitud ya no se encuentra en el Excel. Actualice y revise con PCP.');
+    }
     if (rec.HUELLA !== b.huella) {
+      invalidarCompartida_();   // v1.8.4: la próxima consulta de cualquier teléfono lee la versión corregida
       // v1.6: si la app envió lo que verificó, se informa exactamente qué cambió (solo lectura).
       var difsHuella = b.pcp ? verificarPcpCompleto_(ctx, rec.FILA, b) : null;
       throw qcErr_('SOLICITUD_MODIFICADA', 'PCP modificó esta solicitud' +
@@ -477,6 +483,7 @@ function apiLiberar_(b) {
     if (difsPcp === null && String(cfg.EXIGIR_VERIFICACION_COMPLETA || '').toUpperCase() === 'SI')
       throw qcErr_('APP_DESACTUALIZADA', 'Esta versión de COMESA QC no envía la verificación completa de los datos de PCP. ' +
         'Actualice la aplicación. No se escribió nada.');
+    if (difsPcp && difsPcp.length) invalidarCompartida_();
     if (difsPcp && difsPcp.length)
       throw qcErr_('SOLICITUD_MODIFICADA', 'PCP modificó esta solicitud: ' + difsPcp.join('; ') +
         '. No se escribió nada. Actualice y revise los datos.');

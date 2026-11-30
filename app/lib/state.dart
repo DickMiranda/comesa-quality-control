@@ -44,6 +44,7 @@ class AppState extends ChangeNotifier {
   /// consultas incrementales y nunca dos consultas simultáneas.
   late final SyncEngine sync = SyncEngine(
     consultar: api.getCambios,
+    consultarFresco: (b) => api.getCambios(b, fresco: true),
     alAplicar: _alAplicar,
     cancelar: api.cancelarSincronizacion,
     alCambiar: notifyListeners,
@@ -135,8 +136,10 @@ class AppState extends ChangeNotifier {
     final t0 = sync.reloj();
     bool fresco() => sync.estado == EstadoConexion.enLinea && sync.inicioUltimaOk != null && !sync.inicioUltimaOk!.isBefore(t0);
     try {
-      await sync.sincronizar().timeout(limite);
-      if (!fresco()) await sync.sincronizar().timeout(limite);
+      // v1.8.4 · Lectura REAL del Excel (sin la respuesta compartida de 45 s): antes, si otro teléfono había consultado
+      // hace poco, la verificación podía ver la versión anterior de una solicitud recién corregida por PCP.
+      await sync.sincronizar(fresco: true).timeout(limite);
+      if (!fresco()) await sync.sincronizar(fresco: true).timeout(limite);
     } catch (_) {
       return false;
     }

@@ -35,11 +35,30 @@ Future<void> cargarFuente(String familia, List<String> rutas) async {
   await l.load();
 }
 
-const cols = ['FECHA', 'HORA_SOL', 'OT', 'ITEM', 'CODIGO', 'DESCRIPCION', 'CLIENTE', 'PROCESO', 'SOLICITADO_POR', 'ESTADO'];
+const cols = ['FECHA', 'HORA_SOL', 'OT', 'ITEM', 'CODIGO', 'DESCRIPCION', 'CLIENTE', 'PROCESO', 'SOLICITADO_POR', 'ESTADO', 'CANT', 'UBICACION'];
 
 SheetData datos() => SheetData.fromJson(datosRaw());
 
-Map<String, dynamic> datosRaw() => {
+Map<String, dynamic> datosRaw() => _conCantidad(_datosBase());
+
+/// v1.8.4 · Cantidad y ubicación ficticias para cada fila (tarjeta compacta de Pendientes).
+Map<String, dynamic> _conCantidad(Map<String, dynamic> m) {
+  var i = 0;
+  for (final f in m['filas'] as List) {
+    final v = (f as Map)['v'] as List;
+    v.addAll(['${[4, 12, 1, 32, 200, 2, 7][i % 7]}', i % 3 == 0 ? 'Nave 2 – Acabados' : '']);
+    // La mitad de las pendientes con fecha de HOY (hace 3 h): amarillo; el resto, días atrás: rojo.
+    if (i.isEven && '${v[9]}'.isEmpty) {
+      final h = DateTime.now().subtract(const Duration(hours: 3));
+      v[0] = '${h.day.toString().padLeft(2, '0')}/${h.month.toString().padLeft(2, '0')}/${h.year}';
+      v[1] = '${h.hour.toString().padLeft(2, '0')}:${h.minute.toString().padLeft(2, '0')}';
+    }
+    i++;
+  }
+  return m;
+}
+
+Map<String, dynamic> _datosBase() => {
       'ok': true, 'backend': '1.5.0', 'modo': 'PRODUCCION', 'hoja': {'nombre': '2026'}, 'datosVersion': 'v1',
       'columnas': [for (var i = 0; i < cols.length; i++) {'indice': i, 'nombre': cols[i], 'campo': cols[i]}],
       'campos': {for (var i = 0; i < cols.length; i++) cols[i]: i},
@@ -306,6 +325,46 @@ void main() {
     await t.pumpWidget(app(DashboardScreen(onIrSolicitudes: () {})));
     await capturar(t, '23_v170_pequena_texto_grande_inicio');
     t.platformDispatcher.clearTextScaleFactorTestValue();
+  });
+
+  Widget appOscuro(Widget home) => MaterialApp(
+        debugShowCheckedModeBanner: false,
+        theme: buildTheme(Brightness.dark).copyWith(textTheme: buildTheme(Brightness.dark).textTheme.apply(fontFamily: 'Roboto')),
+        home: home,
+      );
+
+  testWidgets('v1.8.4 · Pendientes compacto (tema claro)', (t) async {
+    await preparar(t, confirmado: true, tamano: const Size(824, 1600), ppp: 2.0);
+    appState.prefs.areasPendientes = {for (final a in areas) a.clave};
+    await t.pumpWidget(app(const PendientesScreen()));
+    await capturar(t, '30_v184_pendientes_compacto_claro');
+  });
+
+  testWidgets('v1.8.4 · Pendientes compacto (tema oscuro)', (t) async {
+    await preparar(t, confirmado: true, tamano: const Size(824, 1600), ppp: 2.0);
+    appState.prefs.areasPendientes = {for (final a in areas) a.clave};
+    await t.pumpWidget(appOscuro(const PendientesScreen()));
+    await capturar(t, '31_v184_pendientes_compacto_oscuro');
+  });
+
+  testWidgets('v1.8.4 · Detalle: recuadro de tiempos al final (cerrado y desplegado)', (t) async {
+    await preparar(t, confirmado: true, tamano: const Size(824, 1600), ppp: 2.0);
+    await t.pumpWidget(app(const DetalleScreen(id: 'm1', fila: 30)));
+    await t.scrollUntilVisible(find.byKey(const ValueKey('recuadro_tiempos')), 300, scrollable: find.byType(Scrollable).first);
+    await capturar(t, '32_v184_detalle_tiempos_cerrado');
+    await t.tap(find.byKey(const ValueKey('tiempos_info')));
+    await t.pump();
+    await t.scrollUntilVisible(find.byKey(const ValueKey('tiempos_detalles')), 200, scrollable: find.byType(Scrollable).first);
+    await capturar(t, '33_v184_detalle_tiempos_desplegado');
+  });
+
+  testWidgets('v1.8.4 · Formulario de liberación compacto (inicio y final)', (t) async {
+    await preparar(t, confirmado: true, tamano: const Size(824, 1600), ppp: 2.0);
+    final d = appState.data!, s = d.filas.firstWhere((x) => x.id == 'f0');
+    await t.pumpWidget(app(LiberarScreen(d: d, s: s)));
+    await capturar(t, '34_v184_formulario_inicio');
+    await t.scrollUntilVisible(find.byKey(const ValueKey('recuadro_tiempos')), 300, scrollable: find.byType(Scrollable).first);
+    await capturar(t, '35_v184_formulario_final_tiempos');
   });
 
   testWidgets('v1.7 · Tableta (1280 × 800 dp): Liberaciones', (t) async {

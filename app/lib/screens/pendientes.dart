@@ -10,9 +10,9 @@ import '../state.dart';
 import '../theme.dart';
 import '../widgets/estado_sync.dart';
 import 'detalle.dart';
-import '../etiquetas_tiempo.dart';
 import '../procesos.dart';
 import '../widgets/filtro_areas.dart';
+import '../widgets/recuadro_cantidad.dart';
 
 enum FiltroDia { todas, hoy, ayer, ultimos7, antiguas }
 
@@ -370,40 +370,52 @@ class _GrupoCard extends StatelessWidget {
   }
 }
 
+/// v1.8.4 · Tarjeta COMPACTA: lote (OT), código, lugar, quién solicitó, hora del Excel y recuadro con la cantidad.
+/// El color de la barra izquierda y del recuadro es el semáforo (pendiente < 24 h amarillo, ≥ 24 h rojo).
 class _Item extends StatelessWidget {
   final ItemPendiente x;
   final SheetData d;
   const _Item({required this.x, required this.d});
   @override
   Widget build(BuildContext context) {
-    String v(String k) => d.val(x.s, k).isEmpty ? '—' : d.val(x.s, k);
     final col = colorEdad(x.edad?.$1);
-    final h = x.edad?.$1.inHours ?? 0;
-    final pequeno = TextStyle(fontSize: 12.5, color: Theme.of(context).textTheme.bodySmall?.color);
+    final s = x.s;
+    String v(String k) => d.val(s, k).trim();
+    final ubic = v('UBICACION');
+    final lugar = ubic.isNotEmpty ? ubic : areaPorClave(s.area).nombre;
+    final hora = [v('FECHA'), v('HORA_SOL')].where((t) => t.isNotEmpty).join(' ');
+    final suave = Theme.of(context).colorScheme.onSurfaceVariant;
     return InkWell(
-      onTap: () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => DetalleScreen(id: x.s.id, fila: x.s.fila))),
+      key: ValueKey('tarjeta_pendiente_${s.fila}'),
+      onTap: () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => DetalleScreen(id: s.id, fila: s.fila))),
       child: Container(
-        decoration: BoxDecoration(border: Border(left: BorderSide(color: col, width: 4), top: BorderSide(color: Theme.of(context).dividerColor.withOpacity(.4)))),
-        padding: const EdgeInsets.fromLTRB(12, 10, 12, 10),
-        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-          Row(children: [
-            Expanded(child: TextoOtCod(ot: d.val(x.s, 'OT'), cod: d.val(x.s, 'CODIGO'))),
-            Container(
-              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-              decoration: BoxDecoration(color: col.withOpacity(.15), borderRadius: BorderRadius.circular(20)),
-              child: Text(x.edad == null ? 'sin fecha' : '${h >= 72 ? '> 72 h · ' : (h >= 48 ? '> 48 h · ' : (h >= 24 ? '> 24 h · ' : ''))}${textoDuracion(x.edad!.$1)}',
-                  style: TextStyle(color: tonoLegible(context, col), fontWeight: FontWeight.w800, fontSize: 11.5)),
-            ),
-          ]),
-          if (v('DESCRIPCION') != '—')
-            Padding(padding: const EdgeInsets.only(top: 2), child: Text(v('DESCRIPCION'), maxLines: 2, overflow: TextOverflow.ellipsis)),
-          const SizedBox(height: 3),
-          Text('${areaPorClave(x.s.area).nombre} · ${v('CLIENTE')}', style: pequeno.copyWith(fontWeight: FontWeight.w600),
-              maxLines: 1, overflow: TextOverflow.ellipsis),
-          Text(textoHoraExcel(d.val(x.s, 'FECHA'), d.val(x.s, 'HORA_SOL')), style: pequeno),
-          Text(textoHoraDetectado(x.s), style: pequeno),
+        decoration: BoxDecoration(border: Border(left: BorderSide(color: col, width: 4), top: BorderSide(color: Theme.of(context).dividerColor.withOpacity(.35)))),
+        padding: const EdgeInsets.fromLTRB(10, 6, 8, 6),
+        child: Row(children: [
+          Expanded(
+            child: Column(crossAxisAlignment: CrossAxisAlignment.start, mainAxisSize: MainAxisSize.min, children: [
+              Text.rich(
+                TextSpan(children: [
+                  TextSpan(text: v('OT').isEmpty ? '—' : v('OT'), style: TextStyle(fontSize: 12, color: suave, fontWeight: FontWeight.w600)),
+                  const TextSpan(text: '  '),
+                  TextSpan(text: v('CODIGO').isEmpty ? '—' : v('CODIGO'), style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w800)),
+                ]),
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+              ),
+              Text(
+                [lugar, v('SOLICITADO_POR'), hora.isEmpty ? 'sin hora' : hora].where((t) => t.isNotEmpty).join(' · '),
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(fontSize: 11.5, color: suave),
+              ),
+            ]),
+          ),
+          const SizedBox(width: 8),
+          RecuadroCantidad(cantidad: v('CANT'), color: col),
         ]),
       ),
     );
   }
 }
+

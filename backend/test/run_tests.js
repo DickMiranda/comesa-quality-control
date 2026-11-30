@@ -2079,5 +2079,87 @@ ok(rich.length && rich.every(f => ['aplicarEnlaceCelda_'].includes(f)) && CODE.s
    /aplicarEnlaceCelda_\(/.test(cuerpo('escribirObs_')) && /aplicarEnlaceCelda_\(/.test(cuerpo('escribirEnlaceEvidencia_')),
   'Texto enriquecido (hipervínculo) solo en la celda OBS, desde escribirObs_ / escribirEnlaceEvidencia_, con verificación del encabezado');
 
+
+console.log('\n[24] v1.8.4 · Solicitud editada por PCP (cantidad / texto pegado desde PDF) y liberación posterior');
+{
+  const QCN = ['CANT_LIB', 'CANT_OBS', 'PESO_LIB', 'ESTADO', 'FECHA_LIB', 'HORA_LIB', 'LIB_POR', 'OBS'];
+  const mapaPcp = (d, row) => {   // mismo criterio que la app (cambios_pcp.dart → mapaPcp)
+    const pcp = {}, orden = [];
+    d.columnas.forEach(c => {
+      if (QCN.includes(c.campo)) return;
+      let n = String(c.nombre).replace(/\s+/g, ' ').trim(), k = 2, key = n;
+      while (key in pcp) key = n + ' #' + (k++);
+      pcp[key] = String(row.v[c.indice] == null ? '' : row.v[c.indice]).trim(); orden.push(key);
+    });
+    return { pcp, pcpOrden: orden };
+  };
+  const setCell = (sh, r, c, val) => { const x = sh.cell(r, c); x.v = val; x.s = String(val); x.f = ''; };
+  const pendiente = (d) => d.filas.find(f => f.id && f.lista && f.fila > 2600 && !String(f.v[d.campos.CANT_LIB] || '').trim() &&
+    !String(f.v[d.campos.CANT_OBS] || '').trim() && Number(f.v[d.campos.CANT]) >= 2);
+  // La app: abre el formulario con «d0/row0»; al GUARDAR consulta datos frescos y, si la versión cambió, bloquea y vuelve
+  // al detalle ya actualizado (búsqueda por ID). El inspector vuelve a abrir el formulario y libera la cantidad VIGENTE.
+  const flujo = (G, fila, editar, cantLib) => {
+    const d0 = get(G, { action: 'data' }), F = d0.campos, row0 = d0.filas.find(f => f.fila === fila && f.id);
+    editar(sheet2026(), F);
+    const r1 = post(G, liberarBody(d0, row0, cantLib, 0, mapaPcp(d0, row0)));            // con la versión vieja
+    const d1 = get(G, { action: 'data' }), row1 = d1.filas.find(f => f.id === row0.id) || d1.filas.find(f => f.fila === fila && f.id);
+    const r2 = row1 ? post(G, liberarBody(d1, row1, cantLib, 0, mapaPcp(d1, row1))) : null;   // con la versión vigente
+    return { F, row0, row1, r1, r2, d1 };
+  };
+  {
+    const G = makeContext(); G.instalar();
+    const d = get(G, { action: 'data' }), F = d.campos, p = pendiente(d), fila = p.fila, cantAntes = Number(p.v[F.CANT]);
+    const x = flujo(G, fila, (sh, F) => setCell(sh, fila, F.CANT + 1, cantAntes + 3), cantAntes + 3);
+    ok(!x.r1.ok && x.r1.code === 'SOLICITUD_MODIFICADA', 'PCP cambió la CANTIDAD después de abrir el formulario → bloqueo correcto (no se escribe con datos viejos)');
+    ok(x.row1 && x.row1.id === x.row0.id && Number(x.row1.v[F.CANT]) === cantAntes + 3, 'Tras actualizar: MISMA solicitud (mismo ID) con la cantidad vigente (' + (cantAntes + 3) + ')');
+    ok(x.r2 && x.r2.ok, 'Con la versión vigente la liberación pasa' + (x.r2 && !x.r2.ok ? ' — ' + x.r2.code + ': ' + x.r2.message : ''));
+    ok(String(sheet2026().cell(fila, F.CANT_LIB + 1).v) === String(cantAntes + 3) && String(sheet2026().cell(fila, F.CANT + 1).v) === String(cantAntes + 3),
+      'Excel: CANTIDAD LIBERADA = cantidad vigente; la cantidad corregida por PCP se conserva');
+  }
+  {
+    const G = makeContext(); G.instalar();
+    const d = get(G, { action: 'data' }), F = d.campos, p = pendiente(d), fila = p.fila;
+    const desc = 'PERNO  CAB. OVALADA 1 1/4 IN.\nX 6 IN. C/TUERCA Y ANILLO\n';      // texto pegado desde un PDF
+    const x = flujo(G, fila, (sh, F) => { setCell(sh, fila, F.DESCRIPCION + 1, desc); }, 1);
+    ok(x.row1 && x.row1.id === x.row0.id, 'Texto pegado desde PDF (saltos de línea, espacios dobles y no separables): misma solicitud');
+    ok(x.r2 && x.r2.ok, 'Texto pegado desde PDF: la liberación con datos vigentes pasa' + (x.r2 && !x.r2.ok ? ' — ' + x.r2.code + ': ' + x.r2.message : ''));
+  }
+  {
+    // PCP edita la fila Y, a la vez, inserta otra fila encima (cambian contenido y posición en la misma ventana).
+    const G = makeContext(); G.instalar();
+    const d = get(G, { action: 'data' }), F = d.campos, p = pendiente(d), fila = p.fila, cant = Number(p.v[F.CANT]);
+    const x = flujo(G, fila, (sh, F) => {
+      setCell(sh, fila, F.CANT + 1, cant + 1);
+      const copia = sh.g[fila - 2].map(c => Object.assign({}, c));
+      sh.g.splice(fila - 1, 0, copia.map(c => Object.assign({}, c, { v: c.v, s: c.s })));
+      setCell(sh, fila, F.CODIGO + 1, 'NUEVA-INSERTADA'); setCell(sh, fila, F.OT + 1, '0999-2026');
+    }, cant + 1);
+    const nueva = x.d1.filas.find(f => f.fila === fila + 1);
+    ok(nueva && Number(nueva.v[F.CANT]) === cant + 1, 'Fila editada y desplazada: la app la ve en su nueva posición con la cantidad vigente');
+    const r3 = nueva && post(G, liberarBody(x.d1, nueva, cant + 1, 0, mapaPcp(x.d1, nueva)));
+    ok((x.r2 && x.r2.ok) || (r3 && r3.ok), 'Fila editada y desplazada: se puede liberar' + (r3 && !r3.ok ? ' — ' + r3.code + ': ' + r3.message : ''));
+  }
+  {
+    // CAUSA RAÍZ del bloqueo: respuesta «sin cambios» compartida entre teléfonos (45 s) durante la verificación.
+    const G = makeContext(); G.instalar();
+    const d = get(G, { action: 'data' }), F = d.campos, p = pendiente(d), fila = p.fila, cant = Number(p.v[F.CANT]);
+    const v1 = get(G, { action: 'cambios', base: '' });                 // teléfono A: versión base
+    get(G, { action: 'cambios', base: '' });                            // teléfono B consulta → respuesta compartida v1
+    setCell(sheet2026(), fila, F.CANT + 1, cant + 2);                   // PCP corrige la cantidad (PDF editado)
+    const viejo = get(G, { action: 'cambios', base: v1.datosVersion });
+    ok(viejo.sinCambios === true && viejo.compartida === true,
+      'Reproducción: una consulta normal dentro de los 45 s responde «sin cambios» sin leer el Excel (comportamiento que causaba el bloqueo)');
+    const fresco = get(G, { action: 'cambios', base: v1.datosVersion, fresco: '1' });
+    const vista = (fresco.cambios || fresco.filas || []).find(f => f.fila === fila);
+    ok(!fresco.sinCambios && vista && Number(vista.v[F.CANT]) === cant + 2,
+      'Corrección: la verificación antes de liberar (fresco=1) lee el Excel y ve la cantidad corregida (' + (cant + 2) + ')');
+    // Con la versión vieja la escritura se rechaza y la respuesta compartida se invalida para todos los teléfonos.
+    const row0 = d.filas.find(f => f.fila === fila && f.id);
+    const rr = post(G, liberarBody(d, row0, 1, 0, mapaPcp(d, row0)));
+    get(G, { action: 'cambios', base: '' });
+    const v2 = get(G, { action: 'cambios', base: v1.datosVersion });
+    ok(!rr.ok && rr.code === 'SOLICITUD_MODIFICADA' && !v2.sinCambios, 'Un rechazo por cambios invalida la respuesta compartida: ningún teléfono sigue viendo la versión vieja');
+  }
+}
 console.log(`\nRESULTADO: ${pass} pruebas OK, ${fail} fallidas`);
 process.exit(fail ? 1 : 0);
