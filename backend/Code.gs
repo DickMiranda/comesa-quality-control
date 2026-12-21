@@ -16,7 +16,7 @@
  */
 
 var QC = {
-  VERSION: '1.8.4',
+  VERSION: '1.9.0',
   TZ: 'America/Lima',
   TOPIC: 'nuevas_solicitudes',
   CANAL_ANDROID: 'nuevas_solicitudes',
@@ -46,6 +46,7 @@ var QC = {
   VERIF_COMPLETA_MS: 15 * 60 * 1000,    // verificación completa de columnas clave (ediciones o movimientos en medio)
   ARRANQUE_MS_EST: 400,                 // arranque del script que Google cuenta y el contador interno no ve
   CACHE_COMPARTIDA_S: 45,
+  FORMATO_FILAS: 2,                    // v1.9.0: sube SOLO si cambia la forma de las filas que recibe la app
   TAREAS_CADA_MIN: 5,                   // tareas remotas de CONFIG (antes: cada minuto)
   DISPARADOR_CADA_MIN: 60,              // verificación del disparador único (antes: cada minuto)               // respuesta «sin cambios» compartida entre teléfonos
   NOTIF_INICIO: '07:00',                // horario predeterminado de avisos ordinarios (Lima)
@@ -243,27 +244,69 @@ function estadoActual_() {
   var limite = Date.now() - horasNueva * 3600 * 1000;
   var hashes = {};
   var filas = ctx.rows.map(function (r) {
-    var rec = reg.byFila[r.fila];
-    var o = {
-      id: rec ? rec.ID : null,
-      fila: r.fila,
-      huella: r.huella,
-      lista: r.ready,
-      nuevo: !!(rec && rec.NOTIFICADO !== 'BASE' && Number(rec.PRIMERA_VEZ) >= limite),
-      d: rec ? (rec.DETECTADO_LIMA || fechaLima_(Number(rec.PRIMERA_VEZ))) : '',   // hora de detección del sistema
-      b: !!(rec && rec.NOTIFICADO === 'BASE'),                                     // existía en la línea base
-      m: rec && Number(rec.ULTIMO_CAMBIO) > Number(rec.PRIMERA_VEZ) ? fechaLima_(Number(rec.ULTIMO_CAMBIO)) : '', // última modificación detectada
-      v: r.display
-    };
-    o.k = o.id || ('f' + o.fila);
-    hashes[o.k] = md5_(JSON.stringify([o.fila, o.huella, o.lista, o.nuevo, o.d, o.b, o.m, o.v])).slice(0, 16);
+    var o = filaApp_(reg.byFila[r.fila], r.fila, r.display, r.huella, r.ready, cfg, limite);
+    hashes[o.k] = o.h;
     return o;
   });
   var pc = publicConfig_(cfg);
-  var meta = md5_(JSON.stringify([QC.VERSION, modo_(), ctx.headers, ctx.fields, pc, ctx.missingForWrite, ctx.warnings, ctx.sheetName])).slice(0, 12);
+  // v1.9.0 · La versión del backend ya NO forma parte de «meta»: un despliegue no obliga a los teléfonos a descargar
+  // de nuevo las ~3 300 filas (1,5 MB, 13-35 s). Solo cambia si cambia el formato de las filas (QC.FORMATO_FILAS).
+  var meta = md5_(JSON.stringify([QC.FORMATO_FILAS, modo_(), ctx.headers, ctx.fields, pc, ctx.missingForWrite, ctx.warnings, ctx.sheetName])).slice(0, 12);
   var version = meta + '.' + md5_(filas.map(function (o) { return o.k + ':' + hashes[o.k]; }).join('|')).slice(0, 16);
   guardarInstantanea_(version, hashes);
   return { ctx: ctx, cfg: cfg, publicCfg: pc, filas: filas, hashes: hashes, meta: meta, version: version };
+}
+
+/**
+ * v1.9.0 · Fila tal como la ve la app (sincronización y respuesta de liberar usan EXACTAMENTE esta forma).
+ * «h» es su huella de contenido (hash rápido en JavaScript; antes, un MD5 de Utilities por cada una de las ~3 300 filas).
+ */
+function filaApp_(rec, fila, display, huella, ready, cfg, limite) {
+  if (limite == null) limite = Date.now() - (Number((cfg || {}).HORAS_NUEVA) || 24) * 3600 * 1000;
+  var o = {
+    id: rec ? rec.ID : null,
+    fila: fila,
+    huella: huella,
+    lista: ready,
+    nuevo: !!(rec && rec.NOTIFICADO !== 'BASE' && Number(rec.PRIMERA_VEZ) >= limite),
+    d: rec ? (rec.DETECTADO_LIMA || fechaLima_(Number(rec.PRIMERA_VEZ))) : '',   // hora de detección del sistema
+    b: !!(rec && rec.NOTIFICADO === 'BASE'),                                     // existía en la línea base
+    m: rec && Number(rec.ULTIMO_CAMBIO) > Number(rec.PRIMERA_VEZ) ? fechaLima_(Number(rec.ULTIMO_CAMBIO)) : '', // última modificación detectada
+    v: display
+  };
+  o.k = o.id || ('f' + o.fila);
+  o.h = hashRapido_(JSON.stringify([o.fila, o.huella, o.lista, o.nuevo, o.d, o.b, o.m, o.v]));
+  return o;
+}
+
+/** cyrb53: hash de 53 bits, determinista y ~100 veces más rápido que Utilities.computeDigest por fila. */
+function hashRapido_(str) {
+  var h1 = 0xdeadbeef, h2 = 0x41c6ce57;
+  for (var i = 0, ch; i < str.length; i++) {
+    ch = str.charCodeAt(i);
+    h1 = Math.imul(h1 ^ ch, 2654435761);
+    h2 = Math.imul(h2 ^ ch, 1597334677);
+  }
+  h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^ Math.imul(h2 ^ (h2 >>> 13), 3266489909);
+  h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909);
+  return (4294967296 * (2097151 & h2) + (h1 >>> 0)).toString(36);
+}
+
+function filaAppDesdeDirecta_(dir) {
+  return filaApp_(dir.rec, dir.row.fila, dir.row.display, dir.row.huella, hasAll_(dir.row.display, dir.ctx.fields, READY_FIELDS), getConfig_());
+}
+
+/**
+ * v1.9.0 · Para liberar: lee SOLO la fila del registro si su contenido sigue siendo el que vio el inspector
+ * (huella de la fila = huella guardada = huella enviada). Devuelve null en cualquier otro caso → reconciliación completa.
+ */
+function filaDirectaLiberacion_(id, huella) {
+  if (!id || !huella) return null;
+  var dir = filaDirectaRegistro_(id, true);
+  if (!dir || !dir.row || !dir.rec || dir.rec.ESTADO_REG !== 'ACTIVO' || dir.rec.HUELLA !== huella || dir.row.huella !== huella) return null;
+  // Filas idénticas: solo la reconciliación completa puede garantizar que es la pieza correcta.
+  if (dir.mismaHuella !== 1) return null;
+  return dir;
 }
 
 function resumenRapido_(e) { return { liberacionesHoy: countLiberacionesHoy_(), total: e.filas.length }; }
@@ -401,14 +444,41 @@ function apiLiberar_(b) {
   if (!b.id || !b.huella) throw qcErr_('ID_FALTANTE', 'Falta el identificador de la solicitud.');
   var observacion = String(b.observacion == null ? '' : b.observacion).trim().slice(0, 500);
 
+  // v1.9.0 · Identificador de operación generado por el TELÉFONO: si la app reintenta (sin red, app cerrada,
+  // doble toque) se reconoce la misma operación y NUNCA se registra dos veces.
+  var idCliente = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(String(b.idOperacion || '')) ? String(b.idOperacion) : null;
+  var tLib0 = Date.now(), tiempos = {};
+
   return withLock_(function () {
-    // ---------- 2. Releer la hoja y reconciliar identificadores ----------
-    var ctx = loadSource_();
+    tiempos.espera = Date.now() - tLib0;
+    if (idCliente) {
+      var ya = operacionHistorial_(idCliente);
+      if (ya) {
+        if (ya.resultado === 'OK' || ya.resultado === 'MODIFICADA_DURANTE_ESCRITURA' || ya.resultado === 'RECUPERADA') {
+          var dYa = filaDirectaRegistro_(ya.id), filaYa = dYa && dYa.row ? filaAppDesdeDirecta_(dYa) : null;
+          return { ok: true, duplicado: true, escrita: true, idOperacion: idCliente, estado: filaYa ? filaYa.v[dYa.ctx.fields.ESTADO] : '',
+            fila: dYa && dYa.row ? dYa.row.fila : null, filaApp: filaYa,
+            message: 'Esta liberación ya estaba registrada (no se repitió).' };
+        }
+        throw qcErr_('OPERACION_INTERRUMPIDA_PENDIENTE', 'La operación ' + idCliente.slice(0, 8) + ' quedó ' + ya.resultado +
+          '. No se escribió nada nuevo. Revise qué quedó escrito y complétela de forma explícita.');
+      }
+    }
+    // ---------- 2. Releer la fila y reconciliar identificadores ----------
+    // v1.9.0 · Atajo: si la fila guardada del registro sigue siendo la misma solicitud (misma huella que vio el
+    // inspector), se lee SOLO esa fila (antes: las ~5 000 filas del Excel + el registro completo, 3-8 s).
+    // Si no coincide (PCP editó, insertó o movió filas), se usa la reconciliación completa de siempre.
+    var tA = Date.now();
+    var dir = filaDirectaLiberacion_(b.id, b.huella), ctx, reg = null, rec, row = null, candidatos;
+    if (dir) { ctx = dir.ctx; rec = dir.rec; row = dir.row; candidatos = [row]; tiempos.lectura = 'una fila'; }
+    else { ctx = loadSource_(); tiempos.lectura = 'completa'; }
+    tiempos.leer = Date.now() - tA;
     if (ctx.missingForWrite.length)
       throw qcErr_('COLUMNA_NO_RECONOCIDA', 'No se reconocen las columnas: ' + ctx.missingForWrite.join(', ') +
         '. No se escribió nada. Revise los encabezados del Excel.');
-    var reg = syncRegistry_(ctx);
-    var rec = reg.byId[b.id];
+    if (!dir) {
+    reg = syncRegistry_(ctx);
+    rec = reg.byId[b.id];
     if (!rec || rec.ESTADO_REG !== 'ACTIVO') {
       invalidarCompartida_();
       throw qcErr_('SOLICITUD_NO_ENCONTRADA', 'La solicitud ya no se encuentra en el Excel. Actualice y revise con PCP.');
@@ -420,13 +490,13 @@ function apiLiberar_(b) {
       throw qcErr_('SOLICITUD_MODIFICADA', 'PCP modificó esta solicitud' +
         (difsHuella && difsHuella.length ? ': ' + difsHuella.join('; ') + '. No se escribió nada' : '') + '. Actualice la lista antes de registrar.');
     }
-    var candidatos = ctx.rows.filter(function (r) { return r.huella === rec.HUELLA; });
-    var row = null;
+    candidatos = ctx.rows.filter(function (r) { return r.huella === rec.HUELLA; });
     if (candidatos.length === 1) row = candidatos[0];
     else if (candidatos.length > 1 && rec._match === 'HUELLA_FILA') row = reg.rowByFila[rec.FILA];
     if (!row || row.huella !== rec.HUELLA)
       throw qcErr_('IDENTIFICACION_AMBIGUA', 'Existen ' + candidatos.length + ' filas idénticas y su posición cambió. ' +
         'No se escribió nada. Solicite revisión.');
+    }
 
     // ---------- 3. Control de concurrencia (otro inspector pudo registrar antes) ----------
     var F = ctx.fields;
@@ -499,7 +569,8 @@ function apiLiberar_(b) {
     var plan = ['CANT_LIB', 'CANT_OBS', 'ESTADO', 'FECHA_LIB', 'HORA_LIB', 'LIB_POR'];
     if (observacion !== prevObsNota) plan.push('OBS');
     if (F.PESO_LIB != null) plan.push('PESO_LIB');
-    var idOp = Utilities.getUuid();
+    var idOp = idCliente || Utilities.getUuid();
+    var tE = Date.now();
     var histFila = appendHistorial_([
       txt_(nowIso_()), rec.ID, fila, txt_(row.display[F.OT]), txt_(row.display[F.CODIGO]),
       txt_(F.DESCRIPCION != null ? row.display[F.DESCRIPCION] : ''), cant, lib, obs, txt_(b.fecha), txt_(b.hora),
@@ -559,6 +630,7 @@ function apiLiberar_(b) {
       (alteradas.length ? ' | MODIFICADA DURANTE LA ESCRITURA: ' + alteradas.join(', ') : '') +
       (difsPcp === null ? ' | Verificación completa: no enviada (app anterior a v1.6)' : ' | Verificación completa: OK') +
       (pendientesOp.length ? ' | Completa la operación interrumpida ' + pendientesOp.map(function (p) { return p.idOperacion; }).join(', ') : '');
+    tiempos.escribir = Date.now() - tE;
     try { actualizarHistorial_(histFila, idOp, resultado, detalleFinal); }
     catch (eh) {
       // El Excel YA quedó escrito correctamente; solo falló el cierre del historial. La fila queda EN_CURSO
@@ -573,8 +645,18 @@ function apiLiberar_(b) {
       logAux_('OPERACION_RECUPERADA', 'Operación ' + p.idOperacion + ' completada por ' + idOp + ' · fila ' + fila);
     });
 
+    // v1.9.0 · La fila YA ESCRITA, con el mismo formato que la sincronización: la app la aplica al instante
+    // (la pieza sale de Pendientes sin esperar la siguiente consulta). Es lo que confirmó el servidor, no una suposición.
+    var filaApp = null;
+    try {
+      var dNueva = sh.getRange(fila, 1, 1, ctx.lastCol).getDisplayValues()[0];
+      if (F.OBS != null && dNueva[F.OBS] && tieneLineaEnlace_(dNueva[F.OBS])) dNueva[F.OBS] = obsSinEnlace_(dNueva[F.OBS]);
+      filaApp = filaApp_(rec, fila, dNueva, fingerprint_(dNueva, F), hasAll_(dNueva, F, READY_FIELDS), cfg);
+    } catch (eFa) { filaApp = null; }
+    tiempos.total = Date.now() - tLib0;
     return {
       ok: resultado === 'OK', code: resultado === 'OK' ? undefined : 'MODIFICADA_DURANTE_ESCRITURA', escrita: true,
+      filaApp: filaApp, tiempos: tiempos,
       idOperacion: idOp, operacionesCompletadas: pendientesOp.map(function (p) { return p.idOperacion; }),
       message: resultado === 'OK' ? 'Liberación registrada en el Excel (fila ' + fila + ').' :
         'La liberación SE REGISTRÓ en la fila ' + fila + ', pero durante la escritura cambiaron: ' + alteradas.join(', ') +
@@ -3400,20 +3482,24 @@ function escribirEnlaceEvidencia_(recId) {
  * Devuelve { rec, ctx, row } si la fila sigue siendo la del registro; { rec } si no coincide (hay que buscar en todo
  * el Excel); null si el registro no existe. Evita leer las ~5 000 filas en cada subida de fotos.
  */
-function filaDirectaRegistro_(recId) {
-  var rec = null;
-  loadRegistry_().forEach(function (r) { if (String(r.ID) === String(recId)) rec = r; });
+function filaDirectaRegistro_(recId, conValores) {
+  var rec = null, regs = loadRegistry_();
+  regs.forEach(function (r) { if (String(r.ID) === String(recId)) rec = r; });
   if (!rec) return null;
+  // v1.9.0 · Cuántos registros activos comparten la huella (filas idénticas → la ruta rápida no aplica).
+  var mismaHuella = regs.filter(function (r) { return r.ESTADO_REG === 'ACTIVO' && r.HUELLA === rec.HUELLA; }).length;
   var fila = Number(rec.FILA);
   var id = prop_('SHEET_ID') || (modo_() === 'PRODUCCION' ? QC.SHEET_ID_ORIGINAL : QC.SHEET_ID_PRUEBA);
   var ss = SpreadsheetApp.openById(id), found = findSheet_(ss), sh = found.sheet, hd = found.header;
   if (!(fila > hd.row) || fila > sh.getLastRow()) return { rec: rec };
   var lastCol = sh.getLastColumn(), rg = sh.getRange(fila, 1, 1, lastCol);
-  var d = rg.getDisplayValues()[0], F = hd.fields;
+  var d = rg.getDisplayValues()[0], F = hd.fields, vals = conValores ? rg.getValues()[0] : d;
   if (F.OBS != null && d[F.OBS] && tieneLineaEnlace_(d[F.OBS])) d[F.OBS] = obsSinEnlace_(d[F.OBS]);
   if (fingerprint_(d, F) !== rec.HUELLA) return { rec: rec };
-  return { rec: rec, ctx: { ss: ss, sheet: sh, headerRow: hd.row, lastCol: lastCol, fields: F },
-    row: { fila: fila, display: d, huella: rec.HUELLA } };
+  return { rec: rec, mismaHuella: mismaHuella, ctx: { ss: ss, sheet: sh, sheetName: sh.getName(), headerRow: hd.row, lastRow: sh.getLastRow(), lastCol: lastCol, fields: F,
+      headers: hd.headers, warnings: hd.warnings, missingForWrite: QC_REQUIRED_FOR_WRITE.filter(function (f) { return F[f] == null; }), rows: [] },
+    row: { fila: fila, display: d, values: vals, huella: rec.HUELLA, ready: hasAll_(d, F, READY_FIELDS),
+      clave: normField_(d, F, 'OT') + '|' + normField_(d, F, 'CODIGO') } };
 }
 
 /* ----------------------------- API: galería (app) ----------------------------- */

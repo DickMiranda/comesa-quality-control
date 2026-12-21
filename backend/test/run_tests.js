@@ -773,8 +773,8 @@ console.log('\n[12] v1.3.0: hora de detección, notificación completa, escaneo 
   ok(get(N, { action: 'cambios', base: actual.datosVersion }).completo === true, 'Cambio de encabezados → respuesta completa');
   CACHE = {};
   ok(get(N, { action: 'cambios', base: d3.datosVersion }).completo === true, 'Caché vacía → respuesta completa (exactitud ante todo)');
-  ok(JSON.stringify(get(N, { action: 'data' }).filas.slice(0, 3).map(f => Object.keys(f).sort())) === JSON.stringify(Array(3).fill(['b', 'd', 'fila', 'huella', 'id', 'k', 'lista', 'm', 'nuevo', 'v'])),
-    'Acción data (APK actual) sigue funcionando con los mismos campos + d, b, k, m (aditivo)');
+  ok(JSON.stringify(get(N, { action: 'data' }).filas.slice(0, 3).map(f => Object.keys(f).sort())) === JSON.stringify(Array(3).fill(['b', 'd', 'fila', 'h', 'huella', 'id', 'k', 'lista', 'm', 'nuevo', 'v'])),
+    'Acción data (APK actual) sigue funcionando con los mismos campos + d, b, k, m, h (aditivo)');
   ok(PROPS.MODO === 'PRODUCCION' && origWrites().length === 0, 'MODO sigue PRODUCCION y nada se escribió en el Excel');
   CD.now = realNow;
 }
@@ -2160,6 +2160,40 @@ console.log('\n[24] v1.8.4 · Solicitud editada por PCP (cantidad / texto pegado
     const v2 = get(G, { action: 'cambios', base: v1.datosVersion });
     ok(!rr.ok && rr.code === 'SOLICITUD_MODIFICADA' && !v2.sinCambios, 'Un rechazo por cambios invalida la respuesta compartida: ningún teléfono sigue viendo la versión vieja');
   }
+}
+
+console.log('\n[25] v1.9.0 · Liberación rápida: ruta de una fila, idempotencia por ID de cliente y fila devuelta');
+{
+  const QCN = ['CANT_LIB', 'CANT_OBS', 'PESO_LIB', 'ESTADO', 'FECHA_LIB', 'HORA_LIB', 'LIB_POR', 'OBS'];
+  const G = makeContext(); G.instalar();
+  const d = get(G, { action: 'data' }), F = d.campos;
+  const libres = d.filas.filter(f => f.id && f.lista && f.fila > 2600 && !String(f.v[F.CANT_LIB] || '').trim() &&
+    !String(f.v[F.CANT_OBS] || '').trim() && Number(f.v[F.CANT]) >= 1 &&
+    d.filas.filter(g => g.huella === f.huella).length === 1);
+  const p = libres[0], p2 = libres[1];
+  const uuid = '3f2b8a10-1c2d-4e5f-8a9b-0c1d2e3f4a5b';
+  const n0 = origWrites().length;
+  const r1 = post(G, liberarBody(d, p, 1, 0, { idOperacion: uuid }));
+  ok(r1.ok && r1.idOperacion === uuid, 'Liberación con ID de cliente: el backend usa ese mismo ID de operación');
+  ok(r1.tiempos && r1.tiempos.lectura === 'una fila', 'Ruta rápida: lee solo la fila de la solicitud (no toda la hoja) — ' + JSON.stringify(r1.tiempos));
+  const n1 = origWrites().length;
+  const r2 = post(G, liberarBody(d, p, 1, 0, { idOperacion: uuid }));    // doble toque / reintento tras corte
+  ok(r2.ok && r2.duplicado === true && origWrites().length === n1, 'Reenvío con el MISMO ID: no se escribe dos veces (idempotente)');
+  ok(get(G, { action: 'historial' }).items.filter(i => JSON.stringify(i).indexOf(uuid) >= 0).length === 1, 'Historial: una sola operación para ese ID');
+  ok(r1.filaApp && r1.filaApp.id === p.id && String(r1.filaApp.v[F.CANT_LIB]) === '1', 'La respuesta incluye la fila actualizada (la app la aplica sin esperar otra consulta)');
+  const d2 = get(G, { action: 'cambios', base: '', fresco: '1' });
+  const vista = d2.filas.find(f => f.id === p.id);
+  ok(vista && vista.h === r1.filaApp.h && vista.huella === r1.filaApp.huella, 'La fila devuelta es IDÉNTICA a la que entrega la sincronización (mismo hash)');
+  // Huella distinta (PCP editó) → la ruta rápida se descarta y se aplica la reconciliación completa (bloqueo correcto)
+  const x = sheet2026().cell(p2.fila, F.CANT + 1); x.v = Number(p2.v[F.CANT]) + 4; x.s = String(x.v);
+  const r3 = post(G, liberarBody(d, p2, 1, 0, { idOperacion: '9a8b7c6d-1111-4222-8333-944455566677' }));
+  ok(!r3.ok && r3.code === 'SOLICITUD_MODIFICADA', 'Fila editada por PCP: la ruta rápida NO se usa y se bloquea como antes');
+  // ID mal formado → se ignora (el backend genera uno propio)
+  const p3 = libres[2];
+  const r4 = post(G, liberarBody(d, p3, 1, 0, { idOperacion: 'x"; DROP' }));
+  ok(r4.ok && /^[0-9a-f-]{36}$/i.test(r4.idOperacion), 'ID de cliente inválido: se ignora y el backend genera uno seguro');
+  assertOnlyWhitelist('v1.9.0 ruta rápida');
+  ok(r1.estado && n0 < n1, 'Escritura efectiva en la primera llamada');
 }
 console.log(`\nRESULTADO: ${pass} pruebas OK, ${fail} fallidas`);
 process.exit(fail ? 1 : 0);
