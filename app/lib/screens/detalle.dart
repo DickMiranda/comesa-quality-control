@@ -1,6 +1,8 @@
 import 'package:flutter/material.dart';
 
+import '../cola_liberaciones.dart';
 import '../main.dart';
+import '../widgets/panel_envios.dart' show FilaOperacion;
 import '../models.dart';
 import '../theme.dart';
 import 'liberar.dart';
@@ -25,10 +27,14 @@ class DetalleScreen extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return ListenableBuilder(
-      listenable: appState,
+      listenable: Listenable.merge([appState, colaLiberaciones]),
       builder: (context, _) {
         final d = appState.data;
         final s = d == null ? null : _buscar(d);
+        // v1.9.0 · Liberación de esta solicitud guardada en el teléfono (enviándose, rechazada o interrumpida).
+        final enEnvio = colaLiberaciones.enCursoPara(s?.id);
+        final atencion = colaLiberaciones.interrumpidaPara(s?.id) ?? colaLiberaciones.rechazadaPara(s?.id);
+        final op = enEnvio ?? atencion;
         if (d == null || s == null) {
           return Scaffold(
             appBar: AppBar(title: const Text('Detalle')),
@@ -67,6 +73,11 @@ class DetalleScreen extends StatelessWidget {
                 ]),
               ]),
             ),
+            if (op != null)
+              Card(
+                margin: const EdgeInsets.fromLTRB(12, 0, 12, 6),
+                child: Padding(padding: const EdgeInsets.symmetric(vertical: 6), child: FilaOperacion(o: op)),
+              ),
             AvisoModificacionPcp(s: s, margen: const EdgeInsets.fromLTRB(12, 0, 12, 4)),
             if (bloqueo != null)
               Container(
@@ -110,9 +121,11 @@ class DetalleScreen extends StatelessWidget {
             child: SizedBox(
               width: double.infinity,
               child: FilledButton.icon(
-                icon: const Icon(Icons.fact_check, size: 26),
-                label: const Text('REGISTRAR LIBERACIÓN'),
-                onPressed: bloqueo != null
+                icon: Icon(enEnvio != null ? Icons.cloud_upload : Icons.fact_check, size: 26),
+                label: Text(enEnvio != null
+                    ? 'LIBERACIÓN EN ENVÍO…'
+                    : (op?.estado == EstadoOp.interrumpida ? 'COMPLETAR OPERACIÓN INTERRUMPIDA' : 'REGISTRAR LIBERACIÓN')),
+                onPressed: bloqueo != null || enEnvio != null
                     ? null
                     : () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => LiberarScreen(d: d, s: s))),
               ),

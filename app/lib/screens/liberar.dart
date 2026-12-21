@@ -5,7 +5,9 @@ import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import 'package:path_provider/path_provider.dart';
 
+import '../api.dart' show ApiClient;
 import '../cambios_pcp.dart';
+import '../cola_liberaciones.dart';
 import '../evidencias.dart';
 import '../evidencias_segundo_plano.dart';
 import '../widgets/selector_fotos.dart';
@@ -55,6 +57,108 @@ class _LiberarScreenState extends State<LiberarScreen> {
     _hora = TimeOfDay(hour: p.hour, minute: p.minute);
     final ult = appState.prefs.inspectorActivo ?? appState.ultimoInspector;   // v1.4.0: inspector activo del teléfono
     if (ult != null && d.config.inspectores.contains(ult)) _inspector = ult;
+    // v1.9.0 · Si la liberación anterior de esta solicitud fue rechazada, sus fotos se recuperan en el formulario.
+    _previa = colaLiberaciones.rechazadaPara(s.id);
+    if (_previa != null) unawaited(_cargarFotosPrevias(_previa!));
+  }
+
+  OperacionLiberacion? _previa;
+
+  Future<void> _cargarFotosPrevias(OperacionLiberacion p) async {
+    Future<List<Uint8List>> leer(List<String> rutas) async {
+      final out = <Uint8List>[];
+      for (final r in rutas) {
+        try {
+          out.add(await File(r).readAsBytes());
+        } catch (_) {}
+      }
+      return out;
+    }
+
+    final l = await leer(p.fotosLib), o = await leer(p.fotosObs);
+    if (!mounted) return;
+    setState(() {
+      if (_fotosLib.isEmpty) _fotosLib.addAll(l);
+      if (_fotosObs.isEmpty) _fotosObs.addAll(o);
+    });
+  }
+
+  /// v1.9.0 · GUARDAR ASÍNCRONO: la operación se guarda en el teléfono con un ID propio y se envía en segundo plano.
+  /// El formulario se cierra al instante; la pieza sale de Pendientes como «enviándose» y queda LIBERADA solo cuando
+  /// el servidor confirma (la verificación de PCP, la concurrencia y la integridad las hace el backend dentro de su
+  /// bloqueo, igual que antes). Sin red, la operación espera y se reintenta sola sin duplicar (mismo ID).
+  Future<void> _guardarAsincrono(double lib, double obs) async {
+    setState(() => _guardando = true);
+    final t0 = DateTime.now();
+    try {
+      final id = uuidV4();
+      final cuerpo = ApiClient.cuerpoLiberar(
+        s: s,
+        d: d,
+        cantLiberada: lib,
+        cantObservada: obs,
+        fecha: ymd(_fecha),
+        hora: '${two(_hora.hour)}:${two(_hora.minute)}',
+        inspector: _inspector!,
+        observacion: _nota.text.trim(),
+      );
+      // Fotos: se copian a la carpeta privada de la app con el ID de la operación (viajan tras la confirmación).
+      final rutasLib = <String>[], rutasObs = <String>[];
+      if (_fotosLib.isNotEmpty || _fotosObs.isNotEmpty) {
+        final base = Directory('${(await getApplicationDocumentsDirectory()).path}/evidencias');
+        await base.create(recursive: true);
+        Future<List<String>> copiar(String tipo, List<Uint8List> fotos) => Future.wait([
+              for (var i = 0; i < fotos.length; i++)
+                File('${base.path}/${id}_${tipo}_${i + 1}.jpg').writeAsBytes(fotos[i], flush: true).then((f) => f.path),
+            ]);
+        rutasLib.addAll(await copiar(tipoLiberacion, _fotosLib));
+        rutasObs.addAll(await copiar(tipoObservacion, _fotosObs));
+      }
+      final op = OperacionLiberacion(
+        idOperacion: id,
+        idRegistro: s.id!,
+        huella: s.huella,
+        fila: s.fila,
+        cuerpo: cuerpo,
+        codigo: d.val(s, 'CODIGO'),
+        ot: d.val(s, 'OT'),
+        descripcion: d.val(s, 'DESCRIPCION'),
+        fotosLib: rutasLib,
+        fotosObs: rutasObs,
+        enlaceExcel: appState.prefs.enlaceExcelLiberar,
+        subidoPor: appState.prefs.inspectorActivo ?? _inspector ?? '',
+        creado: t0,
+      );
+      if (!await colaLiberaciones.encolar(op)) {
+        if (mounted) {
+          await _alerta('Ya hay una liberación enviándose',
+              'Esta solicitud tiene una liberación en envío. Espere la confirmación del servidor antes de registrar otra.', false);
+        }
+        return;
+      }
+      unawaited(appState.setUltimoInspector(_inspector!));
+      unawaited(PlanificadorEvidencias.programar('lib-$id')); // sigue aunque la app se cierre (WorkManager)
+      unawaited(colaLiberaciones.procesar(forzar: true));
+      appState.refrescarVista();
+      if (!mounted) return;
+      final nf = rutasLib.length + rutasObs.length;
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+        duration: const Duration(seconds: 2),
+        content: Row(children: [
+          const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2.4, color: Colors.white)),
+          const SizedBox(width: 12),
+          Expanded(
+              child: Text('Liberación enviada · COD ${op.codigo} · confirmando con el servidor…${nf > 0 ? ' ($nf foto/s)' : ''}',
+                  style: const TextStyle(fontWeight: FontWeight.w700))),
+        ]),
+      ));
+      // Vuelve a la lista desde la que se abrió (Pendientes o Liberaciones) para seguir trabajando.
+      navKey.currentState?.popUntil((r) => r.isFirst);
+    } catch (e) {
+      if (mounted) await _alerta('No se pudo guardar la liberación en el teléfono', '$e\n\nNo se envió nada.', false);
+    } finally {
+      if (mounted) setState(() => _guardando = false);
+    }
   }
 
   @override
@@ -102,6 +206,10 @@ class _LiberarScreenState extends State<LiberarScreen> {
       _alerta('Revise las fotografías', 'Hay fotos de OBSERVACIÓN, pero la cantidad observada es 0. Elimínelas o indique la cantidad.', false);
       return;
     }
+    // v1.9.0 · Flujo normal: asíncrono. El flujo directo (con verificación previa y diálogos) se usa SOLO para completar
+    // una operación interrumpida, que exige la decisión explícita del inspector viendo qué quedó escrito.
+    final interrumpida = colaLiberaciones.interrumpidaPara(s.id);
+    if (interrumpida == null) return _guardarAsincrono(lib, obs);
     setState(() => _guardando = true);
     _t0 = DateTime.now(); // v1.8.4 · medición real: desde el toque en GUARDAR
     try {
@@ -158,7 +266,10 @@ class _LiberarScreenState extends State<LiberarScreen> {
               r.desenlace == DesenlaceLiberacion.recuperada)) {
         nFotos = await _encolarFotos(esc.idOperacion);
       }
-      if (r.envios > 0) unawaited(appState.refresh(silent: true));
+      if (r.envios > 0) unawaited(appState.sync.sincronizar(nueva: true));
+      if (r.desenlace == DesenlaceLiberacion.recuperada || r.desenlace == DesenlaceLiberacion.registrada) {
+        unawaited(colaLiberaciones.descartar(interrumpida.idOperacion, borrarFotos: false));
+      }
       if (!mounted) return;
       await _mostrarDesenlace(r, nFotos);
     } finally {

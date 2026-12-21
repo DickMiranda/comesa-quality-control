@@ -10,6 +10,7 @@
 //  · Con ahorro de batería extremo o en algunos fabricantes (Xiaomi, Huawei, Oppo…) la ejecución puede demorarse;
 //    nunca se pierde: queda PENDIENTE y se envía al volver la conexión o al abrir la app.
 //  · El sistema decide el momento exacto (normalmente segundos después de guardar, con conexión).
+import 'dart:async';
 import 'dart:ui' show DartPluginRegistrant;
 
 import 'package:flutter/widgets.dart';
@@ -17,7 +18,9 @@ import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import 'package:workmanager/workmanager.dart';
 
 import 'api.dart';
+import 'cola_liberaciones.dart';
 import 'evidencias.dart';
+import 'liberaciones_servicio.dart';
 
 const kTareaEvidencias = 'comesa_subir_evidencias';
 const _canalEvidencias = AndroidNotificationChannel('evidencias', 'Evidencias fotográficas',
@@ -29,8 +32,63 @@ void despachadorSegundoPlano() {
   Workmanager().executeTask((tarea, datos) async {
     WidgetsFlutterBinding.ensureInitialized();
     DartPluginRegistrant.ensureInitialized();
-    return ejecutarSubidaSegundoPlano();
+    // v1.9.0 · Primero las liberaciones (las fotos dependen de su confirmación); después las fotos.
+    final lib = await ejecutarLiberacionesSegundoPlano();
+    final fotos = await ejecutarSubidaSegundoPlano();
+    return lib && fotos;
   });
+}
+
+/// v1.9.0 · Envía las liberaciones guardadas en el teléfono aunque la app esté cerrada. Las confirmadas pasan sus
+/// fotos a la cola de evidencias y muestran un aviso local. Devuelve true si no queda ninguna por enviar.
+Future<bool> ejecutarLiberacionesSegundoPlano(
+    {ColaLiberaciones? cola, ColaEvidencias? evidencias, Future<void> Function(OperacionLiberacion)? avisar}) async {
+  try {
+    ApiClient? api;
+    Future<ApiClient> cliente() async {
+      if (api != null) return api!;
+      final cfg = AppConfig();
+      await cfg.load();
+      return api = ApiClient(cfg);
+    }
+
+    final ev = evidencias ??
+        ColaEvidencias.dispositivo((l, f) async => (await cliente()).subirEvidencias(
+            idOperacion: l.idOperacion, idRegistro: l.idRegistro, tipo: l.tipo, fotosBase64: f, subidoPor: l.subidoPor, enlaceExcel: l.enlaceExcel));
+    late final ColaLiberaciones c;
+    c = cola ?? ColaLiberaciones.dispositivo((cuerpo) async => (await cliente()).enviarLiberacion(cuerpo));
+    c.alConfirmar = (op) async {
+      await encolarFotosConfirmadas(op, ev, c);
+      await (avisar ?? avisarLiberacion)(op);
+    };
+    c.alFallar = (op) => unawaited((avisar ?? avisarLiberacion)(op));
+    await c.completarConfirmadas();
+    await c.procesar(forzar: true);
+    return c.pendientes == 0;
+  } catch (_) {
+    return false;
+  }
+}
+
+const _canalLiberaciones = AndroidNotificationChannel('liberaciones', 'Liberaciones enviadas',
+    description: 'Confirmación (o rechazo) de liberaciones enviadas con la app en segundo plano', importance: Importance.defaultImportance);
+
+/// Aviso local con el resultado de una liberación enviada en segundo plano.
+Future<void> avisarLiberacion(OperacionLiberacion op) async {
+  try {
+    final n = FlutterLocalNotificationsPlugin();
+    await n.initialize(const InitializationSettings(android: AndroidInitializationSettings('ic_stat_comesa')));
+    await n.resolvePlatformSpecificImplementation<AndroidFlutterLocalNotificationsPlugin>()?.createNotificationChannel(_canalLiberaciones);
+    final ok = op.estado == EstadoOp.confirmada;
+    await n.show(
+      9300 + (op.idOperacion.hashCode & 0x3ff),
+      ok ? '✅ Liberación confirmada' : '⚠️ Liberación NO registrada',
+      'COD ${op.codigo} · OT ${op.ot}${ok ? (op.estadoQc.isEmpty ? '' : ' · ${op.estadoQc}') : ' · ${op.mensaje}'}',
+      NotificationDetails(
+          android: AndroidNotificationDetails(_canalLiberaciones.id, _canalLiberaciones.name,
+              channelDescription: _canalLiberaciones.description, icon: 'ic_stat_comesa')),
+    );
+  } catch (_) {/* opcional */}
 }
 
 /// Una pasada de la cola en segundo plano. Devuelve true si no queda nada pendiente (WorkManager termina) o false

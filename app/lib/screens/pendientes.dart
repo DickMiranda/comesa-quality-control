@@ -3,6 +3,7 @@ import 'dart:async';
 // Usa los datos ya sincronizados (cero consultas adicionales al backend). No confunde la fecha
 // declarada con la hora real de creación (no verificable) ni con la referencia de detección del sistema.
 import 'package:flutter/material.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import '../main.dart';
 import '../models.dart';
@@ -13,6 +14,7 @@ import 'detalle.dart';
 import '../procesos.dart';
 import '../widgets/filtro_areas.dart';
 import '../widgets/recuadro_cantidad.dart';
+import '../widgets/panel_envios.dart';
 
 enum FiltroDia { todas, hoy, ayer, ultimos7, antiguas }
 
@@ -76,7 +78,9 @@ List<GrupoDia> agruparPorDia(List<ItemPendiente> todas, DateTime hoyLima,
     {FiltroDia filtro = FiltroDia.todas, String proceso = '', String cliente = '', String texto = '', required SheetData d}) {
   final hoy = DateTime(hoyLima.year, hoyLima.month, hoyLima.day), ayer = hoy.subtract(const Duration(days: 1));
   final hace7 = hoy.subtract(const Duration(days: 6));
-  final q = texto.trim().toUpperCase();
+  // v1.9.0 · Búsqueda en TODOS los campos de la fila (OT, código, descripción, ítem, ubicación, solicitante, cliente…),
+  // sin tildes ni mayúsculas; varias palabras deben aparecer todas (en cualquier orden y campo).
+  final palabras = normalizar(texto).split(' ').where((w) => w.isNotEmpty).toList();
   bool pasa(ItemPendiente x) {
     final f = x.fecha;
     switch (filtro) {
@@ -93,7 +97,7 @@ List<GrupoDia> agruparPorDia(List<ItemPendiente> todas, DateTime hoyLima,
     }
     if (proceso.isNotEmpty && d.val(x.s, 'PROCESO').toUpperCase() != proceso.toUpperCase()) return false;
     if (cliente.isNotEmpty && d.val(x.s, 'CLIENTE').toUpperCase() != cliente.toUpperCase()) return false;
-    if (q.isNotEmpty && !d.val(x.s, 'OT').toUpperCase().contains(q) && !d.val(x.s, 'CODIGO').toUpperCase().contains(q)) return false;
+    if (palabras.isNotEmpty && !palabras.every(x.s.textoBusqueda.contains)) return false;
     return true;
   }
 
@@ -141,6 +145,51 @@ class _PendientesScreenState extends State<PendientesScreen> {
   void initState() {
     super.initState();
     _reloj = Timer.periodic(const Duration(minutes: 1), (_) { if (mounted) setState(() {}); });
+    unawaited(_cargarFiltros());
+  }
+
+  // v1.9.0 · Los filtros se recuerdan en el teléfono (al volver a abrir la app siguen aplicados).
+  static const _kFiltros = 'pref_pend_filtros_v1';
+  Future<void> _cargarFiltros() async {
+    try {
+      final l = (await SharedPreferences.getInstance()).getStringList(_kFiltros);
+      if (l == null || l.length < 4 || !mounted) return;
+      setState(() {
+        _filtro = FiltroDia.values.firstWhere((f) => f.name == l[0], orElse: () => FiltroDia.todas);
+        _proceso = l[1];
+        _cliente = l[2];
+        _texto = l[3];
+        _buscar.text = _texto;
+      });
+      _guardados = l.join('\u0001');
+    } catch (_) {}
+  }
+
+  String _guardados = '';
+  void _guardarFiltros() {
+    final l = [_filtro.name, _proceso, _cliente, _texto];
+    if (l.join('\u0001') == _guardados) return;
+    _guardados = l.join('\u0001');
+    unawaited(SharedPreferences.getInstance()
+        .then((p) => p.setStringList(_kFiltros, l))
+        .catchError((_) => false));
+  }
+
+  bool get _hayFiltros => _filtro != FiltroDia.todas || _proceso.isNotEmpty || _cliente.isNotEmpty || _texto.isNotEmpty;
+
+  void _limpiarFiltros() {
+    setState(() {
+      _filtro = FiltroDia.todas;
+      _proceso = _cliente = _texto = '';
+      _buscar.clear();
+    });
+    _guardarFiltros();
+  }
+
+  @override
+  void setState(VoidCallback fn) {
+    super.setState(fn);
+    _guardarFiltros();
   }
 
   @override
@@ -185,13 +234,17 @@ class _PendientesScreenState extends State<PendientesScreen> {
   @override
   Widget build(BuildContext context) {
     return ListenableBuilder(
-      listenable: appState,
+      listenable: Listenable.merge([appState, colaLiberaciones]),
       builder: (context, _) {
         final d = appState.data;
         final ahora = DateTime.now().toUtc();
         final hoy = ahoraPeru();
         // v1.7: primero las áreas elegidas; los contadores del filtro usan TODAS las pendientes.
-        final todasAreas = d == null ? <ItemPendiente>[] : pendientesReales(d, ahora);
+        // v1.9.0: las piezas con una liberación EN ENVÍO salen de la lista al instante (se ven en el panel de envío);
+        // si el servidor la rechaza, vuelven a la lista. Solo con la confirmación quedan liberadas.
+        final todasAreas = d == null
+            ? <ItemPendiente>[]
+            : pendientesReales(d, ahora).where((x) => colaLiberaciones.enCursoPara(x.s.id) == null).toList();
         final sel = appState.areasPendientes;
         final todas = todasAreas.where((x) => sel.contains(x.s.area)).toList();
         final cont = contarPendientes(todas, hoy);
@@ -207,6 +260,28 @@ class _PendientesScreenState extends State<PendientesScreen> {
           appBar: AppBar(
             automaticallyImplyLeading: false,
             title: const Text('Pendientes', maxLines: 1, overflow: TextOverflow.ellipsis),
+            // v1.9.0 · Búsqueda fija bajo la barra: no se desplaza con la lista ni la tapa el teclado.
+            bottom: PreferredSize(
+              preferredSize: const Size.fromHeight(58),
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(12, 0, 12, 8),
+                child: TextField(
+                  key: const ValueKey('buscar_pendientes'),
+                  controller: _buscar,
+                  textInputAction: TextInputAction.search,
+                  decoration: InputDecoration(
+                    isDense: true,
+                    filled: true,
+                    prefixIcon: const Icon(Icons.search),
+                    hintText: 'Buscar OT, código, descripción, ubicación…',
+                    suffixIcon: _texto.isEmpty
+                        ? null
+                        : IconButton(icon: const Icon(Icons.clear), onPressed: () => setState(() { _buscar.clear(); _texto = ''; })),
+                  ),
+                  onChanged: (t) => setState(() => _texto = t),
+                ),
+              ),
+            ),
             actions: [
               IconButton(
                 tooltip: _contraidos.isEmpty ? 'Contraer todo' : 'Expandir todo',
@@ -220,24 +295,14 @@ class _PendientesScreenState extends State<PendientesScreen> {
               ? const Center(child: Padding(padding: EdgeInsets.all(24), child: Text('Sin datos sincronizados todavía.')))
               : RefreshIndicator(
                   onRefresh: () => appState.refresh(),
-                  child: ListView(padding: const EdgeInsets.only(bottom: 24), children: [
+                  child: ListView(
+                      padding: const EdgeInsets.only(bottom: 24),
+                      keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+                      children: [
                     const AvisoConexion(),
+                    const PanelEnvios(),
                     FiltroAreasBar(seleccion: sel, conteo: contarPorArea(todasAreas.map((x) => x.s)), alCambiar: _alCambiarAreas),
                     _Resumen(c: cont),
-                    Padding(
-                      padding: const EdgeInsets.fromLTRB(12, 4, 12, 0),
-                      child: TextField(
-                        controller: _buscar,
-                        decoration: InputDecoration(
-                          prefixIcon: const Icon(Icons.search),
-                          hintText: 'Buscar por OT o código',
-                          suffixIcon: _texto.isEmpty
-                              ? null
-                              : IconButton(icon: const Icon(Icons.clear), onPressed: () => setState(() { _buscar.clear(); _texto = ''; })),
-                        ),
-                        onChanged: (t) => setState(() => _texto = t),
-                      ),
-                    ),
                     SingleChildScrollView(
                       scrollDirection: Axis.horizontal,
                       padding: const EdgeInsets.fromLTRB(12, 8, 12, 4),
@@ -262,6 +327,15 @@ class _PendientesScreenState extends State<PendientesScreen> {
                           onPressed: () => _elegir('Cliente', clientes, _cliente, (v) => _cliente = v),
                           onDeleted: _cliente.isEmpty ? null : () => setState(() => _cliente = ''),
                         ),
+                        if (_hayFiltros) ...[
+                          const SizedBox(width: 6),
+                          ActionChip(
+                            key: const ValueKey('limpiar_filtros'),
+                            avatar: const Icon(Icons.filter_alt_off, size: 16),
+                            label: const Text('Limpiar filtros'),
+                            onPressed: _limpiarFiltros,
+                          ),
+                        ],
                       ]),
                     ),
                     Padding(
@@ -403,8 +477,17 @@ class _Item extends StatelessWidget {
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
               ),
+              if (v('DESCRIPCION').isNotEmpty)
+                Text(v('DESCRIPCION'), maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 12.5)),
               Text(
-                [lugar, v('SOLICITADO_POR'), hora.isEmpty ? 'sin hora' : hora].where((t) => t.isNotEmpty).join(' · '),
+                [
+                  lugar,
+                  v('SOLICITADO_POR'),
+                  hora.isEmpty ? 'sin hora' : hora,
+                  // v1.9.0 · Avance parcial visible (lo ya liberado u observado de esta solicitud).
+                  if (v('CANT_LIB').isNotEmpty || v('CANT_OBS').isNotEmpty) 'lib ${v('CANT_LIB').isEmpty ? '0' : v('CANT_LIB')}'
+                      '${v('CANT_OBS').isEmpty ? '' : ' · obs ${v('CANT_OBS')}'}',
+                ].where((t) => t.isNotEmpty).join(' · '),
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
                 style: TextStyle(fontSize: 11.5, color: suave),

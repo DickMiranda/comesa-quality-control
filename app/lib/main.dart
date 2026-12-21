@@ -2,8 +2,10 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 
+import 'cola_liberaciones.dart';
 import 'constantes.dart';
 import 'evidencias.dart';
+import 'liberaciones_servicio.dart';
 import 'evidencias_segundo_plano.dart';
 import 'notif_routing.dart';
 import 'push.dart';
@@ -24,7 +26,50 @@ final appState = AppState();
 /// v1.8 · Cola persistente de evidencias fotográficas (se envían después de registrar, con reintentos).
 final colaEvidencias = ColaEvidencias.dispositivo((lote, fotos) => appState.api.subirEvidencias(
     idOperacion: lote.idOperacion, idRegistro: lote.idRegistro, tipo: lote.tipo, fotosBase64: fotos, subidoPor: lote.subidoPor, enlaceExcel: lote.enlaceExcel));
+/// v1.9.0 · Cola persistente de liberaciones asíncronas (ID de operación del teléfono, idempotente en el servidor).
+final colaLiberaciones = ColaLiberaciones.dispositivo((cuerpo) => appState.api.enviarLiberacion(cuerpo))
+  ..alConfirmar = _alConfirmarLiberacion
+  ..alFallar = _alFallarLiberacion;
 final messengerKey = GlobalKey<ScaffoldMessengerState>();
+
+/// v1.9.0 · El servidor confirmó: se aplica la fila devuelta (la pieza sale de Pendientes sin esperar otra consulta),
+/// las fotos pasan a su cola y se pide una sincronización que empiece DESPUÉS de la escritura.
+Future<void> _alConfirmarLiberacion(OperacionLiberacion op) async {
+  if (op.filaApp != null) await appState.aplicarFilaConfirmada(op.filaApp!, op.confirmada ?? DateTime.now());
+  final n = await encolarFotosConfirmadas(op, colaEvidencias, colaLiberaciones, programar: PlanificadorEvidencias.programar);
+  if (n > 0) unawaited(colaEvidencias.procesar(forzar: true));
+  unawaited(appState.sync.sincronizar(nueva: true));
+  final seg = op.segundosConfirmacion;
+  messengerKey.currentState?.showSnackBar(SnackBar(
+    backgroundColor: op.conAlerta ? const Color(0xFFB45309) : verdeComesa,
+    duration: const Duration(seconds: 3),
+    content: Row(children: [
+      Icon(op.conAlerta ? Icons.warning_amber : Icons.check_circle, color: Colors.white),
+      const SizedBox(width: 10),
+      Expanded(
+        child: Text(
+            '${op.conAlerta ? 'Registrada con alerta' : 'Liberación confirmada'} · COD ${op.codigo} · OT ${op.ot}'
+            '${op.estadoQc.isEmpty ? '' : ' · ${op.estadoQc}'}${seg == null ? '' : ' (${seg.toStringAsFixed(1)} s)'}'
+            '${n > 0 ? ' · $n foto(s) enviándose' : ''}',
+            style: const TextStyle(color: Colors.white, fontWeight: FontWeight.w700)),
+      ),
+    ]),
+  ));
+}
+
+void _alFallarLiberacion(OperacionLiberacion op) {
+  appState.refrescarVista();
+  messengerKey.currentState?.showSnackBar(SnackBar(
+    backgroundColor: rojo,
+    duration: const Duration(seconds: 8),
+    content: Text('NO se registró · COD ${op.codigo} · OT ${op.ot}: ${op.mensaje}',
+        style: const TextStyle(color: Colors.white, fontWeight: FontWeight.w700)),
+    action: SnackBarAction(
+        label: 'VER',
+        textColor: Colors.white,
+        onPressed: () => navKey.currentState?.push(MaterialPageRoute(builder: (_) => DetalleScreen(id: op.idRegistro, fila: op.fila)))),
+  ));
+}
 final navKey = GlobalKey<NavigatorState>();
 
 /// v1.8.4 · Pestaña pedida desde cualquier pantalla (p. ej. «IR A PENDIENTES» tras guardar con fotos).
@@ -39,9 +84,15 @@ void irAPendientes() {
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   appState.medidor; // inicia el cronómetro del arranque (solo medición)
-  await Push.initCore(); // Firebase + handler de segundo plano (antes de runApp)
+  // v1.9.0 · Firebase y las preferencias se preparan EN PARALELO (antes, una después de la otra) antes de la
+  // primera pantalla. Los datos guardados se leen después de dibujarla (v1.5.1).
+  await Future.wait([Push.initCore(), appState.init()]);
   appState.pushDisponible = Push.disponible;
-  await appState.init(); // v1.5.1: solo preferencias pequeñas; la caché ya no bloquea la pantalla
+  // v1.9.0 · Liberaciones que esperaban red: se envían en cuanto una sincronización confirma que hay conexión.
+  appState.alSyncOk = () {
+    if (colaLiberaciones.pendientes > 0 && !colaLiberaciones.procesando) unawaited(colaLiberaciones.procesar(forzar: true));
+  };
+  colaLiberaciones.addListener(appState.refrescarVista);
   unawaited(PlanificadorEvidencias.iniciar()); // v1.8.2: subida de fotos en segundo plano (WorkManager)
   runApp(const ComesaQcApp());
   // v1.5.1: después de dibujar la primera pantalla se cargan los datos guardados (en un isolate)
@@ -155,6 +206,7 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
   final Set<int> _visitadas = {0};     // las pantallas se crean al visitarlas (el Dashboard no consulta si no se abre)
   DateTime? _ocultaDesde;
   Timer? _timerEvidencias;             // v1.8: reintento de fotos pendientes cada 2 min con la app abierta
+  Timer? _timerLiberaciones;
 
   @override
   void initState() {
@@ -165,6 +217,10 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
     WidgetsBinding.instance.addPostFrameCallback((_) => _alAbrir());
     _timerEvidencias = Timer.periodic(const Duration(minutes: 2), (_) {
       if (colaEvidencias.pendientes > 0) colaEvidencias.procesar();
+    });
+    // v1.9.0 · Reintentos de liberaciones sin respuesta (la cola respeta su propia espera creciente: 5 s → 2 min).
+    _timerLiberaciones = Timer.periodic(const Duration(seconds: 5), (_) {
+      if (colaLiberaciones.pendientes > 0 && !colaLiberaciones.procesando) colaLiberaciones.procesar();
     });
   }
 
@@ -182,6 +238,8 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
 
   /// Al abrir la app: resumen de pendientes (si está activado) y, una vez por versión, las novedades.
   Future<void> _alAbrir() async {
+    // v1.9.0 · Liberaciones guardadas en una sesión anterior (o confirmadas por la tarea de Android).
+    unawaited(colaLiberaciones.completarConfirmadas().then((_) => colaLiberaciones.procesar(forzar: true)));
     unawaited(colaEvidencias.procesar(forzar: true)); // v1.8: fotos que quedaron pendientes de una sesión anterior
     if (colaEvidencias.pendientes > 0) unawaited(PlanificadorEvidencias.programar('al-abrir'));
     if (appState.prefs.modalPendientes) {
@@ -214,6 +272,7 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
     WidgetsBinding.instance.removeObserver(this);
     pestanaPedida.removeListener(_pestanaPedida);
     _timerEvidencias?.cancel();
+    _timerLiberaciones?.cancel();
     super.dispose();
   }
 
@@ -226,6 +285,7 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
         appState.setVisible(true);
         // v1.8.2: la tarea de fondo pudo enviar mientras la app estaba cerrada → se relee el estado.
         colaEvidencias.cargar().then((_) { if (colaEvidencias.pendientes > 0) colaEvidencias.procesar(forzar: true); });
+        colaLiberaciones.completarConfirmadas().then((_) => colaLiberaciones.procesar(forzar: true));
         // Si la app estuvo 30 min o más en segundo plano, se vuelve a mostrar el resumen de pendientes.
         final desde = _ocultaDesde;
         _ocultaDesde = null;

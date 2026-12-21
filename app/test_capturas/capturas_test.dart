@@ -4,6 +4,7 @@
 // Datos ficticios: no contienen información de PCP.
 import 'dart:io';
 
+import 'package:comesa_qc/cola_liberaciones.dart';
 import 'package:comesa_qc/main.dart';
 import 'package:comesa_qc/models.dart';
 import 'package:comesa_qc/screens/dashboard.dart';
@@ -291,10 +292,10 @@ void main() {
     await capturar(t, '18_v170_ajustes');
   });
 
-  testWidgets('v1.7 · Horario de detección', (t) async {
+  testWidgets('v1.9.0 · Horario de notificaciones (sin horario de detección)', (t) async {
     await preparar(t, confirmado: true);
     await t.pumpWidget(app(const AjustesScreen(seccion: SeccionAjustes.horario)));
-    await capturar(t, '19_v170_horario_deteccion');
+    await capturar(t, '19_v190_horario_notificaciones');
   });
 
   testWidgets('v1.7 · Tema y apariencia', (t) async {
@@ -371,5 +372,86 @@ void main() {
     await preparar(t, confirmado: true, tamano: const Size(2560, 1600), ppp: 2.0);
     await t.pumpWidget(app(SolicitudesScreen(titulo: 'Liberaciones', inicial: Filtro(), enTab: true)));
     await capturar(t, '24_v170_tableta_liberaciones');
+  });
+
+  // ---------------- v1.9.0 ----------------
+  OperacionLiberacion op(String id, String reg, int fila, String estado,
+          {int intentos = 0, String mensaje = '', DateTime? confirmada, int fotos = 0}) =>
+      OperacionLiberacion(
+          idOperacion: id, idRegistro: reg, huella: 'h', fila: fila, codigo: 'COD-$reg', ot: '06$fila-2026',
+          cuerpo: {'cantLiberada': 1, 'cantObservada': 0}, estado: estado, intentos: intentos, mensaje: mensaje,
+          confirmada: confirmada, fotosLib: [for (var i = 0; i < fotos; i++) '/no/existe_$i.jpg'],
+          proximoIntento: intentos > 0 ? DateTime.now().add(const Duration(seconds: 18)) : null);
+
+  testWidgets('v1.9.0 · Pendientes: liberaciones en envío (la pieza sale de la lista)', (t) async {
+    await preparar(t, confirmado: true, tamano: const Size(824, 1600), ppp: 2.0);
+    appState.prefs.areasPendientes = {for (final a in areas) a.clave};
+    colaLiberaciones.todasParaPruebas
+      ..clear()
+      ..addAll([
+        op('11111111-1111-4111-8111-111111111111', 'f0', 20, EstadoOp.enviando, fotos: 2),
+        op('22222222-2222-4222-8222-222222222222', 'f2', 22, EstadoOp.pendiente, intentos: 2, mensaje: 'Sin respuesta del servidor'),
+        op('33333333-3333-4333-8333-333333333333', 'f4', 24, EstadoOp.confirmada, confirmada: DateTime.now()),
+        op('44444444-4444-4444-8444-444444444444', 'm1', 30, EstadoOp.rechazada,
+            mensaje: 'PCP modificó esta solicitud: CANTIDAD 1 → 3. No se escribió nada. Actualice la lista antes de registrar.'),
+      ]);
+    await t.pumpWidget(app(const PendientesScreen()));
+    expect(find.byKey(const ValueKey('tarjeta_pendiente_20')), findsNothing, reason: 'en envío: fuera de la lista');
+    expect(find.byKey(const ValueKey('tarjeta_pendiente_22')), findsNothing, reason: 'reintentando: fuera de la lista');
+    expect(find.byKey(const ValueKey('panel_envios')), findsOneWidget);
+    await capturar(t, '40_v190_pendientes_envios');
+    colaLiberaciones.todasParaPruebas.clear();
+  });
+
+  testWidgets('v1.9.0 · Detalle: liberación en envío (botón bloqueado)', (t) async {
+    await preparar(t, confirmado: true, tamano: const Size(824, 1600), ppp: 2.0);
+    colaLiberaciones.todasParaPruebas
+      ..clear()
+      ..add(op('55555555-5555-4555-8555-555555555555', 'm1', 30, EstadoOp.enviando));
+    await t.pumpWidget(app(const DetalleScreen(id: 'm1', fila: 30)));
+    expect(find.text('LIBERACIÓN EN ENVÍO…'), findsOneWidget);
+    await capturar(t, '41_v190_detalle_en_envio');
+    colaLiberaciones.todasParaPruebas.clear();
+  });
+
+  testWidgets('v1.9.0 · Pendientes: búsqueda por descripción y «Limpiar filtros»', (t) async {
+    await preparar(t, confirmado: true, tamano: const Size(824, 1600), ppp: 2.0);
+    appState.prefs.areasPendientes = {for (final a in areas) a.clave};
+    colaLiberaciones.todasParaPruebas.clear();
+    await t.pumpWidget(app(const PendientesScreen()));
+    await t.enterText(find.byKey(const ValueKey('buscar_pendientes')), 'brida');
+    await t.pump();
+    expect(find.byKey(const ValueKey('tarjeta_pendiente_30')), findsOneWidget, reason: 'busca en la DESCRIPCIÓN');
+    expect(find.byKey(const ValueKey('tarjeta_pendiente_20')), findsNothing);
+    expect(find.byKey(const ValueKey('limpiar_filtros')), findsOneWidget);
+    await capturar(t, '42_v190_pendientes_busqueda');
+    await t.tap(find.byKey(const ValueKey('limpiar_filtros')));
+    await t.pump();
+    expect(find.byKey(const ValueKey('limpiar_filtros')), findsNothing, reason: 'sin filtros activos');
+  });
+
+  testWidgets('v1.9.0 · Ícono nuevo de la app (todas las formas)', (t) async {
+    t.view.physicalSize = const Size(1560, 340);
+    t.view.devicePixelRatio = 1;
+    Widget img(String r, double s) => Padding(padding: const EdgeInsets.all(10), child: Image.file(File(r), width: s, height: s));
+    await t.runAsync(() async {
+      await t.pumpWidget(MaterialApp(
+        debugShowCheckedModeBanner: false,
+        home: Scaffold(
+          backgroundColor: const Color(0xFFF0F0F0),
+          body: Row(children: [
+            img('tool/icono_play_512.png', 288),
+            img('tool/icons/mipmap-xxxhdpi/ic_launcher.png', 192),
+            img('tool/icons/mipmap-xxxhdpi/ic_launcher_round.png', 192),
+            img('tool/icons/mipmap-xxhdpi/ic_launcher.png', 144),
+            img('tool/icons/mipmap-mdpi/ic_launcher.png', 48),
+          ]),
+        ),
+      ));
+      for (final e in find.byType(Image).evaluate()) {
+        await precacheImage((e.widget as Image).image, e);
+      }
+    });
+    await capturar(t, '43_v190_icono');
   });
 }

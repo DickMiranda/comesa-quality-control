@@ -75,8 +75,7 @@ class MasScreen extends StatelessWidget {
             ]),
             grupo('NOTIFICACIONES Y DETECCIÓN', [
               item(Icons.notifications_outlined, 'Notificaciones', 'Solicitudes detectadas y tipos de aviso', () => _push(context, const NotificacionesScreen())),
-              item(Icons.schedule, 'Horario de detección',
-                  p.horarioActivo ? '${fmtMinutos(p.horarioInicio)} – ${fmtMinutos(p.horarioFin)} (hora de Perú)' : 'Desactivado: detecta todo el día',
+              item(Icons.schedule, 'Horario de notificaciones', 'Cuándo envía avisos el servidor (solo lectura)',
                   () => _push(context, const AjustesScreen(seccion: SeccionAjustes.horario))),
             ]),
             grupo('PREFERENCIAS', [

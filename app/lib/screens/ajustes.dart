@@ -126,7 +126,7 @@ class _AjustesScreenState extends State<AjustesScreen> {
         return Scaffold(
           appBar: AppBar(title: Text(switch (widget.seccion) {
             SeccionAjustes.apariencia => 'Tema y apariencia',
-            SeccionAjustes.horario => 'Horario de detección',
+            SeccionAjustes.horario => 'Horario de notificaciones',
             SeccionAjustes.sistema => 'Sistema y administración',
             null => 'Preferencias de uso',
           })),
@@ -257,7 +257,6 @@ class _AjustesScreenState extends State<AjustesScreen> {
             ]),
             ],
             if (widget.seccion == null || widget.seccion == SeccionAjustes.horario) ...[
-            _HorarioDeteccionApp(alGuardar: _guardar),
               _HorarioNotif(h: d?.config.horario),
             ],
             if (widget.seccion == null || widget.seccion == SeccionAjustes.sistema) ...[
@@ -269,7 +268,7 @@ class _AjustesScreenState extends State<AjustesScreen> {
                 dense: true,
                 leading: const Icon(Icons.timer),
                 title: const Text('Frecuencia actual'),
-                subtitle: const Text('Cada 60 s con la app abierta y visible, dentro del horario de detección; en segundo plano no consulta '
+                subtitle: const Text('Cada 60 s con la app abierta y visible (todo el día); en segundo plano no consulta '
                     '(avisos por FCM). Sin Internet reintenta con espera progresiva (5 s → 5 min). Nunca dos consultas a la vez.'),
               ),
               ListTile(
@@ -445,7 +444,7 @@ class _HorarioNotif extends StatelessWidget {
         const Padding(
           padding: EdgeInsets.fromLTRB(16, 0, 16, 10),
           child: Text('No se apagan las notificaciones de Android ni se cambian los permisos de FCM: el horario solo decide cuándo envía avisos el servidor. '
-              'Las alertas de seguridad de respaldos no dependen de este horario.', style: TextStyle(fontSize: 11.5)),
+              'Las alertas del sistema no dependen de este horario.', style: TextStyle(fontSize: 11.5)),
         ),
       ],
     );
@@ -453,62 +452,3 @@ class _HorarioNotif extends StatelessWidget {
 }
 
 
-/// v1.7 · Horario de detección de ESTE teléfono (hora de Perú). Solo limita las consultas periódicas
-/// de la app; el servidor sigue registrando todas las solicitudes y los avisos de Firebase no dependen
-/// de este ajuste. Al volver al horario (o al abrir la app) se sincroniza y no se pierde nada.
-class _HorarioDeteccionApp extends StatelessWidget {
-  final Future<void> Function(VoidCallback) alGuardar;
-  const _HorarioDeteccionApp({required this.alGuardar});
-
-  Future<void> _elegir(BuildContext context, bool inicio) async {
-    final p = appState.prefs;
-    final m = inicio ? p.horarioInicio : p.horarioFin;
-    final t = await showTimePicker(
-      context: context,
-      initialTime: TimeOfDay(hour: m ~/ 60, minute: m % 60),
-      helpText: inicio ? 'Inicio de detección (hora de Perú)' : 'Fin de detección (hora de Perú)',
-      builder: (c, w) => MediaQuery(data: MediaQuery.of(c).copyWith(alwaysUse24HourFormat: true), child: w!),
-    );
-    if (t == null) return;
-    await alGuardar(() => inicio ? p.horarioInicio = t.hour * 60 + t.minute : p.horarioFin = t.hour * 60 + t.minute);
-    unawaited(appState.refresh(silent: true)); // reprograma la próxima consulta con el horario nuevo
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final p = appState.prefs;
-    final dentro = appState.horarioDeteccion.dentro(ahoraPeru());
-    return _Seccion(
-      icono: Icons.schedule,
-      titulo: 'Horario de detección en este teléfono',
-      ayuda: 'Fuera del horario la app no consulta periódicamente (ahorra batería y datos). Al abrirla, al deslizar para '
-          'actualizar o al recibir un aviso sí consulta, así que no se pierde ninguna solicitud. Android puede retrasar tareas.',
-      children: [
-        SwitchListTile(
-          secondary: const Icon(Icons.power_settings_new),
-          value: p.horarioActivo,
-          onChanged: (v) async {
-            await alGuardar(() => p.horarioActivo = v);
-            unawaited(appState.refresh(silent: true));
-          },
-          title: const Text('Limitar la detección a un horario'),
-          subtitle: Text(p.horarioActivo ? (dentro ? 'Ahora: dentro del horario' : 'Ahora: fuera del horario (en pausa)') : 'Detecta todo el día'),
-        ),
-        ListTile(
-          enabled: p.horarioActivo,
-          leading: const Icon(Icons.wb_sunny_outlined),
-          title: const Text('Inicio'),
-          trailing: Text(fmtMinutos(p.horarioInicio), style: const TextStyle(fontWeight: FontWeight.w800)),
-          onTap: () => _elegir(context, true),
-        ),
-        ListTile(
-          enabled: p.horarioActivo,
-          leading: const Icon(Icons.nights_stay_outlined),
-          title: const Text('Fin'),
-          trailing: Text(fmtMinutos(p.horarioFin), style: const TextStyle(fontWeight: FontWeight.w800)),
-          onTap: () => _elegir(context, false),
-        ),
-      ],
-    );
-  }
-}

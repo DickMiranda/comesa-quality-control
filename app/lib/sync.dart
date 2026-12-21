@@ -99,8 +99,6 @@ class SyncEngine {
     this.alCambiar,
     this.listo,
     this.alTerminar,
-    this.enHorario,
-    this.hastaHorario,
     this.intervalo = const Duration(seconds: 60),
     this.esperaInicial = const Duration(seconds: 5),
     this.esperaMaxima = const Duration(minutes: 5),
@@ -124,10 +122,6 @@ class SyncEngine {
 
   /// v1.5.1: resultado de cada consulta (no se llama si se canceló). Solo para medir.
   final void Function(bool ok, {bool completo, bool critico})? alTerminar;
-  /// v1.7: fuera del horario de detección no se programan consultas periódicas; la próxima queda
-  /// para el inicio del horario. Las consultas pedidas (abrir, volver, deslizar, push) no se bloquean.
-  final bool Function()? enHorario;
-  final Duration Function()? hastaHorario;
   final Duration intervalo, esperaInicial, esperaMaxima;
   final DateTime Function() reloj;
 
@@ -138,6 +132,8 @@ class SyncEngine {
   /// v1.6: hora en que EMPEZÓ la consulta que produjo [ultimaOk] (para exigir datos frescos).
   DateTime? inicioUltimaOk;
   DateTime? proximoIntento;
+  /// v1.9.0 · Hora en que empezó la consulta EN CURSO (para saber si sus datos son anteriores a una liberación).
+  DateTime? inicioEnCurso;
   String? errorCritico;
   String? ultimoFallo;
   int fallos = 0;
@@ -151,11 +147,28 @@ class SyncEngine {
 
   bool get visible => _visible;
 
+  Future<void>? _siguiente;
+
   /// Sincroniza ahora. Si ya hay una consulta en curso, devuelve esa misma (sin duplicar).
-  Future<void> sincronizar({bool fresco = false}) {
+  ///
+  /// v1.9.0 · [nueva]: exige una consulta que EMPIECE después de esta llamada. Si hay una en curso (que pudo empezar
+  /// antes de una liberación y traer datos viejos), se espera a que termine y se hace UNA más; varias peticiones
+  /// «nueva» simultáneas comparten esa misma consulta siguiente (nunca más de una en cola).
+  Future<void> sincronizar({bool fresco = false, bool nueva = false}) {
+    if (nueva && _enCurso != null) {
+      if (fresco) _frescoSiguiente = true;
+      return _siguiente ??= _enCurso!.catchError((_) {}).then((_) {
+        _siguiente = null;
+        final f = _frescoSiguiente;
+        _frescoSiguiente = false;
+        return sincronizar(fresco: f);
+      });
+    }
     if (fresco) _pedidoFresco = true;
     return _enCurso ??= _ejecutar().whenComplete(() => _enCurso = null);
   }
+
+  bool _frescoSiguiente = false;
 
   void iniciar() => unawaited(sincronizar());
 
@@ -198,10 +211,6 @@ class SyncEngine {
       proximoIntento = null;
       return;
     }
-    if (d > Duration.zero && enHorario != null && !enHorario!()) {
-      final h = hastaHorario?.call() ?? intervalo;
-      if (h > d) d = h;
-    }
     proximoIntento = reloj().add(d);
     _timer = Timer(d, () => unawaited(sincronizar()));
   }
@@ -213,6 +222,7 @@ class SyncEngine {
     try {
       if (listo != null) await listo!();
       final inicio = reloj();
+      inicioEnCurso = inicio;
       final fresco = _pedidoFresco && consultarFresco != null;
       _pedidoFresco = false;
       final r = await (fresco ? consultarFresco! : consultar)(raw?['datosVersion'] as String?);
