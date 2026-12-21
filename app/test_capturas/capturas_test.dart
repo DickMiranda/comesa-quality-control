@@ -419,6 +419,13 @@ void main() {
     appState.prefs.areasPendientes = {for (final a in areas) a.clave};
     colaLiberaciones.todasParaPruebas.clear();
     await t.pumpWidget(app(const PendientesScreen()));
+    // Búsqueda por OT y por código (mientras se escribe, sin pulsar «buscar»).
+    await t.enterText(find.byKey(const ValueKey('buscar_pendientes')), '0601');
+    await t.pump();
+    expect(find.byKey(const ValueKey('tarjeta_pendiente_30')), findsOneWidget, reason: 'busca por OT');
+    await t.enterText(find.byKey(const ValueKey('buscar_pendientes')), '2201-05');
+    await t.pump();
+    expect(find.byKey(const ValueKey('tarjeta_pendiente_30')), findsOneWidget, reason: 'busca por código');
     await t.enterText(find.byKey(const ValueKey('buscar_pendientes')), 'brida');
     await t.pump();
     expect(find.byKey(const ValueKey('tarjeta_pendiente_30')), findsOneWidget, reason: 'busca en la DESCRIPCIÓN');
