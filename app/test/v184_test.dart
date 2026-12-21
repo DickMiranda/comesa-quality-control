@@ -182,7 +182,7 @@ void main() {
       expect(g.contains('return _guardarAsincrono(lib, obs)'), isTrue);
       final asin = src.substring(src.indexOf('Future<void> _guardarAsincrono('), src.indexOf('Future<void> _guardar()'));
       expect(asin.contains('colaLiberaciones.encolar(op)'), isTrue);
-      expect(asin.contains("PlanificadorEvidencias.programar('lib-\$id')"), isTrue, reason: 'continúa aunque se cierre la app');
+      expect(asin.contains("PlanificadorEvidencias.programar('lib-\$id', retraso:"), isTrue, reason: 'respaldo de Android si se cierra la app, sin competir con la app abierta');
       expect(asin.contains('popUntil((r) => r.isFirst)'), isTrue, reason: 'vuelve de inmediato a la lista');
       expect(g.contains('_t0 = DateTime.now()'), isTrue, reason: 'se mide desde el toque en GUARDAR');
       final aviso = src.substring(src.indexOf('void avisoFotografiasEnviandose('));

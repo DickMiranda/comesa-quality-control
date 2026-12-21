@@ -150,10 +150,14 @@ class PlanificadorEvidencias {
   }
 
   /// Tras guardar: una tarea única para ESTE lote, en cuanto haya conexión, con reintentos exponenciales.
-  static Future<void> programar(String idLote) async {
+  /// v1.9.0 · [retraso]: la tarea de Android arranca después de ese tiempo. Las liberaciones la programan con retraso
+  /// para que, con la app abierta, las envíe la app (un solo ejecutor) y Android solo actúe como respaldo si la app se
+  /// cierra; al pasar a segundo plano se programa una sin retraso.
+  static Future<void> programar(String idLote, {Duration retraso = Duration.zero}) async {
     if (!_listo) return;
     try {
       await Workmanager().registerOneOffTask('evidencias-${idLote.hashCode}', kTareaEvidencias,
+          initialDelay: retraso,
           constraints: Constraints(networkType: NetworkType.connected),
           backoffPolicy: BackoffPolicy.exponential,
           backoffPolicyDelay: const Duration(seconds: 30));

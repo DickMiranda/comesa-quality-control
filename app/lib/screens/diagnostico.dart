@@ -89,7 +89,6 @@ class _DiagnosticoScreenState extends State<DiagnosticoScreen> {
           'fallos seguidos ${s.fallos} · consultas ${s.consultas}${s.ultimoFallo == null ? '' : ' · último fallo: ${s.ultimoFallo}'}')
       ..writeln('[Cuota backend] ${jsonEncode(d['cuota'] ?? {})}')
       ..writeln('[Escaneo y cuota v1.5.0] ${jsonEncode(d['escaneo'] ?? {})}')
-      ..writeln('[Respaldo] último íntegro: ${jsonEncode(d['respaldo'])}')
       ..writeln('[Errores recientes del backend]');
     for (final e in (d['erroresRecientes'] as List? ?? const [])) {
       final m = Map<String, dynamic>.from(e as Map);
@@ -142,7 +141,6 @@ class _DiagnosticoScreenState extends State<DiagnosticoScreen> {
                 Push.disponible ? verdeComesa : rojo),
             fila(Icons.notifications, 'Notificaciones', 'Permiso: $_permiso · nuevas solicitudes ${appState.pushActivo ? 'activadas' : 'desactivadas'}'),
             fila(icono, 'Última sincronización', '$texto · fallos seguidos ${s.fallos}', color),
-            fila(Icons.backup, 'Estado del respaldo', d?['respaldo'] == null ? 'sin datos' : 'Último íntegro: ${Map<String, dynamic>.from(d!['respaldo'] as Map)['fecha']}'),
             fila(Icons.sd_storage, 'Espacio disponible del dispositivo', 'No disponible: Android no lo expone a la app sin permisos adicionales.'),
             fila(Icons.timer, 'Cuota del backend hoy',
                 d == null ? '—' : '${((((d['cuota'] as Map?)?['usoHoyMs'] as num?) ?? 0) / 60000).toStringAsFixed(1)} min de 70 min · disparadores: ${(d['cuota'] as Map?)?['disparadores']}'),

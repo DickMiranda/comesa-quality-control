@@ -50,7 +50,7 @@ class Preferencias {
   List<String> kpiFavoritos = indicadoresDashboard.keys.toList();
   String periodoPredeterminado = 'mes';
   bool notifRecordatorios = true;      // resumen de pendientes ≥ 48 h (08:00 y 14:00)
-  bool notifAlertasSistema = true;     // respaldo fallido / verificación fallida
+  bool notifAlertasSistema = true;     // alertas del sistema (liberación interrumpida / no conservada)
   bool avisoErroresSync = true;        // aviso visual en la app cuando no hay conexión
   Set<String> otSeguimiento = {};
   String ultimaVersionVista = '';

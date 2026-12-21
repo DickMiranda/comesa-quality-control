@@ -31,8 +31,8 @@ const canalRecordatorios = AndroidNotificationChannel(
 );
 const canalAlertas = AndroidNotificationChannel(
   'alertas_sistema',
-  'Alertas de seguridad y respaldos',
-  description: 'Respaldo fallido o verificación de integridad fallida.',
+  'Alertas del sistema',
+  description: 'Liberación interrumpida, sin confirmar o no conservada en el Excel.',
   importance: Importance.high,
 );
 const _canales = {canalId: canal, 'recordatorios': canalRecordatorios, 'alertas_sistema': canalAlertas};

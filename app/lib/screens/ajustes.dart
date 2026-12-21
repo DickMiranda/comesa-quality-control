@@ -305,7 +305,7 @@ class _AjustesScreenState extends State<AjustesScreen> {
               ListTile(
                 leading: const Icon(Icons.medical_information),
                 title: const Text('Abrir diagnóstico'),
-                subtitle: const Text('Versiones, producción, Google Sheets, Firebase, notificaciones, errores y respaldo.'),
+                subtitle: const Text('Versiones, producción, Google Sheets, Firebase, notificaciones y errores.'),
                 trailing: const Icon(Icons.chevron_right),
                 onTap: () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => const DiagnosticoScreen())),
               ),

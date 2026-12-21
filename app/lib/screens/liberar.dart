@@ -137,7 +137,8 @@ class _LiberarScreenState extends State<LiberarScreen> {
         return;
       }
       unawaited(appState.setUltimoInspector(_inspector!));
-      unawaited(PlanificadorEvidencias.programar('lib-$id')); // sigue aunque la app se cierre (WorkManager)
+      // Respaldo de Android (WorkManager) por si la app se cierra; con la app abierta envía la propia app (sin competir).
+      unawaited(PlanificadorEvidencias.programar('lib-$id', retraso: const Duration(seconds: 90)));
       unawaited(colaLiberaciones.procesar(forzar: true));
       appState.refrescarVista();
       if (!mounted) return;

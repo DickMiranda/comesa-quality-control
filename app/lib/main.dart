@@ -300,6 +300,10 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
       case AppLifecycleState.detached:
         _ocultaDesde ??= DateTime.now();
         appState.setVisible(false);
+        // v1.9.0 · Liberaciones aún sin confirmar: Android las envía ya (la app puede cerrarse).
+        if (colaLiberaciones.pendientes > 0) {
+          unawaited(PlanificadorEvidencias.programar('lib-fondo-${DateTime.now().millisecondsSinceEpoch ~/ 60000}'));
+        }
       case AppLifecycleState.inactive:
         break; // transición breve (p. ej. panel de notificaciones): no se interrumpe
     }
