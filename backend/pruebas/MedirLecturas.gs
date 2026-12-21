@@ -135,7 +135,7 @@ function expEsc_(sh, n, filas) {                     // escala: A–J con getDis
   return { leer: ahora_() - t0, hash: 0, celdas: Math.min(filas, n) * 10, firma: '' };
 }
 
-/* ---------------- equivalencia: ¿detectan lo mismo? (solo en la primera ronda de cada ejecución) ---------------- */
+/* ---------------- equivalencia: ¿detectan lo mismo? (se calcula una sola vez, al inicio de la primera ejecución) ---------------- */
 function equivalencia_(sh, n) {
   var a = expA_actual_(sh, n).datos;
   var c = expC_getValues_(sh, n).datos;
