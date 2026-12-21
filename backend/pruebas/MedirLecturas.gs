@@ -42,6 +42,7 @@ function abrir_() {
   var t = ahora_();
   var ss = SpreadsheetApp.openById(COPIA_ID);
   var nombre = ss.getName();
+  if (ss.getId() === PRODUCCION_ID || ss.getId() !== COPIA_ID) throw new Error('BLOQUEADO: el archivo abierto no es la copia de prueba configurada.');
   if (nombre.indexOf('PRUEBA') !== 0) throw new Error('BLOQUEADO: el archivo no es la copia de prueba («' + nombre + '»).');
   var sh = ss.getSheetByName(HOJA);
   if (!sh) throw new Error('No existe la hoja ' + HOJA);
@@ -183,6 +184,7 @@ function medirLecturas(rondas) {
     ['S_escala_500filas', function () { return expEsc_(sh, n, 500); }],
     ['S_escala_1500filas', function () { return expEsc_(sh, n, 1500); }]
   ];
+  if (!med.equiv) { try { med.equiv = equivalencia_(sh, n); } catch (e) { med.equiv = { error: String(e) }; } }   // una sola vez, al inicio
   var hechas = 0;
   for (var r = 0; r < rondas; r++) {
     if ((ahora_() - T0) / 1000 > PRESUPUESTO_S * 0.55 && r > 0) break;      // no empezar una ronda que no cabe
@@ -199,7 +201,6 @@ function medirLecturas(rondas) {
     if (completa) hechas++;
     if (!completa) break;
   }
-  if (!med.equiv && (ahora_() - T0) / 1000 < PRESUPUESTO_S - 40) { try { med.equiv = equivalencia_(sh, n); } catch (e) { med.equiv = { error: String(e) }; } }
   med.n += hechas;
   med.ultima = Utilities.formatDate(new Date(), 'America/Lima', 'yyyy-MM-dd HH:mm:ss');
   props.setProperty('MED', JSON.stringify(med));
