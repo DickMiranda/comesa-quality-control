@@ -7,6 +7,9 @@
 name: Medición de lecturas (proyecto de pruebas)
 
 on:
+  push:
+    branches: [v1.9.0-optimizacion]
+    paths: ['backend/pruebas/**', '.github/workflows/medicion-lecturas-pruebas.yml']
   workflow_dispatch:
     inputs:
       script_id:
@@ -37,6 +40,8 @@ jobs:
           SID: ${{ inputs.script_id }}
         run: |
           set -e
+          # Disparo por push: reutiliza el proyecto ya creado (archivo con su ID) para no crear duplicados.
+          if [ -z "$SID" ] && [ -f backend/pruebas/SCRIPT_ID_PRUEBAS.txt ]; then SID=$(tr -d '[:space:]' < backend/pruebas/SCRIPT_ID_PRUEBAS.txt); fi
           mkdir -p gas_med && cp backend/pruebas/MedirLecturas.gs backend/pruebas/appsscript.json gas_med/ && cd gas_med
           [ "$SID" != "$SCRIPT_ID_PRODUCCION" ] || { echo "::error::Ese es el proyecto de PRODUCCIÓN: no se usa para pruebas."; exit 1; }
           grep -q 'spreadsheets.readonly' appsscript.json || { echo "::error::El manifiesto debe usar solo spreadsheets.readonly"; exit 1; }
