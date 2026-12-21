@@ -46,6 +46,7 @@ jobs:
         run: flutter test --update-goldens test_capturas --reporter expanded
 
       - uses: actions/upload-artifact@v4
+        continue-on-error: true   # cuota de artifacts llena → las capturas siguen en el registro (paso siguiente)
         with:
           name: capturas-etiquetas
           path: app/test_capturas/capturas/*.png
