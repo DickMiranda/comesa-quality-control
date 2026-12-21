@@ -58,6 +58,11 @@ print("MODO:", dg.get("modo"), "| hoja:", dg.get("hoja"), "| fila encabezado:", 
       "| filas con solicitudes:", dg.get("totalFilas"))
 print("escritura habilitada:", dg.get("escrituraHabilitada"), "| columnas de Calidad faltantes:", dg.get("faltantesEscritura"))
 print("advertencias:", dg.get("advertencias"))
+ap = dg.get("aplicaciones") or {}
+print("\n=== VERSIONES DE LA APP EN USO (últimas 30 instalaciones vistas) ===")
+for x in sorted(ap.get("instalaciones") or [], key=lambda x: str(x.get("ultimaVez")), reverse=True):
+    print("  instalación %s… · app %s · última vez %s" % (x.get("id"), x.get("version"), x.get("ultimaVez")))
+print("última solicitud de una app sin versión (anterior a 1.6):", ap.get("ultimaSolicitudAppAntigua") or "ninguna registrada")
 if dg.get("cuota"):
     c = dg["cuota"]
     print("disparador: %s (cada %s min) | uso de cuota hoy: %.1f min de %.0f min de presupuesto" % (
