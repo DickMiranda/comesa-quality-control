@@ -111,7 +111,9 @@ var DEFAULT_CONFIG = {
 
 // ENVIO_INICIO: fecha-hora (ms epoch) en que se marcó ENVIANDO; ENVIO_PREVIO: estado anterior al envío.
 var REG_COLS = ['ID', 'HUELLA', 'CLAVE', 'FILA', 'PRIMERA_VEZ', 'NOTIFICADO', 'ESTADO_REG', 'OT', 'CODIGO',
-  'ENVIO_INICIO', 'ENVIO_PREVIO', 'DETECTADO_LIMA', 'ULTIMO_CAMBIO'];
+  'ENVIO_INICIO', 'ENVIO_PREVIO', 'DETECTADO_LIMA', 'ULTIMO_CAMBIO', 'PCP_VALORES', 'MODIF', 'MODIF_MS'];
+// v1.9.0 · PCP_VALORES: valores de las columnas de PCP vistos en el último escaneo (JSON, para saber QUÉ cambió).
+// MODIF: cambios de PCP aún no avisados {campo: [antes, después]}; MODIF_MS: hora del último cambio (espera de estabilidad).
 // ULTIMO_CAMBIO: ms epoch del último cambio de contenido visto (para la espera de estabilidad).
 // DETECTADO_LIMA: fecha-hora (America/Lima) en que el sistema vio la solicitud por PRIMERA vez. Se fija una
 // sola vez y nunca se sobrescribe (no depende de la fecha/hora que PCP escribe en las columnas A y B).
@@ -974,8 +976,9 @@ function syncRegistry_(ctx) {
   var rowsReady = ctx.rows.filter(function (r) { return r.ready; });
   reg.forEach(function (r) { r._prevActivo = r.ESTADO_REG === 'ACTIVO'; });
 
+  var filaDeRec = {};
   function assign(row, rec, how) {
-    used[rec.ID] = true; assigned[row.fila] = rec; rec._match = how;
+    used[rec.ID] = true; assigned[row.fila] = rec; rec._match = how; filaDeRec[rec.ID] = row;
     if (rec.FILA !== row.fila || rec.HUELLA !== row.huella || rec.ESTADO_REG !== 'ACTIVO' || rec.CLAVE !== row.clave) {
       if (rec.HUELLA !== row.huella || rec.CLAVE !== row.clave) rec.ULTIMO_CAMBIO = now;
       rec.FILA = row.fila; rec.HUELLA = row.huella; rec.CLAVE = row.clave; rec.ESTADO_REG = 'ACTIVO'; changed = true;
@@ -1038,6 +1041,33 @@ function syncRegistry_(ctx) {
     });
     if (revisar.length) logAux_('DUPLICADO_REVISION', 'Filas idénticas a otra solicitud activa: no se notifican hasta que se diferencien → ' + revisar.join(', '));
   }
+  // v1.9.0 · Cambios REALES de PCP en solicitudes ya conocidas por los inspectores (cantidad, hora, descripción, ítem…):
+  // se guarda exactamente qué cambió (antes → después) para avisarlo una sola vez, ya estable (ver avisarModificaciones_).
+  var camposPcp = Object.keys(F).filter(function (f) { return QC_WRITABLE.indexOf(f) < 0 && f !== 'ESTADO'; }).sort();
+  reg.forEach(function (r) {
+    var row = used[r.ID] ? filaDeRec[r.ID] : null;
+    if (!row) return;
+    var actual = valoresPcp_(row, F, camposPcp), txt = JSON.stringify(actual);
+    if (String(r.PCP_VALORES || '') === txt) return;
+    var previo = null;
+    try { previo = r.PCP_VALORES ? JSON.parse(String(r.PCP_VALORES)) : null; } catch (e) { previo = null; }
+    r.PCP_VALORES = txt; changed = true;
+    if (!previo || baseline || (r.NOTIFICADO !== 'SI' && r.NOTIFICADO !== 'BASE')) return;
+    var mod = {};
+    try { mod = r.MODIF ? JSON.parse(String(r.MODIF)) : {}; } catch (e2) { mod = {}; }
+    var hubo = false;
+    camposPcp.forEach(function (f) {
+      var a = previo[f] == null ? '' : previo[f], b = actual[f] == null ? '' : actual[f];
+      if (a === b) return;
+      hubo = true;
+      if (mod[f]) mod[f][1] = b; else mod[f] = [a, b];
+      if (mod[f][0] === mod[f][1]) delete mod[f];   // PCP volvió al valor original: no hay nada que avisar
+    });
+    if (!hubo) return;
+    r.MODIF = Object.keys(mod).length ? JSON.stringify(mod) : '';
+    r.MODIF_MS = now;
+    if (r.MODIF) setProp_('PEND_NOTIF', '1');
+  });
   reg.forEach(function (r) {
     if (!used[r.ID] && r.ESTADO_REG !== 'NO_ENCONTRADO') { r.ESTADO_REG = 'NO_ENCONTRADO'; changed = true; }
     if (!r.DETECTADO_LIMA && Number(r.PRIMERA_VEZ)) { r.DETECTADO_LIMA = fechaLima_(Number(r.PRIMERA_VEZ)); changed = true; }
@@ -1048,6 +1078,13 @@ function syncRegistry_(ctx) {
   Object.keys(assigned).forEach(function (f) { byFila[f] = assigned[f]; });
   ctx.rows.forEach(function (r) { rowByFila[r.fila] = r; });
   return { list: reg, byId: byId, byFila: byFila, rowByFila: rowByFila };
+}
+
+/** v1.9.0 · Valores de PCP de una fila, normalizados (espacios de texto pegado desde PDF) y acotados. */
+function valoresPcp_(row, F, campos) {
+  var o = {};
+  campos.forEach(function (f) { o[f] = String(row.display[F[f]] == null ? '' : row.display[F[f]]).replace(/\s+/g, ' ').trim().slice(0, 120); });
+  return o;
 }
 
 /** Si se cambia de la copia de prueba al original, se reinicia la línea base (sin notificaciones masivas). */
@@ -1417,8 +1454,12 @@ function escanearYNotificar_(t0) {
       var cambio = Number(r.ULTIMO_CAMBIO) || Number(r.PRIMERA_VEZ) || 0;
       return ahora - cambio >= QC.ESTABLE_MS;  // aún se está escribiendo: se avisa en el próximo escaneo
     });
+    // v1.9.0 · Avisos de solicitudes MODIFICADAS por PCP (qué cambió exactamente; uno por solicitud, sin duplicados).
+    try { avisarModificaciones_(reg, ctx, ahora, hor, sigue); } catch (em) { logAux_('FCM_MODIF_ERROR', String(em && em.message || em)); }
     var quedan = function () {
-      var hay = reg.list.some(function (r) { return r.ESTADO_REG === 'ACTIVO' && (esPendienteNotif_(r.NOTIFICADO) || r.NOTIFICADO === 'ENVIANDO'); });
+      var hay = reg.list.some(function (r) {
+        return r.ESTADO_REG === 'ACTIVO' && (esPendienteNotif_(r.NOTIFICADO) || r.NOTIFICADO === 'ENVIANDO' || !!r.MODIF);
+      });
       // Fuera de horario las pendientes de aviso no necesitan escaneo completo hasta el inicio del horario.
       setProp_('PEND_NOTIF', hay ? (hor.enHorario ? '1' : 'DIFERIDO') : '0');
       resumenNotificaciones_(reg.list);
@@ -1463,6 +1504,57 @@ function escanearYNotificar_(t0) {
     quedan();
   })(); } finally { lock.releaseLock(); }
   return salida;
+}
+
+/**
+ * v1.9.0 · Avisa las modificaciones de PCP ya estables (sin cambios durante QC.ESTABLE_MS) de solicitudes que SIGUEN
+ * pendientes. Una notificación por solicitud (desde 6, una agrupada). La etiqueta (tag) incluye el contenido del cambio:
+ * Android reemplaza un reenvío idéntico en vez de duplicarlo. Si el envío falla se reintenta como máximo 3 veces.
+ */
+function avisarModificaciones_(reg, ctx, ahora, hor, sigue) {
+  var cambio = false;
+  var listas = reg.list.filter(function (r) {
+    if (r.ESTADO_REG !== 'ACTIVO' || !r.MODIF) return false;
+    if (!sigue(r)) { r.MODIF = ''; cambio = true; return false; }   // ya liberada u observada: el cambio no requiere aviso
+    return ahora - (Number(r.MODIF_MS) || 0) >= QC.ESTABLE_MS;
+  });
+  if (!listas.length || !hor.enHorario || !prop_('FCM_SERVICE_ACCOUNT')) { if (cambio) saveRegistry_(reg.list); return; }
+  var etiqueta = function (f) {
+    var c = ctx.fields[f] != null ? ctx.headers[ctx.fields[f]] : null;
+    return c && c.nombre ? String(c.nombre).toUpperCase() : f;
+  };
+  var detalle = function (r) {
+    var mod = {};
+    try { mod = JSON.parse(String(r.MODIF)); } catch (e) { mod = {}; }
+    return Object.keys(mod).map(function (f) {
+      return etiqueta(f) + ': ' + (mod[f][0] === '' ? '(vacío)' : mod[f][0]) + ' → ' + (mod[f][1] === '' ? '(vacío)' : mod[f][1]);
+    });
+  };
+  var enviar = function (grupo) {
+    var res;
+    if (grupo.length === 1) {
+      var r = grupo[0], row = reg.rowByFila[r.FILA], F = ctx.fields;
+      var v = function (f) { return row && F[f] != null ? String(row.display[F[f]] || '').trim() : ''; };
+      var lineas = detalle(r);
+      res = sendFcm_('SOLICITUD MODIFICADA POR PCP', ['COD: ' + (v('CODIGO') || r.CODIGO) + '   OT: ' + (v('OT') || r.OT)].concat(lineas).join('\n'),
+        { tipo: 'modificada', id: String(r.ID), fila: String(r.FILA), ot: v('OT'), codigo: v('CODIGO'), cambios: lineas.join(' | ').slice(0, 900) },
+        'mod_' + r.ID + '_' + hashRapido_(String(r.MODIF)));
+    } else {
+      res = sendFcm_(grupo.length + ' SOLICITUDES MODIFICADAS POR PCP',
+        grupo.slice(0, 6).map(function (r) { return 'OT ' + r.OT + ' · ' + r.CODIGO + ': ' + detalle(r).join('; '); }).join('\n').slice(0, 900),
+        { tipo: 'lote', ids: grupo.map(function (r) { return r.ID; }).join(','), motivo: 'modificadas' },
+        'mod_lote_' + Utilities.formatDate(new Date(ahora), QC.TZ, 'yyyyMMdd_HHmm'));
+    }
+    var resumen = grupo.map(function (r) { return r.OT + '/' + r.CODIGO + ' {' + detalle(r).join('; ') + '}'; }).join(', ');
+    grupo.forEach(function (r) {
+      var intentos = Number(String(r.MODIF_MS).split('#')[1] || 0);
+      if (res.ok || intentos >= 2) r.MODIF = '';
+      else r.MODIF_MS = String(Number(String(r.MODIF_MS).split('#')[0]) || ahora) + '#' + (intentos + 1);
+    });
+    logAux_(res.ok ? 'FCM_MODIF_OK' : 'FCM_MODIF_ERROR', resumen + (res.ok ? '' : ' | ' + res.detalle));
+  };
+  if (listas.length > QC.MAX_NOTIF_INDIVIDUALES) enviar(listas); else listas.forEach(function (r) { enviar([r]); });
+  saveRegistry_(reg.list);
 }
 
 /* ---------- Contenido de notificaciones: hora del Excel (A/B) vs. hora de detección del sistema ---------- */

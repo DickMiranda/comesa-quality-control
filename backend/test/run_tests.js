@@ -430,6 +430,7 @@ console.log('\n[8] Nuevas filas de PCP → notificaciones sin duplicados');
 G = makeContext(); G.instalar(); G.revisarNuevasSolicitudes();
 PROPS.FCM_SERVICE_ACCOUNT = JSON.stringify({ project_id: 'comesa-qc', client_email: 'fcm@comesa-qc.iam.gserviceaccount.com', private_key: PEM });
 let s3 = sheet2026();
+const FN = () => FCM_SENT.filter(m => !m.data || m.data.tipo !== 'modificada');
 const addRow = (ot, cod, cant) => {
   const r = s3.getLastRow() + 1;
   const vals = { 1: '20/11/2026', 3: 'C. Suarez', 4: ot, 5: '1', 6: cod, 7: 'CHUTE DE CARGA', 8: 'CLIENTE X', 10: String(cant), 13: 'Montaje' };
@@ -438,46 +439,49 @@ const addRow = (ot, cod, cant) => {
 };
 const rowA = addRow('0598-2026', '1106-200-R', 3);
 G.revisarNuevasSolicitudes();
-ok(FCM_SENT.length === 1 && FCM_SENT[0].notification.title === 'ALERTA DE LIBERACIÓN' && FCM_SENT[0].notification.body.startsWith('COD: 1106-200-R   OT: 0598-2026') && FCM_SENT[0].topic === 'nuevas_solicitudes',
-  'Notificación: "' + (FCM_SENT[0] && FCM_SENT[0].notification.title + ': ' + FCM_SENT[0].notification.body) + '"');
-const m0 = FCM_SENT[0] || {};
+ok(FN().length === 1 && FN()[0].notification.title === 'ALERTA DE LIBERACIÓN' && FN()[0].notification.body.startsWith('COD: 1106-200-R   OT: 0598-2026') && FN()[0].topic === 'nuevas_solicitudes',
+  'Notificación: "' + (FN()[0] && FN()[0].notification.title + ': ' + FN()[0].notification.body) + '"');
+const m0 = FN()[0] || {};
 ok(m0.android && m0.android.notification.channel_id === 'nuevas_solicitudes' && m0.android.priority === 'HIGH' && m0.android.notification.icon === 'ic_stat_comesa',
   'Canal Android de alta prioridad + ícono de notificación');
 const idA = get(G, { action: 'data' }).filas.find(f => f.fila === rowA).id;
 ok(m0.data && m0.data.id === idA && m0.android.notification.tag === idA && m0.data.fila === String(rowA), 'Payload con ID interno y fila (para abrir el detalle al pulsar)');
 G.revisarNuevasSolicitudes();
-ok(FCM_SENT.length === 1, 'Segunda revisión: sin duplicados');
+ok(FN().length === 1, 'Segunda revisión: sin duplicados');
 s3.cell(rowA, 7).s = 'CHUTE DE CARGA (CORREGIDO)';
 G.revisarNuevasSolicitudes();
 d = get(G, { action: 'data' });
-ok(FCM_SENT.length === 1 && d.filas.find(f => f.fila === rowA).nuevo, 'PCP corrige descripción: misma solicitud, sin nuevo aviso');
+ok(FN().length === 1 && d.filas.find(f => f.fila === rowA).nuevo, 'PCP corrige descripción: misma solicitud, sin nuevo aviso de solicitud NUEVA');
+{ const mods = FCM_SENT.filter(m => m.data && m.data.tipo === 'modificada');
+  ok(mods.length === 1 && mods[0].data.id === idA && /CHUTE DE CARGA → CHUTE DE CARGA \(CORREGIDO\)/.test(mods[0].notification.body),
+    'v1.9.0 · …y SÍ 1 aviso «SOLICITUD MODIFICADA» con el cambio exacto: ' + (mods[0] && mods[0].notification.body.replace(/\n/g, ' | '))); }
 const half = s3.getLastRow() + 1; s3.cell(half, 4).s = '0700-2026';
 G.revisarNuevasSolicitudes();
-ok(FCM_SENT.length === 1, 'Fila a medio llenar (solo OT) no notifica');
+ok(FN().length === 1, 'Fila a medio llenar (solo OT) no notifica');
 s3.cell(half, 6).s = '1200-1-R'; s3.cell(half, 10).s = '2'; s3.cell(half, 10).v = 2;
 G.revisarNuevasSolicitudes();
-ok(FCM_SENT.length === 2 && FCM_SENT[1].notification.body.includes('0700-2026'), 'Notifica cuando la fila está completa');
+ok(FN().length === 2 && FN()[1].notification.body.includes('0700-2026'), 'Notifica cuando la fila está completa');
 for (let i = 0; i < 7; i++) addRow('09' + i + '-2026', 'X-' + i, 1);
 G.revisarNuevasSolicitudes();
-ok(FCM_SENT.length === 3 && FCM_SENT[2].notification.title === '7 NUEVAS SOLICITUDES DE LIBERACIÓN' && /Detectadas: /.test(FCM_SENT[2].notification.body), 'Lote de 7 filas → 1 aviso resumen');
+ok(FN().length === 3 && FN()[2].notification.title === '7 NUEVAS SOLICITUDES DE LIBERACIÓN' && /Detectadas: /.test(FN()[2].notification.body), 'Lote de 7 filas → 1 aviso resumen');
 FCM_FAIL = 1; addRow('0800-2026', 'R-1', 1);
 G.revisarNuevasSolicitudes();
 const regSh = FILES[PROPS.AUX_ID].getSheetByName('REGISTROS');
 const estadoNotif = () => regSh.g.find(r => r[7] && r[7].v === '0800-2026')[5].v;
-ok(FCM_SENT.length === 3 && estadoNotif() === 'REINTENTO_1', 'FCM no disponible (503) → queda en REINTENTO_1, sin perder el aviso');
+ok(FN().length === 3 && estadoNotif() === 'REINTENTO_1', 'FCM no disponible (503) → queda en REINTENTO_1, sin perder el aviso');
 G.revisarNuevasSolicitudes();
-ok(FCM_SENT.length === 4 && estadoNotif() === 'SI', 'Siguiente ciclo: se envía una sola vez y queda SI');
+ok(FN().length === 4 && estadoNotif() === 'SI', 'Siguiente ciclo: se envía una sola vez y queda SI');
 G.revisarNuevasSolicitudes();
-ok(FCM_SENT.length === 4, 'Sin reenvíos posteriores');
+ok(FN().length === 4, 'Sin reenvíos posteriores');
 FCM_FAIL = 3; addRow('0801-2026', 'R-2', 1);
 G.revisarNuevasSolicitudes(); G.revisarNuevasSolicitudes(); G.revisarNuevasSolicitudes(); G.revisarNuevasSolicitudes();
-ok(FCM_SENT.length === 4, 'Tras 3 fallos consecutivos queda en ERROR (registrado en LOG), sin bucle infinito');
+ok(FN().length === 4, 'Tras 3 fallos consecutivos queda en ERROR (registrado en LOG), sin bucle infinito');
 G.enviarNotificacionDePrueba();
-ok(FCM_SENT.length === 5 && FCM_SENT[4].notification.title.includes('prueba'), 'enviarNotificacionDePrueba(): envío real al topic con la última solicitud');
+ok(FN().length === 5 && FN()[4].notification.title.includes('prueba'), 'enviarNotificacionDePrueba(): envío real al topic con la última solicitud');
 delete PROPS.FCM_SERVICE_ACCOUNT; addRow('0802-2026', 'R-3', 1); G.revisarNuevasSolicitudes();
 PROPS.FCM_SERVICE_ACCOUNT = JSON.stringify({ project_id: 'comesa-qc', client_email: 'fcm@comesa-qc.iam.gserviceaccount.com', private_key: PEM });
 G.revisarNuevasSolicitudes();
-ok(FCM_SENT.length === 6 && FCM_SENT[5].data.ot === '0802-2026', 'Si FCM aún no estaba configurado, el aviso sale cuando se configura');
+ok(FN().length === 6 && FN()[5].data.ot === '0802-2026', 'Si FCM aún no estaba configurado, el aviso sale cuando se configura');
 
 console.log('\n[8b] Recuperación de envíos interrumpidos (ENVIANDO)');
 const realSend = G.sendFcm_;
@@ -747,31 +751,37 @@ console.log('\n[13] v1.3.0: PCP escribiendo/corrigiendo filas → sin avisos dup
   const base = { 1: '26/11', 2: '15:30', 3: 'C. Suarez', 5: '2', 7: 'PLACA', 10: '2', 13: 'Montaje' };
   const r1 = sh.getLastRow() + 1, r2 = r1 + 1;
   const n0 = FCM_SENT.length;
+  const nuevas = () => FCM_SENT.slice(n0).filter(m => !m.data || m.data.tipo !== 'modificada').length;
+  const modif = () => FCM_SENT.slice(n0).filter(m => m.data && m.data.tipo === 'modificada');
   // Caso real del 20/11 17:04–17:09: PCP escribe una OT equivocada, la corrige, copia la fila y cambia códigos.
   poner(r1, Object.assign({}, base, { 4: '0548-2026', 6: '8202-241-B-R' })); min();
-  ok(FCM_SENT.length === n0, 'Fila recién escrita: se registra pero aún no se avisa (PCP puede seguir editando)');
+  ok(nuevas() === 0, 'Fila recién escrita: se registra pero aún no se avisa (PCP puede seguir editando)');
   const det1 = regsFila(r1)[0][iDet].v;
   poner(r1, { 4: '0541-2026' }); min();
-  ok(FCM_SENT.length === n0 && regsFila(r1).length === 1, 'PCP corrige la OT antes del aviso: misma solicitud, sin aviso todavía');
+  ok(nuevas() === 0 && regsFila(r1).length === 1, 'PCP corrige la OT antes del aviso: misma solicitud, sin aviso todavía');
   ok(regsFila(r1)[0][iDet].v === det1, 'La hora de detección se conserva tras la corrección');
   poner(r2, Object.assign({}, base, { 4: '0541-2026', 6: '8202-241-B-R' })); // copia de la fila
   min();
-  ok(FCM_SENT.length === n0 + 1, 'Fila 1 estable → 1 aviso; la copia recién pegada espera');
+  ok(nuevas() === 1, 'Fila 1 estable → 1 aviso; la copia recién pegada espera');
   poner(r1, { 6: '8202-241' }); poner(r2, { 6: '8202-242' }); min();
-  ok(FCM_SENT.length === n0 + 1, 'PCP cambia los códigos: la fila ya avisada NO se vuelve a notificar; la copia espera estabilidad');
+  ok(nuevas() === 1, 'PCP cambia los códigos: la fila ya avisada NO se vuelve a notificar; la copia espera estabilidad');
   min();
-  ok(FCM_SENT.length === n0 + 2, 'Copia estable con su código final → 1 aviso (total 2 avisos para 2 solicitudes reales)');
-  const ult = FCM_SENT[FCM_SENT.length - 1];
+  ok(nuevas() === 2, 'Copia estable con su código final → 1 aviso (total 2 avisos para 2 solicitudes reales)');
+  const ult = FCM_SENT.slice(n0).filter(m => !m.data || m.data.tipo !== 'modificada').pop();
   ok(ult.notification.body.indexOf('8202-242') >= 0, 'El aviso muestra el contenido final (8202-242), no el intermedio');
+  // v1.9.0 · La fila 1 YA avisada cambió de código: un aviso «MODIFICADA» con el cambio exacto (no se repite como nueva).
+  ok(modif().length === 1 && /CODIGO|C[ÓO]DIGO/i.test(modif()[0].notification.body) && modif()[0].notification.body.indexOf('8202-241-B-R → 8202-241') >= 0,
+    'Solicitud ya avisada modificada por PCP → 1 aviso «SOLICITUD MODIFICADA» con antes → después: ' + (modif()[0] && modif()[0].notification.body.replace(/\n/g, ' | ')));
   min(); min(); min();
-  ok(FCM_SENT.length === n0 + 2 && regsFila(r1).length === 1 && regsFila(r2).length === 1, 'Escaneos posteriores: sin duplicados, 1 registro por fila');
+  ok(modif().length === 1, 'El aviso de modificación no se repite en escaneos posteriores');
+  ok(nuevas() === 2 && regsFila(r1).length === 1 && regsFila(r2).length === 1, 'Escaneos posteriores: sin duplicados, 1 registro por fila');
   // Una solicitud nueva genuina en otra fila se sigue notificando con normalidad
   poner(r2 + 1, Object.assign({}, base, { 4: '0800-2026', 6: 'Z-9' })); min(); min();
-  ok(FCM_SENT.length === n0 + 3, 'Solicitud nueva real en fila nueva → 1 aviso (~1 min después de escribirla)');
+  ok(nuevas() === 3, 'Solicitud nueva real en fila nueva → 1 aviso (~1 min después de escribirla)');
   // Fila vaciada y reutilizada más tarde (no en el mismo minuto) → es una solicitud nueva y SÍ se avisa
   [4, 6].forEach(c => { const x = sh.cell(r2 + 1, c); x.v = ''; x.s = ''; }); min();
   poner(r2 + 1, Object.assign({}, base, { 4: '0801-2026', 6: 'Z-10' })); min(); min();
-  ok(FCM_SENT.length === n0 + 4, 'Fila borrada y reutilizada en otro escaneo → se trata como nueva y se avisa');
+  ok(nuevas() === 4, 'Fila borrada y reutilizada en otro escaneo → se trata como nueva y se avisa');
   ok(/CORRECCION_PCP/.test(JSON.stringify(aux.getSheetByName('LOG').g)), 'Corrección registrada en el LOG (trazabilidad)');
 }
 
@@ -2117,6 +2127,48 @@ console.log('\n[26] v1.9.0 · Sincronización por huellas del teléfono (sin des
   const otraMeta = post(N, { action: 'cambios', base: 'aaaaaaaaaaaa.' + v1.datosVersion.split('.')[1], hashes });
   ok(otraMeta.completo === true, 'Formato o encabezados distintos (meta) → respuesta completa aunque haya huellas');
   ok(origWrites().length === 0, 'Solo lectura: nada se escribió en el Excel');
+}
+
+console.log('\n[27] v1.9.0 · Avisos de cambios reales del Excel (cantidad, hora) sin duplicados');
+{
+  const N = makeContext(); N.instalar(); PROPS.MODO = 'PRODUCCION';
+  N.revisarNuevasSolicitudes();                                   // línea base
+  PROPS.FCM_SERVICE_ACCOUNT = JSON.stringify({ project_id: 'comesa-qc', client_email: 'fcm@comesa-qc.iam.gserviceaccount.com', private_key: PEM });
+  N.revisarNuevasSolicitudes();                                   // primer escaneo tras la migración: guarda valores, no avisa
+  const n0 = FCM_SENT.length;
+  ok(n0 === 0, 'Migración: guardar los valores actuales de PCP no genera avisos (' + n0 + ')');
+  const d = get(N, { action: 'data' }), F = d.campos, sh = sheet2026();
+  const esPend = f => ['', 'POR LIBERAR'].includes(String(f.v[F.ESTADO] || '').trim().toUpperCase());
+  const pend = d.filas.filter(f => f.id && f.lista && f.fila > 2600 && esPend(f) && !String(f.v[F.CANT_LIB] || '').trim() && !String(f.v[F.CANT_OBS] || '').trim());
+  const a = pend[0], b = pend[1], c = pend[2];
+  const set = (fila, col, val) => { const x = sh.cell(fila, col + 1); x.v = val; x.s = String(val); x.f = ''; };
+  set(a.fila, F.CANT, Number(a.v[F.CANT]) + 5);
+  if (F.HORA_SOL != null) set(b.fila, F.HORA_SOL, '23:59');
+  N.revisarNuevasSolicitudes();
+  const mods = FCM_SENT.slice(n0).filter(m => m.data && m.data.tipo === 'modificada');
+  ok(mods.length === (F.HORA_SOL != null ? 2 : 1), 'Cantidad y hora cambiadas por PCP → un aviso por solicitud: ' + mods.map(m => m.notification.body.split('\n').slice(1).join(' ')).join(' || '));
+  ok(mods.some(m => m.data.id === a.id && m.notification.body.indexOf(a.v[F.CANT] + ' → ' + (Number(a.v[F.CANT]) + 5)) >= 0), 'El aviso dice exactamente qué cambió (cantidad antes → después)');
+  N.revisarNuevasSolicitudes(); N.revisarNuevasSolicitudes();
+  ok(FCM_SENT.slice(n0).filter(m => m.data && m.data.tipo === 'modificada').length === mods.length, 'Sin duplicados en escaneos siguientes');
+  // Una solicitud ya liberada que PCP edita después: no se avisa (ya no es pendiente)
+  set(c.fila, F.CANT_LIB, Number(c.v[F.CANT])); set(c.fila, F.ESTADO, 'Liberado');
+  N.revisarNuevasSolicitudes();
+  const k0 = FCM_SENT.length;
+  set(c.fila, F.DESCRIPCION, 'DESCRIPCION EDITADA DESPUES DE LIBERAR');
+  N.revisarNuevasSolicitudes(); N.revisarNuevasSolicitudes();
+  ok(FCM_SENT.length === k0, 'Solicitud ya liberada editada por PCP → sin aviso');
+  // PCP cambia y vuelve al valor original antes del aviso → nada que avisar
+  const N2 = makeContext({ estable: true }); N2.instalar(); PROPS.MODO = 'PRODUCCION'; N2.revisarNuevasSolicitudes();
+  PROPS.FCM_SERVICE_ACCOUNT = JSON.stringify({ project_id: 'comesa-qc', client_email: 'fcm@comesa-qc.iam.gserviceaccount.com', private_key: PEM });
+  N2.revisarNuevasSolicitudes();
+  const CD = vm.runInContext('Date', N2); let T = Date.parse('2026-12-21T15:00:00Z'); CD.now = () => T;
+  const d2 = get(N2, { action: 'data' }), p2 = d2.filas.filter(f => f.id && f.lista && f.fila > 2600 && !String(f.v[F.CANT_LIB] || '').trim())[0];
+  const m0 = FCM_SENT.length, original = p2.v[F.CANT];
+  set(p2.fila, F.CANT, Number(original) + 1); T += 60000; N2.revisarNuevasSolicitudes();
+  ok(FCM_SENT.length === m0, 'Cambio recién hecho: espera estabilidad (PCP puede seguir editando)');
+  set(p2.fila, F.CANT, original); T += 60000; N2.revisarNuevasSolicitudes(); T += 60000; N2.revisarNuevasSolicitudes();
+  ok(FCM_SENT.length === m0, 'PCP volvió al valor original → ningún aviso');
+  ok(origWrites().length === 0, 'Solo lectura del Excel de PCP');
 }
 console.log(`\nRESULTADO: ${pass} pruebas OK, ${fail} fallidas`);
 process.exit(fail ? 1 : 0);
