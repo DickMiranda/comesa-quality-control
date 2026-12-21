@@ -149,11 +149,7 @@ jobs:
           echo "nombre=$NOMBRE" >> "$GITHUB_OUTPUT"
           echo "### APK publicado: \`$NOMBRE\`" >> "$GITHUB_STEP_SUMMARY"
 
-      # v1.9.0 · Si la cuota de artifacts de la cuenta está llena, la compilación NO falla: el APK verificado también
-      # se deja en el registro (base64 por partes, con su SHA-256) para poder recuperarlo.
       - uses: actions/upload-artifact@v4
-        id: subir
-        continue-on-error: true
         with:
           name: COMESA-QC-apk
           path: |
@@ -161,14 +157,6 @@ jobs:
             app/build/artifact/*.sha256
           retention-days: 30
           if-no-files-found: error
-
-      - name: APK en el registro (solo si no se pudo subir el artifact)
-        if: steps.subir.outcome != 'success'
-        run: |
-          cd build/artifact
-          n=$(ls *.apk); cat *.sha256
-          echo "::warning::No se pudo subir el artifact (cuota de almacenamiento de Actions). El APK queda en el registro como APKB64."
-          base64 -w0 "$n" | fold -w 60000 | awk -v n="$n" '{print "APKB64|" n "|" NR-1 "|" $0}'
 
       - name: Eliminar keystore temporal
         if: always()
