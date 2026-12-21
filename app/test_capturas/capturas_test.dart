@@ -425,6 +425,8 @@ void main() {
     expect(find.byKey(const ValueKey('tarjeta_pendiente_20')), findsNothing);
     expect(find.byKey(const ValueKey('limpiar_filtros')), findsOneWidget);
     await capturar(t, '42_v190_pendientes_busqueda');
+    await t.ensureVisible(find.byKey(const ValueKey('limpiar_filtros')));
+    await t.pump();
     await t.tap(find.byKey(const ValueKey('limpiar_filtros')));
     await t.pump();
     expect(find.byKey(const ValueKey('limpiar_filtros')), findsNothing, reason: 'sin filtros activos');
