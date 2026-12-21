@@ -597,80 +597,31 @@ console.log('\n[9d] Tareas remotas desde CONFIG (sin abrir el editor)');
   ok(FCM_SENT.length === 0, 'Tras activar, las solicitudes existentes no generan notificaciones');
 }
 
-console.log('\n[11] Copias de seguridad del Sheet original');
+console.log('\n[11] v1.9.0 · Sin copias de seguridad automáticas (producción solo se verifica)');
 {
   const B = makeContext(); B.instalar();
   const aux = FILES[PROPS.AUX_ID]; const cfg = aux.getSheetByName('CONFIG');
   const setFlag = (k, v) => { const row = cfg.g.findIndex(r => r[0] && r[0].v === k); if (row >= 0) cfg.g[row][1].v = v; else cfg.appendRow([k, v]); };
   const flag = k => (cfg.g.find(r => r[0] && r[0].v === k) || [])[1].v;
-  const resp = () => aux.getSheetByName('RESPALDOS').g.slice(1).filter(r => r[0] && r[0].v);
-  const before = snapshot();
+  const archivos0 = Object.keys(FILES).length, before = snapshot();
   setFlag('RESPALDAR_AHORA', 'SI'); B.revisarNuevasSolicitudes();
-  const r0 = resp()[0];
-  ok(/^HECHO .* OK/.test(flag('RESPALDAR_AHORA')) && r0 && r0[2].v === 'OK' && r0[8].v === 'SI' && /^OK /.test(r0[9].v),
-    'RESPALDAR_AHORA → respaldo OK, legible y con restauración verificada: ' + (r0 && r0[9].v));
-  const bk = FILES[r0[3].v];
-  ok(bk && bk.getSheets().map(x => x.getName()).join() === 'INFO_RESPALDO,2026,2026 (VALORES),Hoja 4,Hoja 4 (VALORES),HISTORIAL_APP', 'Respaldo contiene cada hoja + su capa (VALORES) + HISTORIAL_APP: ' + (bk && bk.getSheets().map(x => x.getName()).join(', ')));
-  const h2026 = B.huellaHoja_(bk.getSheetByName('2026')), o2026 = B.huellaHoja_(sheet2026());
-  ok(h2026.md5 === o2026.md5 && h2026.filas === o2026.filas && h2026.columnas === 24, 'Huella idéntica al original (' + h2026.filas + ' filas x ' + h2026.columnas + ' col., md5 ' + h2026.md5.slice(0, 8) + '…)');
-  ok(bk.getSheetByName('2026').g.some(r => r.some(c => c.f && c.f.startsWith('=IFERROR'))), 'Las fórmulas se copian como fórmulas (PESO LIBERADO)');
-  ok(bk.getSheetByName('2026').dv.length > 0, 'Las validaciones (lista de ESTADO) se copian');
-  ok(B.huellaValores_(bk.getSheetByName('2026 (VALORES)')).md5 === B.huellaValores_(sheet2026()).md5, 'Capa VALORES idéntica a lo que se ve en el original');
-  // Caso real detectado en el original: celda con =AI(...) cuyo resultado la copia no recalcula
-  MockSheet.onCopy = (src, c) => { if (src.name === '2026' && c.name.startsWith('Copia de 2026')) { const x = c.cell(87, 5); x.s = x.f || '=AI("…")'; } };
-  setFlag('RESPALDAR_AHORA', 'SI'); B.revisarNuevasSolicitudes();
-  const rAI = resp()[resp().length - 1];
-  MockSheet.onCopy = null;
-  ok(rAI[2].v === 'OK' && B.huellaValores_(FILES[rAI[3].v].getSheetByName('2026 (VALORES)')).md5 === B.huellaValores_(sheet2026()).md5,
-    'Fórmula no recalculable en la copia (=AI): la capa VALORES preserva el valor que ve PCP');
-  const last = () => resp()[resp().length - 1];
-  const rest = FILES[r0[9].v.split(' ')[1]];
-  ok(rest && B.huellaHoja_(rest.getSheetByName('2026')).md5 === o2026.md5, 'Restauración de prueba en un Sheets NUEVO reproduce el original');
-  ok(snapshot() === before && origWrites().length === 0, 'El respaldo NO escribió en el Excel original');
-  ok(PROPS.MODO === 'PRUEBA', 'Respaldar no cambia el MODO');
-
-  // PREPARAR_PRODUCCION: respaldo PRE_PRODUCCION + restauración + verificación, SIN cambiar MODO
-  const nPrev = resp().length;
+  ok(Object.keys(FILES).length === archivos0 && flag('RESPALDAR_AHORA') === 'SI', 'RESPALDAR_AHORA ya no existe: no crea ningún archivo (la tarea queda ignorada)');
+  ok(!aux.getSheetByName('RESPALDOS'), 'Instalación nueva: ya no se crea la hoja RESPALDOS');
   setFlag('PREPARAR_PRODUCCION', 'SI'); B.revisarNuevasSolicitudes();
-  const pp = resp()[resp().length - 1];
-  ok(resp().length === nPrev + 1 && pp[1].v === 'PRE_PRODUCCION' && pp[2].v === 'OK' && /^OK /.test(pp[9].v) && PROPS.MODO === 'PRUEBA' &&
-     /^HECHO .*respaldo OK, verificación LISTO PARA PRODUCCION, MODO PRUEBA \(sin cambios\)$/.test(flag('PREPARAR_PRODUCCION')),
-    'PREPARAR_PRODUCCION → respaldo PRE_PRODUCCION OK + restauración OK + LISTO, MODO sigue PRUEBA');
-  ok(snapshot() === before && origWrites().length === 0, 'PREPARAR_PRODUCCION no escribió en el original');
-  // PCP edita una celda durante la copia → la copia refleja el estado actual y se acepta
-  MockSheet.onCopy = (src, c) => { if (src.name === '2026') { src.cell(5, 7).s = 'EDITADO POR PCP'; c.cell(5, 7).s = 'EDITADO POR PCP'; } };
-  setFlag('RESPALDAR_AHORA', 'SI'); B.revisarNuevasSolicitudes();
-  ok(last()[2].v === 'OK' && /cambió durante la copia/.test(last()[11].v), 'Edición de PCP durante la copia: detectada y verificada contra el estado actual');
-  // Copia corrupta → falla y BLOQUEA la activación
-  MockSheet.onCopy = (src, c) => { if (src.name === '2026') c.cell(10, 4).s = 'CORRUPTO'; };
+  ok(/^HECHO .*verificación LISTO PARA PRODUCCION, MODO PRUEBA \(sin cambios\)$/.test(flag('PREPARAR_PRODUCCION')) && PROPS.MODO === 'PRUEBA' &&
+     Object.keys(FILES).length === archivos0, 'PREPARAR_PRODUCCION → solo verificación (lectura), sin crear copias, MODO sigue PRUEBA');
   setFlag('ACTIVAR_PRODUCCION', 'SI'); B.revisarNuevasSolicitudes();
-  ok(PROPS.MODO === 'PRUEBA' && /^RECHAZADO .*respaldo previo fallido/.test(flag('ACTIVAR_PRODUCCION')) && last()[2].v === 'FALLIDO',
-    'Respaldo corrupto → FALLIDO y producción BLOQUEADA (MODO sigue PRUEBA)');
-  // Error al crear el respaldo → bloquea
-  MockSheet.onCopy = () => { throw new Error('Cuota de Drive excedida'); };
-  setFlag('ACTIVAR_PRODUCCION', 'SI'); B.revisarNuevasSolicitudes();
-  ok(PROPS.MODO === 'PRUEBA' && /^RECHAZADO/.test(flag('ACTIVAR_PRODUCCION')) && /Cuota de Drive/.test(last()[11].v), 'Error al copiar → FALLIDO registrado y producción BLOQUEADA');
-  MockSheet.onCopy = null;
-  // Activación correcta: respaldo PRE_PRODUCCION íntegro antes de cambiar MODO
-  setFlag('ACTIVAR_PRODUCCION', 'SI'); B.revisarNuevasSolicitudes();
-  const ult = resp()[resp().length - 1];
-  ok(PROPS.MODO === 'PRODUCCION' && ult[1].v === 'PRE_PRODUCCION' && ult[2].v === 'OK' && /^OK /.test(ult[9].v),
-    'Con respaldo PRE_PRODUCCION íntegro y restaurable → recién entonces MODO PRODUCCION');
-  ok(origWrites().length === 0, 'Ningún paso de respaldo/activación escribió en el original');
-
-  // Respaldo diario (hora de Lima simulada)
+  ok(PROPS.MODO === 'PRODUCCION' && /^HECHO .*MODO PRODUCCION$/.test(flag('ACTIVAR_PRODUCCION')) && Object.keys(FILES).length === archivos0,
+    'ACTIVAR_PRODUCCION → verificación + MODO PRODUCCION, sin copias de seguridad');
+  ok(snapshot() === before && origWrites().length === 0, 'Ningún paso escribió en el Excel original');
+  // El disparador nocturno (22:00–23:59 Lima) ya no genera respaldos
   const CD = vm.runInContext('Date', B); const realNow = CD.now;
   const at = iso => { const t = Date.parse(iso); CD.now = () => t; };
-  const n0 = resp().length;
-  at('2026-12-03T02:30:00Z'); B.revisarNuevasSolicitudes();   // 21:30 Lima
-  ok(resp().length === n0, '21:30 Lima: todavía no hace el respaldo diario');
-  at('2026-12-03T03:10:00Z'); B.revisarNuevasSolicitudes();   // 22:10 Lima
-  ok(resp().length === n0 + 1 && resp()[n0][1].v === 'DIARIO' && resp()[n0][2].v === 'OK', '22:10 Lima: respaldo DIARIO OK');
-  at('2026-12-03T04:40:00Z'); B.revisarNuevasSolicitudes();   // 23:40 Lima
-  ok(resp().length === n0 + 1, 'Mismo día: no repite');
-  at('2026-12-04T03:05:00Z'); B.revisarNuevasSolicitudes();   // día siguiente 22:05
-  ok(resp().length === n0 + 2, 'Día siguiente: nuevo respaldo diario (se conservan todos, no se borra ninguno)');
+  at('2026-12-03T03:10:00Z'); B.revisarNuevasSolicitudes();
+  at('2026-12-03T04:40:00Z'); B.revisarNuevasSolicitudes();
   CD.now = realNow;
+  ok(Object.keys(FILES).length === archivos0 && !DRIVE_OPS.length, '22:10 y 23:40 Lima: el disparador no crea respaldos ni opera en Drive');
+  ok(!logs2(B, 'RESPALDO_OK') && !logs2(B, 'RESPALDO_ERROR') && !logs2(B, 'RESPALDO_ORGANIZACION_ERROR'), 'Sin registros de respaldo en LOG');
 }
 
 console.log('\n[12] v1.3.0: hora de detección, notificación completa, escaneo 1 min, consultas incrementales');
@@ -877,72 +828,14 @@ console.log('\n[14] v1.4.0: Dashboard gerencial vs cálculo INDEPENDIENTE (Pytho
     'Diferencia declarada (13:00) vs detección (15:00) = 120 min, rotulada como «no es la hora real»');
 }
 
-console.log('\n[15] v1.4.0: Centro de seguridad y respaldos');
+console.log('\n[15] v1.9.0 · Centro de respaldos retirado (API y código)');
 {
-  const N = makeContext(); N.instalar(); PROPS.MODO = 'PRODUCCION';
-  PROPS.FCM_SERVICE_ACCOUNT = JSON.stringify({ project_id: 'comesa-qc', client_email: 'fcm@comesa-qc.iam.gserviceaccount.com', private_key: PEM });
-  const r1 = N.respaldarOriginal_('MANUAL', { pruebaRestauracion: true });
-  const carpeta = PROPS.CARPETA_RESPALDOS, sub = PROPS.CARPETA_PRUEBAS;
-  ok(r1.ok && carpeta && DRIVE[r1.archivoId].parents.join() === carpeta, 'Respaldo nuevo queda dentro de la carpeta dedicada «COMESA QC – Respaldos»');
-  ok(DRIVE[N.idPrueba_(r1.restauracion)].parents.join() === sub, 'Prueba de restauración en la subcarpeta «Pruebas de restauración»');
-  ok(!DRIVE_OPS.some(o => o.id === ORIG_ID) && !(ORIG_ID in DRIVE), 'Drive nunca opera sobre el Excel original');
-  // Respaldos «antiguos» en la raíz (como hoy en producción) → se ORGANIZAN (mover, no borrar)
-  DRIVE[r1.archivoId].parents = ['root']; DRIVE[N.idPrueba_(r1.restauracion)].parents = ['root'];
-  delete PROPS.RESPALDOS_ORGANIZADOS; delete PROPS.RESPALDOS_ORG_INTENTO; N.organizarRespaldosSiCorresponde_();
-  ok(DRIVE[r1.archivoId].parents.join() === carpeta && !DRIVE_OPS.some(o => o.op === 'papelera'), 'Organización: respaldos existentes movidos a la carpeta, ninguno eliminado');
-  const mov = DRIVE_OPS.length; N.organizarRespaldosSiCorresponde_();
-  ok(DRIVE_OPS.length === mov, 'La organización se ejecuta una sola vez');
-  const info = get(N, { action: 'respaldos' });
-  ok(info.ok && info.carpeta.url.includes(carpeta) && info.propietario === 'dickmiranda17@gmail.com' && /Mi unidad/.test(info.carpeta.ubicacion),
-    'Ubicación real, enlace y cuenta propietaria: ' + info.carpeta.ubicacion);
-  ok(info.ultimoOk && info.ultimoOk.tamanoBytes === 250000 && info.disponibles === 1 && info.ultimaPruebaRestauracion.resultado === 'OK' && info.politica.retencionDias === 30,
-    'Último respaldo, tamaño, cantidad disponible, retención y última prueba de restauración');
-  ok(info.independiente === false && /MISMA cuenta/.test(info.advertenciaIndependencia) && info.correoSemanal.estado === 'NO CONFIGURADO',
-    'Advierte con claridad que los respaldos están en la misma cuenta (copia independiente aún no activa)');
-  const v = get(N, { action: 'verificarRespaldo' }).verificacion;
-  ok(v.resultado === 'VERIFICADO' && v.hojas.every(h => h.formulas === 'COINCIDE' && h.valores === 'COINCIDE'), 'Verificar último respaldo: huellas MD5 de fórmulas y valores coinciden');
-  FILES[r1.archivoId].getSheetByName('2026').cell(5, 4).s = 'ALTERADO';
-  const v2 = get(N, { action: 'verificarRespaldo' }).verificacion;
-  ok(v2.resultado === 'NO COINCIDE' && FCM_SENT.some(m => m.topic === 'alertas_sistema'), 'Respaldo alterado → NO COINCIDE + alerta FCM al tema alertas_sistema');
-  // Retención: más de 30 días → papelera; nunca el último íntegro; nunca archivos ajenos
-  const viejo = new Date(Date.now() - 40 * 86400000).toISOString();
-  DRIVE['VIEJO1'] = { id: 'VIEJO1', name: 'COMESA QC - RESPALDO Calidad Solicitud de Liberacion 2026-10-01 2200 (DIARIO)', mimeType: 'sheet', parents: [carpeta], trashed: false, createdTime: viejo };
-  DRIVE['AJENO'] = { id: 'AJENO', name: 'Informe personal', mimeType: 'sheet', parents: [carpeta], trashed: false, createdTime: viejo };
-  DRIVE[r1.archivoId].createdTime = viejo;   // el último íntegro, aunque sea antiguo, se protege
-  const n = N.aplicarRetencion_(Date.now());
-  ok(n === 1 && DRIVE.VIEJO1.trashed && !DRIVE.AJENO.trashed && !DRIVE[r1.archivoId].trashed, 'Retención 30 días: solo el respaldo antiguo va a la papelera (ni el último íntegro ni archivos ajenos)');
-  // Correo semanal (copia independiente): sin autorización → estado claro, sin bucles
-  N.setConfig_('RESPALDO_CORREO', 'calidad.respaldo@example.com');
-  const lunes = Date.parse('2026-11-23T13:00:00Z');
-  N.correoSemanalSiCorresponde_(lunes); N.correoSemanalSiCorresponde_(lunes + 60000);
-  const est = N.estadoCorreo_();
-  ok(est.estado === 'ERROR' && /autorizar el envío de correo/.test(est.detalle) && MAILS.length === 0 && logs2(N, 'CORREO_RESPALDO_ERROR') === 1,
-    'Correo sin autorización: estado «falta autorizar», un solo intento (sin reintentos cada minuto)');
-  MAIL_OK = true; PROPS.CORREO_INTENTO = '0'; N.correoSemanalSiCorresponde_(lunes + 120000);
-  ok(MAILS.length === 1 && MAILS[0].to === 'calidad.respaldo@example.com' && MAILS[0].attachments.length === 1 && N.estadoCorreo_().estado === 'OK',
-    'Con autorización: 1 correo semanal con el .xlsx adjunto y SHA-256');
-  N.correoSemanalSiCorresponde_(lunes + 7 * 3600000);
-  ok(MAILS.length === 1, 'No se repite en la misma semana');
-  ok(N.estadoCorreo_().destino.indexOf('***') > 0, 'El destino se muestra enmascarado en la app');
-  // Fallo de respaldo → una sola alerta por día
-  const antes = FCM_SENT.filter(m => m.topic === 'alertas_sistema').length;
-  const realOpen = N.SpreadsheetApp.openById; N.SpreadsheetApp.openById = id => { if (id === ORIG_ID) throw new Error('sin acceso'); return realOpen(id); };
-  N.respaldarOriginal_('DIARIO', {}); N.respaldarOriginal_('DIARIO', {});
-  N.SpreadsheetApp.openById = realOpen;
-  ok(FCM_SENT.filter(m => m.topic === 'alertas_sistema').length === antes + 1, 'Respaldo fallido → 1 alerta (no se repite en el día)');
-  // API de Drive deshabilitada (caso real de producción) → mensaje claro, nada se rompe, sin LOG cada minuto
-  { const realF = N.UrlFetchApp.fetch; N.UrlFetchApp.fetch = (u, o) => u.includes('/drive/v3/') ? ({ getResponseCode: () => 403, getContentText: () => '{"error":{"message":"Google Drive API has not been used in project 1 before or it is disabled."}}' }) : realF(u, o);
-    delete PROPS.CARPETA_RESPALDOS; delete PROPS.RESPALDOS_ORGANIZADOS; delete PROPS.RESPALDOS_ORG_INTENTO;
-    const l0 = logs2(N, 'RESPALDO_ORGANIZACION_ERROR'); N.revisarNuevasSolicitudes(); N.revisarNuevasSolicitudes();
-    const inf = get(N, { action: 'respaldos' });
-    ok(inf.ok && inf.apiDriveDeshabilitada === true && /no está habilitada/.test(inf.errores[0]) && /Raíz de «Mi unidad»/.test(inf.ubicacionSinApi) &&
-       logs2(N, 'RESPALDO_ORGANIZACION_ERROR') === l0 + 1, 'API de Drive deshabilitada: aviso claro, un solo registro en LOG, la app sigue funcionando');
-    const r2 = N.respaldarOriginal_('MANUAL', {});
-    ok(r2.ok && r2.detalle.some(x => /No se movió/.test(x)), 'Sin API de Drive el respaldo se crea igual (queda en Mi unidad) y se informa');
-    N.UrlFetchApp.fetch = realF;
-    N.setConfig_('ORGANIZAR_RESPALDOS', 'SI'); N.tareasRemotas_();
-    ok(/^HECHO .*carpeta organizada/.test(N.getConfig_().ORGANIZAR_RESPALDOS) && DRIVE[r2.archivoId].parents.join() === PROPS.CARPETA_RESPALDOS,
-      'Tarea remota ORGANIZAR_RESPALDOS: tras habilitar la API, ordena la carpeta (mover, no borrar)'); }
+  const N = makeContext(); N.instalar();
+  ['respaldos', 'verificarRespaldo'].forEach(a => { const r = get(N, { action: a }); ok(!r.ok, 'Acción «' + a + '» retirada: ' + r.code); });
+  ['respaldarOriginal_', 'respaldoDiarioSiCorresponde_', 'organizarRespaldosSiCorresponde_', 'aplicarRetencion_', 'correoSemanalSiCorresponde_',
+   'apiRespaldos_', 'apiVerificarRespaldo_', 'carpetaRespaldos_'].forEach(f => ok(typeof N[f] === 'undefined', 'Función eliminada: ' + f));
+  ok(!('respaldo' in get(N, { action: 'diagnostico' })), 'Diagnóstico sin el campo «respaldo»');
+  ok(typeof N.operacionHistorial_ === 'function' && typeof N.revisarOperacionesEnCurso_ === 'function', 'Se conservan HISTORIAL y la recuperación de operaciones interrumpidas');
   ok(!/restaurar|restore/i.test(Object.keys(N).filter(k => /^api/.test(k)).join()) && !/case 'restaurar'/.test(CODE), 'No existe ninguna acción de restauración en la API');
 }
 
@@ -1094,7 +987,7 @@ console.log('\n[17] v1.5.0: escaneo optimizado, horario de avisos, cuota adaptat
 
   // --- Entorno de pruebas: nunca accede al original ---
   PROPS.ENTORNO = 'PRUEBAS';
-  ok(N.modo_() === 'PRUEBA' && N.respaldarOriginal_('MANUAL', {}).resultado === 'NO_PERMITIDO', 'Entorno de pruebas: MODO forzado a PRUEBA y respaldo del original bloqueado');
+  ok(N.modo_() === 'PRUEBA', 'Entorno de pruebas: MODO forzado a PRUEBA');
   PROPS.PRUEBAS_HASTA = String(T - 1); TRIGGERS.length = 0; TRIGGERS.push({ h: 'revisarNuevasSolicitudes', n: 1, id: 'S', getHandlerFunction: () => 'revisarNuevasSolicitudes', getUniqueId: () => 'S' });
   corre(T + MIN);
   ok(TRIGGERS.length === 0, 'Entorno de pruebas: el disparador se elimina solo al terminar la ventana de medición (cuota compartida)');
@@ -1684,9 +1577,8 @@ ok(hits.length === 0, 'Sin operaciones de borrado/limpieza/inserción en el cód
   const fns = [...new Set(L.map((l, i) => /\.sort\(/.test(l) ? fnDe2(i) : null).filter(Boolean))];
   ok(fns.every(f => ['calcularDashboard_', 'syncRegistry_', 'operacionesPendientes_', 'apiEvidencias_', 'rutaWebEvidencias_', 'enlacesRegistro_'].includes(f)) && !/getRange\([^)]*\)\.sort/.test(codeNoComments), '.sort( solo en arreglos en memoria (' + fns.join(', ') + '); ningún Range.sort');
   const papelera = [...new Set(L.map((l, i) => /trashed:\s*true/.test(l) ? fnDe2(i) : null).filter(Boolean))];
-  const ret = CODE.slice(CODE.indexOf('function aplicarRetencion_('), CODE.indexOf('\nfunction ', CODE.indexOf('function aplicarRetencion_(') + 10));
-  ok(papelera.join() === 'aplicarRetencion_' && /indexOf\(RESPALDO_PREFIJO\) !== 0 && f\.name\.indexOf\(PRUEBA_PREFIJO\) !== 0/.test(ret) && /f\.id === proteger/.test(ret),
-    'Papelera SOLO en aplicarRetencion_, solo archivos con prefijo de respaldo/prueba de COMESA QC y nunca el último íntegro');
+  ok(papelera.length === 0, 'v1.9.0: ninguna función envía archivos a la papelera (retención de respaldos eliminada)');
+  const ret = '';
   ok(!/SHEET_ID_ORIGINAL/.test(ret) && !/driveApi_\([^)]*SHEET_ID_ORIGINAL/.test(codeNoComments), 'La API de Drive nunca recibe el ID del Excel original');
 }
 
@@ -2058,7 +1950,7 @@ const DESTINO = {
   ensureAuxSheets_: 'base auxiliar', saveRegistry_: 'base auxiliar', appendHistorial_: 'base auxiliar',
   apiSetInspectores_: 'base auxiliar', setConfig_: 'base auxiliar',
   actualizarHistorial_: 'base auxiliar (cierra la fila EN_CURSO de una operación)',
-  revisarOperacionesEnCurso_: 'base auxiliar (marca INCOMPLETA_DETECTADA; el Excel solo se lee)', respaldarOriginal_: 'copia de respaldo / base auxiliar'
+  revisarOperacionesEnCurso_: 'base auxiliar (marca INCOMPLETA_DETECTADA; el Excel solo se lee)'
 };
 const porFn = {};
 setters.forEach(([n]) => { const f = fnDe(n); (porFn[f] = porFn[f] || []).push(n); });
@@ -2194,6 +2086,37 @@ console.log('\n[25] v1.9.0 · Liberación rápida: ruta de una fila, idempotenci
   ok(r4.ok && /^[0-9a-f-]{36}$/i.test(r4.idOperacion), 'ID de cliente inválido: se ignora y el backend genera uno seguro');
   assertOnlyWhitelist('v1.9.0 ruta rápida');
   ok(r1.estado && n0 < n1, 'Escritura efectiva en la primera llamada');
+}
+
+console.log('\n[26] v1.9.0 · Sincronización por huellas del teléfono (sin descarga completa al expirar la caché)');
+{
+  const N = makeContext(); N.instalar();
+  const v1 = post(N, { action: 'cambios', base: '' });
+  ok(v1.completo === true && v1.filas.every(f => typeof f.h === 'string' && f.h.length > 0), 'Primera carga: completa, cada fila con su huella «h»');
+  ok(v1.filas.every(f => /^[A-Za-z0-9_-]{1,64}$/.test(f.k)), 'Las claves de fila son alfanuméricas (válidas para enviar de vuelta)');
+  const hashes = {}; v1.filas.forEach(f => { hashes[f.k] = f.h; });
+  const F = v1.campos, sh = sheet2026();
+  const objetivo = v1.filas.find(f => f.id && f.fila > 2600);
+  const c = sh.cell(objetivo.fila, F.DESCRIPCION + 1); c.v = c.s = 'DESCRIPCION CORREGIDA POR PCP';
+  CACHE = {};                                                        // la instantánea del servidor expiró (6 h)
+  const sinHuellas = post(N, { action: 'cambios', base: v1.datosVersion });
+  ok(sinHuellas.completo === true, 'Sin huellas del teléfono y sin instantánea → respuesta completa (comportamiento anterior)');
+  CACHE = {};
+  const t0 = Date.now();
+  const delta = post(N, { action: 'cambios', base: v1.datosVersion, hashes });
+  const ms = Date.now() - t0;
+  ok(delta.completo === false && delta.origenBase === 'cliente' && delta.cambios.length === 1 && delta.cambios[0].k === objetivo.k && delta.eliminados.length === 0,
+    'Con huellas del teléfono → SOLO la fila corregida (' + (delta.cambios || []).length + ' de ' + v1.filas.length + ', ' + ms + ' ms en simulador)');
+  ok(JSON.stringify(delta).length < JSON.stringify(sinHuellas).length / 50, 'Respuesta ' + Math.round(JSON.stringify(sinHuellas).length / JSON.stringify(delta).length) + ' veces más pequeña que la completa');
+  const recon = v1.filas.map(f => delta.cambios.find(x => x.k === f.k) || f);
+  ok(JSON.stringify(recon) === JSON.stringify(sinHuellas.filas), 'Base del teléfono + delta = EXACTAMENTE el estado actual del Excel');
+  CACHE = {};
+  const malas = post(N, { action: 'cambios', base: v1.datosVersion, hashes: { 'x"y': 'zz' } });
+  ok(malas.completo === true, 'Huellas inválidas → se ignoran y se responde completo (nunca datos a medias)');
+  CACHE = {};
+  const otraMeta = post(N, { action: 'cambios', base: 'aaaaaaaaaaaa.' + v1.datosVersion.split('.')[1], hashes });
+  ok(otraMeta.completo === true, 'Formato o encabezados distintos (meta) → respuesta completa aunque haya huellas');
+  ok(origWrites().length === 0, 'Solo lectura: nada se escribió en el Excel');
 }
 console.log(`\nRESULTADO: ${pass} pruebas OK, ${fail} fallidas`);
 process.exit(fail ? 1 : 0);

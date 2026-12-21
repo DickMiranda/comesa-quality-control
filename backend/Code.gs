@@ -95,8 +95,6 @@ var READY_FIELDS = ['OT', 'CODIGO', 'CANT'];
 
 var DEFAULT_CONFIG = {
   INSPECTORES: 'Jesús Ccala;Dick Miranda;Victor Terry;Levi Dominguez;Paul Perez',
-  RESPALDO_CORREO: '',
-  ORGANIZAR_RESPALDOS: '',
   ESTADO_LIBERADO: 'Liberado',
   ESTADO_OBSERVADO: 'Observado',
   ESTADO_PARCIAL: 'Liberado',
@@ -117,8 +115,6 @@ var REG_COLS = ['ID', 'HUELLA', 'CLAVE', 'FILA', 'PRIMERA_VEZ', 'NOTIFICADO', 'E
 // ULTIMO_CAMBIO: ms epoch del último cambio de contenido visto (para la espera de estabilidad).
 // DETECTADO_LIMA: fecha-hora (America/Lima) en que el sistema vio la solicitud por PRIMERA vez. Se fija una
 // sola vez y nunca se sobrescribe (no depende de la fecha/hora que PCP escribe en las columnas A y B).
-var RESP_COLS = ['FECHA', 'MOTIVO', 'RESULTADO', 'ARCHIVO_ID', 'URL', 'HOJAS', 'FILAS', 'HUELLA_MD5',
-  'LEGIBLE', 'RESTAURACION', 'SEGUNDOS', 'DETALLE'];
 var HIST_COLS = ['REGISTRADO_EN', 'ID', 'FILA', 'OT', 'CODIGO', 'DESCRIPCION', 'CANT_SOLICITADA',
   'CANT_LIBERADA', 'CANT_OBSERVADA', 'FECHA', 'HORA', 'INSPECTOR', 'OBSERVACION', 'ESTADO',
   'VALORES_PREVIOS', 'RESULTADO', 'DETALLE'];
@@ -138,18 +134,16 @@ function doGet(e) {
 }
 
 /** v1.7 · Acciones de solo lectura. Se aceptan por GET (apps anteriores) y por POST (v1.7+, sin la clave en la URL). */
-var ACCIONES_LECTURA = ['ping', 'data', 'cambios', 'historial', 'diagnostico', 'dashboard', 'respaldos', 'verificarRespaldo',
+var ACCIONES_LECTURA = ['ping', 'data', 'cambios', 'historial', 'diagnostico', 'dashboard',
   'evidencias', 'fotoEvidencia'];
 function rutaLectura_(p) {
     switch (p.action || 'ping') {
       case 'ping': return { ok: true, version: QC.VERSION, modo: modo_(), serverTime: nowIso_() };
       case 'data': return apiData_();
-      case 'cambios': return apiCambios_(String(p.base || ''), p.fresco === '1' || p.fresco === true);
+      case 'cambios': return apiCambios_(String(p.base || ''), p.fresco === '1' || p.fresco === true, p.hashes);
       case 'historial': return apiHistorial_(Number(p.limit) || 300);
       case 'diagnostico': return apiDiagnostico_();
       case 'dashboard': return apiDashboard_(p);                 // v1.4.0: solo lectura
-      case 'respaldos': return apiRespaldos_();                  // v1.4.0: solo lectura
-      case 'verificarRespaldo': return apiVerificarRespaldo_();  // v1.4.0: lee el respaldo, no lo modifica
       case 'evidencias': return apiEvidencias_(p);               // v1.8: índice de fotografías (paginado)
       case 'fotoEvidencia': return apiFotoEvidencia_(p);         // v1.8: una fotografía desde Telegram (vía backend)
       default: throw qcErr_('ACCION_DESCONOCIDA', 'Acción no soportada: ' + p.action);
@@ -207,7 +201,7 @@ function apiData_() {
  *  - si cambió la estructura (encabezados, configuración) o la base no está en caché → respuesta completa.
  * Siempre se lee el Excel en el momento: la exactitud no depende de la caché.
  */
-function apiCambios_(base, fresco) {
+function apiCambios_(base, fresco, hashesCliente) {
   // v1.5.0: si otro teléfono acaba de consultar y nada cambió, se responde «sin cambios» sin leer el Excel.
   // v1.8.4: EXCEPTO en la verificación obligatoria antes de liberar (fresco): ahí siempre se lee el Excel. Antes, una
   // corrección de PCP (cantidad, datos del PDF) hecha dentro de esos 45 s no se veía: la app «verificaba» la versión
@@ -218,21 +212,37 @@ function apiCambios_(base, fresco) {
       resumen: comp.r, backend: QC.VERSION, compartida: true };
   }
   return withLock_(function () {
-    var e = estadoActual_();
+    var tL = Date.now(), e = estadoActual_(), msLectura = Date.now() - tL;   // v1.9.0 · instrumentación
     var resumen = resumenRapido_(e);
     guardarCompartida_(e.version, resumen);
     if (base && base === e.version) {
       return { ok: true, version: QC.VERSION, datosVersion: e.version, sinCambios: true, modo: modo_(), serverTime: nowIso_(),
-        resumen: resumen, backend: QC.VERSION };
+        resumen: resumen, backend: QC.VERSION, msLectura: msLectura };
     }
-    var prev = base && String(base).split('.')[0] === e.meta ? leerInstantanea_(base) : null;
-    if (!prev) { var full = respuestaCompleta_(e); full.completo = true; return full; }
+    var mismoMeta = base && String(base).split('.')[0] === e.meta, origen = 'instantanea';
+    var prev = mismoMeta ? leerInstantanea_(base) : null;
+    // v1.9.0 · Si la instantánea del servidor expiró (TTL 6 h → típicamente cada mañana), la app envía por POST las huellas
+    // {clave: h} de lo que YA tiene. Con eso se calcula el delta exacto en vez de reenviar las ~3 300 filas (1,5 MB).
+    // Si el formato/encabezados cambiaron (meta distinto), se responde completo como siempre (exactitud ante todo).
+    if (!prev && mismoMeta) { prev = hashesValidos_(hashesCliente); origen = 'cliente'; }
+    if (!prev) { var full = respuestaCompleta_(e); full.completo = true; full.msLectura = msLectura; return full; }
     var cambios = e.filas.filter(function (r) { return prev[r.k] !== e.hashes[r.k]; });
     var eliminados = Object.keys(prev).filter(function (k) { return !(k in e.hashes); });
     return { ok: true, version: QC.VERSION, datosVersion: e.version, base: base, completo: false, cambios: cambios, eliminados: eliminados,
-      modo: modo_(), serverTime: nowIso_(), resumen: resumen, backend: QC.VERSION,
+      origenBase: origen, msLectura: msLectura, modo: modo_(), serverTime: nowIso_(), resumen: resumen, backend: QC.VERSION,
       hoja: { nombre: e.ctx.sheetName, filaEncabezado: e.ctx.headerRow, ultimaFila: e.ctx.lastRow } };
   });
+}
+
+/** v1.9.0 · Huellas enviadas por la app: objeto {clave: hash} con claves y hashes cortos alfanuméricos; si no, null. */
+function hashesValidos_(h) {
+  if (!h || typeof h !== 'object' || Array.isArray(h)) return null;
+  var ks = Object.keys(h);
+  if (!ks.length || ks.length > 20000) return null;
+  for (var i = 0; i < ks.length; i++) {
+    if (!/^[A-Za-z0-9_-]{1,64}$/.test(ks[i]) || !/^[a-z0-9]{1,16}$/.test(String(h[ks[i]]))) return null;
+  }
+  return h;
 }
 
 /** Lee el Excel, reconcilia IDs y arma las filas que ve la app, con su huella por fila y la versión global. */
@@ -415,7 +425,6 @@ function apiDiagnostico_() {
       presupuestoMs: QC.PRESUPUESTO_MS_DIA, disparadorMinutos: prop_('DISPARADOR_MINUTOS') || '',
       disparadores: ScriptApp.getProjectTriggers().filter(function (t) { return t.getHandlerFunction() === 'revisarNuevasSolicitudes'; }).length },
     erroresRecientes: erroresRecientes_(10),
-    respaldo: (function () { var f = filasRespaldos_().filter(function (r) { return r.RESULTADO === 'OK'; }).pop(); return f ? { fecha: f.FECHA, motivo: f.MOTIVO } : null; })(),
     fcmConfigurado: !!prop_('FCM_SERVICE_ACCOUNT'),
     telegram: diagnosticoTelegram_(),
     escaneo: resumenEscaneo_(Date.now()),
@@ -883,7 +892,7 @@ function aux_() {
 
 function ensureAuxSheets_(ss) {
   var spec = { REGISTROS: REG_COLS, HISTORIAL: HIST_COLS, CONFIG: ['CLAVE', 'VALOR'], LOG: ['FECHA', 'TIPO', 'DETALLE'],
-    RESPALDOS: RESP_COLS, ALIAS: ALIAS_COLS, ESTADISTICA: ESTAD_COLS, FOTOS: FOTOS_COLS };
+    ALIAS: ALIAS_COLS, ESTADISTICA: ESTAD_COLS, FOTOS: FOTOS_COLS };
   Object.keys(spec).forEach(function (name) {
     var sh = ss.getSheetByName(name);
     if (!sh) { sh = ss.insertSheet(name); sh.getRange(1, 1, 1, spec[name].length).setValues([spec[name]]); sh.setFrozenRows(1); }
@@ -1338,12 +1347,9 @@ function revisarNuevasSolicitudes() {
     // Tareas remotas de CONFIG: como máximo cada 5 min (antes: cada minuto).
     if (min % QC.TAREAS_CADA_MIN === 0) { try { tareasRemotas_(); } catch (e) { logAux_('TAREA_REMOTA_ERROR', String(e && e.stack || e)); } }
     if (!plan.ejecutar) { r.motivo = plan.motivo; return; }
-    try { respaldoDiarioSiCorresponde_(); } catch (e) { logAux_('RESPALDO_ERROR', String(e && e.stack || e)); }
     r = escanearYNotificar_(t0);
     if (plan.nivel === 'NORMAL' || plan.nivel === 'ELEVADO') {      // no esenciales: se suspenden en nivel crítico
-      try { organizarRespaldosSiCorresponde_(); } catch (e) { logAux_('RESPALDO_ORGANIZACION_ERROR', String(e && e.message || e)); }
       try { recordatorioPendientesSiCorresponde_(Date.now()); } catch (e) { logAux_('RECORDATORIO_ERROR', String(e && e.message || e)); }
-      try { correoSemanalSiCorresponde_(Date.now()); } catch (e) { logAux_('CORREO_RESPALDO_ERROR', String(e && e.message || e)); }
     }
   } catch (e) {
     r = { tipo: 'FALLIDA', motivo: String(e && e.message || e).slice(0, 200) };
@@ -1723,40 +1729,15 @@ function tareasRemotas_() {
     logAux_('VERIFICACION_PRODUCCION', JSON.stringify(v));
     setConfig_('VERIFICAR_PRODUCCION', 'HECHO ' + nowIso_() + ' → ' + v.resultado);
   }
-  if (si('RESPALDAR_AHORA')) {
-    setConfig_('RESPALDAR_AHORA', 'EN CURSO ' + nowIso_());
-    var b = respaldarOriginal_('MANUAL', { pruebaRestauracion: true });
-    setConfig_('RESPALDAR_AHORA', (b.ok ? 'HECHO ' : 'FALLÓ ') + nowIso_() + ' → ' + b.resultado + ' ' + (b.url || ''));
-  }
-  if (si('ORGANIZAR_RESPALDOS')) {
-    // v1.4.0: ordena los respaldos existentes en la carpeta dedicada (mover, nunca borrar) y aplica retención.
-    setConfig_('ORGANIZAR_RESPALDOS', 'EN CURSO ' + nowIso_());
-    deleteProp_('RESPALDOS_ORG_INTENTO');
-    var res = 'OK';
-    try { organizarRespaldosSiCorresponde_(); aplicarRetencion_(Date.now()); }
-    catch (eo) { res = 'FALLÓ: ' + String(eo.message || eo).slice(0, 160); }
-    setConfig_('ORGANIZAR_RESPALDOS', 'HECHO ' + nowIso_() + ' → ' + (prop_('RESPALDOS_ORGANIZADOS') === QC.VERSION ? 'carpeta organizada' : res));
-  }
+  // v1.9.0 · Sin copias de seguridad automáticas: la preparación/activación de producción solo verifica (lectura).
   if (si('PREPARAR_PRODUCCION')) {
-    // Procedimiento previo SIN activar: respaldo PRE_PRODUCCION + restauración + verificación. Nunca cambia MODO.
     setConfig_('PREPARAR_PRODUCCION', 'EN CURSO ' + nowIso_());
-    var modoAntes = modo_();
-    var pr = respaldarOriginal_('PRE_PRODUCCION', { pruebaRestauracion: true });
-    var pv = verificarProduccion();
-    logAux_('PREPARACION_PRODUCCION', JSON.stringify({ respaldo: pr.resultado, archivoId: pr.archivoId, restauracion: pr.restauracion,
-      verificacion: pv.resultado, modoAntes: modoAntes, modoDespues: modo_() }));
-    setConfig_('PREPARAR_PRODUCCION', 'HECHO ' + nowIso_() + ' → respaldo ' + pr.resultado + ', verificación ' + pv.resultado +
-      ', MODO ' + modo_() + ' (sin cambios)');
+    var modoAntes = modo_(), pv = verificarProduccion();
+    logAux_('PREPARACION_PRODUCCION', JSON.stringify({ verificacion: pv.resultado, modoAntes: modoAntes, modoDespues: modo_() }));
+    setConfig_('PREPARAR_PRODUCCION', 'HECHO ' + nowIso_() + ' → verificación ' + pv.resultado + ', MODO ' + modo_() + ' (sin cambios)');
   }
   if (si('ACTIVAR_PRODUCCION')) {
     setConfig_('ACTIVAR_PRODUCCION', 'EN CURSO ' + nowIso_());
-    // Regla: sin copia de seguridad íntegra y restaurable del original, NO se activa producción.
-    var r = respaldarOriginal_('PRE_PRODUCCION', { pruebaRestauracion: true });
-    if (!r.ok) {
-      logAux_('PRODUCCION_RECHAZADA', 'Respaldo previo fallido: ' + JSON.stringify(r));
-      setConfig_('ACTIVAR_PRODUCCION', 'RECHAZADO ' + nowIso_() + ' → respaldo previo fallido (ver LOG y RESPALDOS)');
-      return;
-    }
     var w = verificarProduccion();
     if (w.resultado !== 'LISTO PARA PRODUCCION') {
       logAux_('PRODUCCION_RECHAZADA', JSON.stringify(w));
@@ -1764,185 +1745,9 @@ function tareasRemotas_() {
       return;
     }
     withLock_(function () { setProp_('MODO', 'PRODUCCION'); });
-    logAux_('PRODUCCION_ACTIVADA', 'MODO=PRODUCCION. Respaldo previo: ' + r.url + ' | verificación: ' + JSON.stringify(w));
-    setConfig_('ACTIVAR_PRODUCCION', 'HECHO ' + nowIso_() + ' → MODO PRODUCCION (respaldo ' + r.archivoId + ')');
+    logAux_('PRODUCCION_ACTIVADA', 'MODO=PRODUCCION. Verificación: ' + JSON.stringify(w));
+    setConfig_('ACTIVAR_PRODUCCION', 'HECHO ' + nowIso_() + ' → MODO PRODUCCION');
   }
-}
-
-/* =================================================================
- * COPIAS DE SEGURIDAD DEL SHEET ORIGINAL (solo LECTURA del original)
- * -----------------------------------------------------------------
- * - Copia cada hoja del original a un Google Sheets NUEVO (Sheet.copyTo: valores, fórmulas,
- *   formatos y validaciones), con la misma configuración regional y zona horaria.
- * - Verifica integridad: reabre la copia por ID y compara una huella MD5 de cada celda
- *   (fórmula si la tiene; si no, valor mostrado) y las dimensiones, contra el original.
- * - Prueba de restauración (opcional): restaura la copia en OTRO Sheets nuevo y vuelve a comparar.
- *   Nunca se restaura sobre el original.
- * - Incluye una copia del HISTORIAL de liberaciones de la app (historial independiente).
- * - Registra cada respaldo en la hoja RESPALDOS de la base auxiliar. v1.4.0: carpeta dedicada y retención
- *   de 30 días (solo respaldos/pruebas de COMESA QC más antiguos van a la papelera; nunca el último íntegro).
- * ================================================================= */
-
-var RESPALDO_PREFIJO = 'COMESA QC - RESPALDO Calidad Solicitud de Liberacion ';
-
-/** Huella de una hoja: dimensiones + MD5 de cada celda (fórmula o valor mostrado). */
-function huellaHoja_(sh) {
-  var lr = sh.getLastRow(), lc = sh.getLastColumn();
-  if (lr < 1 || lc < 1) return { filas: Math.max(lr, 0), columnas: Math.max(lc, 0), md5: md5_('vacia') };
-  var rg = sh.getRange(1, 1, lr, lc);
-  var d = rg.getDisplayValues(), f = rg.getFormulas();
-  var partes = [];
-  for (var i = 0; i < lr; i++) {
-    var fila = [];
-    for (var j = 0; j < lc; j++) fila.push(f[i][j] ? 'F:' + f[i][j] : 'V:' + d[i][j]);
-    partes.push(fila.join('\u0001'));
-  }
-  return { filas: lr, columnas: lc, md5: md5_(partes.join('\u0002')) };
-}
-
-/** Huella de lo que se VE: dimensiones + MD5 de los valores mostrados de todas las celdas. */
-function huellaValores_(sh) {
-  var lr = sh.getLastRow(), lc = sh.getLastColumn();
-  if (lr < 1 || lc < 1) return { filas: Math.max(lr, 0), columnas: Math.max(lc, 0), md5: md5_('vacia') };
-  var d = sh.getRange(1, 1, lr, lc).getDisplayValues();
-  return { filas: lr, columnas: lc, md5: md5_(d.map(function (r) { return r.join('\u0001'); }).join('\u0002')) };
-}
-
-function mismaHuella_(a, b) { return a.filas === b.filas && a.columnas === b.columnas && a.md5 === b.md5; }
-
-function respaldarOriginal_(motivo, opts) {
-  if (entornoPruebas_()) return { ok: false, resultado: 'NO_PERMITIDO', motivo: 'ENTORNO_PRUEBAS', detalle: ['El entorno de pruebas no accede al Excel original.'] };
-  opts = opts || {};
-  var t0 = Date.now();
-  var out = { ok: false, motivo: motivo, resultado: 'FALLIDO', archivoId: '', url: '', hojas: [], legible: false, restauracion: 'NO SOLICITADA', detalle: [] };
-  try {
-    var src = SpreadsheetApp.openById(QC.SHEET_ID_ORIGINAL);           // solo lectura
-    var sello = Utilities.formatDate(new Date(Date.now()), QC.TZ, 'yyyy-MM-dd HHmm');
-    var dst = SpreadsheetApp.create(RESPALDO_PREFIJO + sello + ' (' + motivo + ')');
-    out.archivoId = dst.getId(); out.url = dst.getUrl();
-    try { moverA_(out.archivoId, carpetaRespaldos_()); }           // v1.4.0: carpeta dedicada (si falla, queda en Mi unidad)
-    catch (em) { out.detalle.push('No se movió a la carpeta de respaldos: ' + (em.message || em)); }
-    dst.setSpreadsheetLocale(src.getSpreadsheetLocale());
-    dst.setSpreadsheetTimeZone(src.getSpreadsheetTimeZone());
-    var info = dst.getSheets()[0];
-    info.setName('INFO_RESPALDO');
-
-    var huellas = {};
-    src.getSheets().forEach(function (sh) {
-      var nombre = sh.getName();
-      var antes = huellaHoja_(sh);
-      var antesVal = huellaValores_(sh);
-      var copia = sh.copyTo(dst);                                      // copyTo lee el original, escribe en la copia
-      copia.setName(nombre);
-      // Capa VALORES: lo que se VE en cada celda, como texto. Preserva resultados que una copia no
-      // recalcula igual (p. ej. funciones =AI(...) o externas). Se escribe en el RESPALDO, nunca en el original.
-      var lr = sh.getLastRow(), lc = sh.getLastColumn();
-      var cv = copia.copyTo(dst);
-      cv.setName(nombre + ' (VALORES)');
-      if (lr > 0 && lc > 0) {
-        var rgv = cv.getRange(1, 1, lr, lc);
-        rgv.setNumberFormat('@');
-        rgv.setValues(sh.getRange(1, 1, lr, lc).getDisplayValues());
-      }
-      huellas[nombre] = { antes: antes, antesVal: antesVal, hoja: sh };
-    });
-    var hist = auxSheet_('HISTORIAL');                                  // historial independiente de la app
-    var ch = hist.copyTo(dst);
-    ch.setName('HISTORIAL_APP');
-    SpreadsheetApp.flush();
-
-    // Legibilidad e integridad: reabrir la copia por ID y comparar con el original
-    var re = SpreadsheetApp.openById(out.archivoId);
-    var todoOk = true, filas = 0;
-    Object.keys(huellas).forEach(function (nombre) {
-      var c = re.getSheetByName(nombre);
-      var hc = c ? huellaHoja_(c) : null;
-      var ok = !!hc && mismaHuella_(hc, huellas[nombre].antes);
-      if (!ok && hc) {                                                  // PCP pudo editar durante la copia: comparar con el estado actual
-        var ahora = huellaHoja_(huellas[nombre].hoja);
-        ok = mismaHuella_(hc, ahora);
-        if (ok) out.detalle.push(nombre + ': el original cambió durante la copia; la copia coincide con su estado actual');
-      }
-      if (!ok) { todoOk = false; out.detalle.push(nombre + ': la huella de la copia NO coincide con el original'); }
-      // Capa VALORES: debe reproducir exactamente lo que se ve en el original
-      var cvv = re.getSheetByName(nombre + ' (VALORES)');
-      var hv = cvv ? huellaValores_(cvv) : null;
-      var okv = !!hv && mismaHuella_(hv, huellas[nombre].antesVal);
-      if (!okv && hv) {
-        okv = mismaHuella_(hv, huellaValores_(huellas[nombre].hoja));
-        if (okv) out.detalle.push(nombre + ' (VALORES): el original cambió durante la copia; coincide con su estado actual');
-      }
-      if (!okv) { todoOk = false; out.detalle.push(nombre + ' (VALORES): los valores mostrados NO coinciden con el original'); }
-      out.hojas.push({ hoja: nombre, filas: hc ? hc.filas : 0, columnas: hc ? hc.columnas : 0, md5: hc ? hc.md5 : '',
-        md5Valores: hv ? hv.md5 : '', integra: ok && okv });
-      filas += hc ? hc.filas : 0;
-    });
-    out.legible = todoOk && out.hojas.length === src.getSheets().length;
-    if (!out.legible) out.detalle.push('Copia incompleta o ilegible');
-
-    // Prueba de restauración en un Sheets NUEVO (nunca sobre el original)
-    if (opts.pruebaRestauracion && out.legible) {
-      var rest = SpreadsheetApp.create('COMESA QC - PRUEBA DE RESTAURACION ' + sello + ' (puede archivarse)');
-      rest.setSpreadsheetLocale(re.getSpreadsheetLocale());
-      rest.setSpreadsheetTimeZone(re.getSpreadsheetTimeZone());
-      var rok = true;
-      out.hojas.forEach(function (h) {
-        var r = re.getSheetByName(h.hoja).copyTo(rest);
-        r.setName(h.hoja);
-        if (huellaHoja_(r).md5 !== h.md5) rok = false;
-      });
-      out.restauracion = rok ? 'OK ' + rest.getId() : 'FALLÓ ' + rest.getId();
-      try { moverA_(rest.getId(), subcarpetaPruebas_()); } catch (em2) { out.detalle.push('Prueba no movida: ' + (em2.message || em2)); }
-      if (!rok) out.detalle.push('La restauración de prueba no reproduce la copia');
-    }
-
-    info.getRange(1, 1, 9, 2).setValues([
-      ['Respaldo de', src.getName() + ' (' + QC.SHEET_ID_ORIGINAL + ')'],
-      ['Fecha (Lima)', sello],
-      ['Motivo', motivo],
-      ['Hojas', out.hojas.map(function (h) { return h.hoja + ' ' + h.filas + 'x' + h.columnas; }).join(', ')],
-      ['Huellas MD5', out.hojas.map(function (h) { return h.hoja + ' fórmulas=' + h.md5 + ' valores=' + h.md5Valores; }).join(', ')],
-      ['Íntegro y legible', out.legible ? 'SI' : 'NO'],
-      ['Prueba de restauración', out.restauracion],
-      ['Incluye', 'Cada hoja del original (fórmulas, formatos, validaciones) + "<hoja> (VALORES)" con lo que se ve en cada celda + HISTORIAL_APP'],
-      ['Restaurar', 'Abrir este archivo → clic derecho en la pestaña → Copiar en → hoja de cálculo destino. No editar este respaldo.']
-    ]);
-    out.ok = out.legible && (!opts.pruebaRestauracion || out.restauracion.indexOf('OK') === 0);
-    out.resultado = out.ok ? 'OK' : 'FALLIDO';
-    out.filas = filas;
-  } catch (e) {
-    out.detalle.push(String(e && e.message || e));
-  }
-  out.segundos = Math.round((Date.now() - t0) / 1000);
-  try {
-    var rs = auxSheet_('RESPALDOS');
-    var rg = rs.getRange(rs.getLastRow() + 1, 1, 1, RESP_COLS.length);
-    rg.setNumberFormat('@');
-    rg.setValues([[nowIso_(), motivo, out.resultado, out.archivoId, out.url, out.hojas.length, String(out.filas || 0),
-      out.hojas.map(function (h) { return h.hoja + ' F=' + h.md5 + ' V=' + h.md5Valores; }).join(' '), out.legible ? 'SI' : 'NO', out.restauracion,
-      String(out.segundos), out.detalle.join(' | ')].map(String)]);
-  } catch (e2) { out.detalle.push('No se pudo registrar en RESPALDOS: ' + e2); out.ok = false; }
-  logAux_(out.ok ? 'RESPALDO_OK' : 'RESPALDO_FALLIDO', JSON.stringify(out));
-  if (out.ok) setProp_('ULTIMO_RESPALDO_OK', String(Date.now()));
-  else alertaSistema_('RESPALDO FALLIDO (' + motivo + ')', 'El respaldo del Excel original no pudo completarse o verificarse: ' +
-    (out.detalle.join(' | ') || 'ver LOG').slice(0, 300), 'respaldo');
-  return out;
-}
-
-/** Respaldo diario automático: una vez por día (Lima) a partir de las 22:00; reintenta cada 30 min si falla. */
-function respaldoDiarioSiCorresponde_() {
-  if (entornoPruebas_()) return;      // el entorno de pruebas nunca lee ni respalda el Excel original
-  var ahora = new Date(Date.now());
-  var hoy = Utilities.formatDate(ahora, QC.TZ, 'yyyy-MM-dd');
-  var hora = Number(Utilities.formatDate(ahora, QC.TZ, 'H'));
-  if (hora < 22) return;
-  var ultOk = Number(prop_('ULTIMO_RESPALDO_OK') || 0);
-  if (ultOk && Utilities.formatDate(new Date(ultOk), QC.TZ, 'yyyy-MM-dd') === hoy) return;
-  var ultIntento = Number(prop_('ULTIMO_RESPALDO_INTENTO') || 0);
-  if (Date.now() - ultIntento < 30 * 60 * 1000) return;
-  setProp_('ULTIMO_RESPALDO_INTENTO', String(Date.now()));
-  var r = respaldarOriginal_('DIARIO', { pruebaRestauracion: false });
-  if (r.ok) { try { aplicarRetencion_(Date.now()); } catch (e) { logAux_('RESPALDO_RETENCION_ERROR', String(e && e.message || e)); } }
 }
 
 /** Actualiza el valor de una clave EXISTENTE en CONFIG (base auxiliar). */
@@ -2385,274 +2190,6 @@ function calcularDashboard_(data, f, nowMs) {
       clientes: opciones('CLIENTE', 'kC'), solicitantes: opciones('SOLICITANTE', 'kS'),
       estados: ['LIBERADO', 'OBSERVADO', 'PENDIENTE', 'OTRO'] }
   };
-}
-
-/* =================================================================
- * v1.4.0 · CENTRO DE SEGURIDAD Y RESPALDOS
- * -----------------------------------------------------------------
- * Drive REST v3 con el token del propio proyecto (alcance drive.file: solo archivos creados por
- * COMESA QC). Nunca toca el Excel original. Mover = cambiar de carpeta (no borra). Retención: solo
- * respaldos y pruebas de restauración de COMESA QC con más de 30 días van a la PAPELERA
- * (recuperable 30 días). El último respaldo íntegro jamás se elimina. No existe restauración
- * automática: restaurar es un procedimiento manual, autorizado y verificado.
- * ================================================================= */
-
-var RESP_CARPETA = 'COMESA QC – Respaldos';
-var RESP_SUBCARPETA = 'Pruebas de restauración';
-var RESP_RETENCION_DIAS = 30;
-var PRUEBA_PREFIJO = 'COMESA QC - PRUEBA DE RESTAURACION ';
-var MIME_CARPETA = 'application/vnd.google-apps.folder';
-
-function driveApi_(method, path, query, body) {
-  var qs = query ? '?' + Object.keys(query).map(function (k) { return k + '=' + encodeURIComponent(query[k]); }).join('&') : '';
-  var o = { method: method, headers: { Authorization: 'Bearer ' + ScriptApp.getOAuthToken() }, muteHttpExceptions: true };
-  if (body) { o.contentType = 'application/json'; o.payload = JSON.stringify(body); }
-  var r = UrlFetchApp.fetch('https://www.googleapis.com/drive/v3/' + path + qs, o);
-  var c = r.getResponseCode(), t = r.getContentText();
-  if (c >= 300) throw qcErr_('DRIVE_' + c, 'Drive ' + method.toUpperCase() + ' ' + path.split('?')[0] + ' → HTTP ' + c + ': ' + String(t).slice(0, 200));
-  return t ? JSON.parse(t) : {};
-}
-
-function crearCarpeta_(nombre, padre) {
-  var b = { name: nombre, mimeType: MIME_CARPETA,
-    description: 'Respaldos automáticos de COMESA QUALITY CONTROL. No editar. Restaurar solo mediante procedimiento autorizado.' };
-  if (padre) b.parents = [padre];
-  return driveApi_('post', 'files', { fields: 'id' }, b).id;
-}
-
-/** Carpeta dedicada (se crea una sola vez). */
-function carpetaRespaldos_() {
-  var id = prop_('CARPETA_RESPALDOS');
-  if (id) {
-    try { var f = driveApi_('get', 'files/' + id, { fields: 'id,trashed' }); if (!f.trashed) return id; } catch (e) { /* se recrea */ }
-  }
-  id = crearCarpeta_(RESP_CARPETA, null);
-  setProp_('CARPETA_RESPALDOS', id);
-  setProp_('CARPETA_PRUEBAS', crearCarpeta_(RESP_SUBCARPETA, id));
-  logAux_('RESPALDO_CARPETA', 'Carpeta dedicada creada: https://drive.google.com/drive/folders/' + id);
-  return id;
-}
-
-function subcarpetaPruebas_() {
-  var raiz = carpetaRespaldos_(), id = prop_('CARPETA_PRUEBAS');
-  if (id) { try { if (!driveApi_('get', 'files/' + id, { fields: 'trashed' }).trashed) return id; } catch (e) { /* se recrea */ } }
-  id = crearCarpeta_(RESP_SUBCARPETA, raiz); setProp_('CARPETA_PRUEBAS', id); return id;
-}
-
-/** Mueve (no copia ni borra) un archivo de COMESA QC a la carpeta indicada. */
-function moverA_(fileId, carpeta) {
-  var f = driveApi_('get', 'files/' + fileId, { fields: 'parents,trashed' });
-  if (f.trashed) return false;
-  var padres = f.parents || [];
-  if (padres.length === 1 && padres[0] === carpeta) return false;
-  var q = { addParents: carpeta, fields: 'id' };
-  var quitar = padres.filter(function (x) { return x !== carpeta; });
-  if (quitar.length) q.removeParents = quitar.join(',');
-  driveApi_('patch', 'files/' + fileId, q, {});
-  return true;
-}
-
-function filasRespaldos_() {
-  var rs = auxSheet_('RESPALDOS');
-  if (rs.getLastRow() < 2) return [];
-  return rs.getRange(2, 1, rs.getLastRow() - 1, RESP_COLS.length).getDisplayValues().map(function (r) {
-    var o = {}; RESP_COLS.forEach(function (k, i) { o[k] = r[i]; }); return o;
-  });
-}
-function idPrueba_(rest) { var m = String(rest || '').match(/^(?:OK|FALLÓ) (\S+)/); return m ? m[1] : ''; }
-
-/** Una vez: ordena los respaldos existentes (raíz de Mi unidad) dentro de la carpeta dedicada. */
-function organizarRespaldosSiCorresponde_() {
-  if (prop_('RESPALDOS_ORGANIZADOS') === QC.VERSION) return;
-  if (Date.now() - Number(prop_('RESPALDOS_ORG_INTENTO') || 0) < 6 * 3600000) return;   // si falla, reintenta cada 6 h (sin LOG cada minuto)
-  setProp_('RESPALDOS_ORG_INTENTO', String(Date.now()));
-  var raiz = carpetaRespaldos_(), sub = subcarpetaPruebas_(), movidos = 0, errores = [];
-  filasRespaldos_().forEach(function (r) {
-    [[r.ARCHIVO_ID, raiz], [idPrueba_(r.RESTAURACION), sub]].forEach(function (x) {
-      if (!x[0]) return;
-      try { if (moverA_(x[0], x[1])) movidos++; } catch (e) { errores.push(x[0] + ': ' + e.message); }
-    });
-  });
-  logAux_(errores.length ? 'RESPALDO_ORGANIZACION_PARCIAL' : 'RESPALDO_ORGANIZACION',
-    movidos + ' archivo(s) movido(s) a «' + RESP_CARPETA + '» (no se eliminó ninguno)' + (errores.length ? ' | ' + errores.join(' | ') : ''));
-  if (!errores.length) setProp_('RESPALDOS_ORGANIZADOS', QC.VERSION);
-}
-
-/** Retención: conserva todo lo de los últimos 30 días; lo anterior va a la papelera (nunca el último íntegro). */
-function aplicarRetencion_(nowMs) {
-  var limite = nowMs - RESP_RETENCION_DIAS * 86400000;
-  var ok = filasRespaldos_().filter(function (r) { return r.RESULTADO === 'OK'; });
-  var proteger = ok.length ? ok[ok.length - 1].ARCHIVO_ID : '';
-  var enviados = [];
-  [carpetaRespaldos_(), subcarpetaPruebas_()].forEach(function (carpeta) {
-    var tok = '';
-    do {
-      var q = { q: "'" + carpeta + "' in parents and trashed=false", fields: 'nextPageToken,files(id,name,createdTime,mimeType)', pageSize: 200 };
-      if (tok) q.pageToken = tok;
-      var r = driveApi_('get', 'files', q);
-      (r.files || []).forEach(function (f) {
-        if (f.mimeType === MIME_CARPETA || f.id === proteger) return;
-        if (f.name.indexOf(RESPALDO_PREFIJO) !== 0 && f.name.indexOf(PRUEBA_PREFIJO) !== 0) return;  // solo archivos de COMESA QC
-        if (Date.parse(f.createdTime) >= limite) return;
-        driveApi_('patch', 'files/' + f.id, { fields: 'id' }, { trashed: true });
-        enviados.push(f.name);
-      });
-      tok = r.nextPageToken || '';
-    } while (tok);
-  });
-  if (enviados.length) logAux_('RESPALDO_RETENCION', enviados.length + ' archivo(s) con más de ' + RESP_RETENCION_DIAS +
-    ' días enviados a la papelera (recuperables 30 días): ' + enviados.join(', '));
-  return enviados.length;
-}
-
-function tamanoArchivo_(id) {
-  try { var f = driveApi_('get', 'files/' + id, { fields: 'quotaBytesUsed,size' }); return Number(f.size || f.quotaBytesUsed || 0) || null; }
-  catch (e) { return null; }
-}
-
-function apiRespaldos_() {
-  var filas = filasRespaldos_();
-  var ok = filas.filter(function (r) { return r.RESULTADO === 'OK'; });
-  var ult = filas[filas.length - 1] || null, ultOk = ok[ok.length - 1] || null;
-  var conPrueba = filas.filter(function (r) { return /^(OK|FALLÓ) /.test(r.RESTAURACION); });
-  var ultPrueba = conPrueba[conPrueba.length - 1] || null;
-  var out = {
-    ok: true, version: QC.VERSION, generado: nowIso_(),
-    carpeta: null, propietario: '', disponibles: null, errores: [],
-    ultimo: ult && { fecha: ult.FECHA, motivo: ult.MOTIVO, resultado: ult.RESULTADO, url: ult.URL, legible: ult.LEGIBLE,
-      filas: ult.FILAS, huella: ult.HUELLA_MD5, detalle: ult.DETALLE },
-    ultimoOk: ultOk && { fecha: ultOk.FECHA, motivo: ultOk.MOTIVO, url: ultOk.URL, archivoId: ultOk.ARCHIVO_ID, filas: ultOk.FILAS,
-      huella: ultOk.HUELLA_MD5, tamanoBytes: tamanoArchivo_(ultOk.ARCHIVO_ID) },
-    ultimaPruebaRestauracion: ultPrueba && { fecha: ultPrueba.FECHA, resultado: ultPrueba.RESTAURACION.indexOf('OK') === 0 ? 'OK' : 'FALLÓ',
-      archivoId: idPrueba_(ultPrueba.RESTAURACION) },
-    ultimaVerificacion: JSON.parse(prop_('RESPALDO_ULT_VERIF') || 'null'),
-    registrados: filas.length, registradosOk: ok.length,
-    historial: filas.slice(-15).reverse().map(function (r) {
-      return { fecha: r.FECHA, motivo: r.MOTIVO, resultado: r.RESULTADO, url: r.URL, legible: r.LEGIBLE,
-        restauracion: r.RESTAURACION.split(' ')[0] || '', segundos: r.SEGUNDOS };
-    }),
-    politica: {
-      diario: 'Automático todos los días desde las 22:00 (Lima); reintenta cada 30 min si falla.',
-      retencionDias: RESP_RETENCION_DIAS,
-      retencion: 'Se conservan todos los respaldos de los últimos ' + RESP_RETENCION_DIAS + ' días. Los más antiguos van a la papelera de Drive (recuperables 30 días más). El último respaldo íntegro nunca se elimina.',
-      integridad: 'Huella MD5 de cada celda (fórmulas) y de los valores mostrados; se compara con el original al crear y al verificar.',
-      original: 'El respaldo es un archivo NUEVO; el Excel original solo se lee. No existe restauración automática.',
-      restauracion: 'Procedimiento manual, autorizado y verificado: abrir el respaldo → pestaña → «Copiar en» → hoja destino nueva; verificar huellas antes de usarla.'
-    },
-    correoSemanal: estadoCorreo_(),
-    original: { id: QC.SHEET_ID_ORIGINAL, modo: modo_() }
-  };
-  try {
-    var id = carpetaRespaldos_();
-    var c = driveApi_('get', 'files/' + id, { fields: 'id,name,owners(emailAddress,displayName),webViewLink' });
-    var own = (c.owners || [])[0] || {};
-    out.propietario = own.emailAddress || '';
-    out.carpeta = { id: id, nombre: c.name, url: c.webViewLink || ('https://drive.google.com/drive/folders/' + id),
-      ubicacion: 'Google Drive › Mi unidad' + (own.emailAddress ? ' (' + own.emailAddress + ')' : '') + ' › ' + c.name,
-      organizada: prop_('RESPALDOS_ORGANIZADOS') === QC.VERSION };
-    var n = 0, tok = '';
-    do {
-      var q = { q: "'" + id + "' in parents and trashed=false and mimeType!='" + MIME_CARPETA + "'", fields: 'nextPageToken,files(id)', pageSize: 200 };
-      if (tok) q.pageToken = tok;
-      var r = driveApi_('get', 'files', q); n += (r.files || []).length; tok = r.nextPageToken || '';
-    } while (tok);
-    out.disponibles = n;
-  } catch (e) {
-    var msg = String(e.message || e);
-    var apiOff = /has not been used|is disabled|accessNotConfigured|SERVICE_DISABLED/i.test(msg);
-    out.errores.push(apiOff ? 'La API de Google Drive no está habilitada en el proyecto de Apps Script: no se puede consultar ni ordenar la carpeta.' : msg);
-    out.apiDriveDeshabilitada = apiOff;
-    if (prop_('RESPALDOS_ORGANIZADOS') !== QC.VERSION) {
-      out.ubicacionSinApi = 'Raíz de «Mi unidad» de la cuenta propietaria del backend (verificado en la auditoría del 20/11/2026; ' +
-        'los respaldos aún no se han movido a la carpeta dedicada).';
-    }
-  }
-  try {
-    var o = SpreadsheetApp.openById(QC.SHEET_ID_ORIGINAL);
-    out.original.nombre = o.getName(); out.original.conectado = true;
-  } catch (e2) { out.original.conectado = false; out.errores.push('Excel original: ' + e2.message); }
-  out.independiente = out.correoSemanal.estado === 'OK';
-  out.advertenciaIndependencia = out.independiente ? '' :
-    'Los respaldos están en la MISMA cuenta de Google que el backend (una sola cuenta). La copia independiente semanal por correo aún no está activa: ' + out.correoSemanal.detalle;
-  return out;
-}
-
-/** Verifica (solo lectura) que el último respaldo íntegro siga coincidiendo con sus huellas registradas. */
-function apiVerificarRespaldo_() {
-  var ok = filasRespaldos_().filter(function (r) { return r.RESULTADO === 'OK'; });
-  var r = ok[ok.length - 1];
-  var res = { fecha: nowIso_(), respaldo: r ? r.FECHA : '', archivoId: r ? r.ARCHIVO_ID : '', hojas: [], resultado: 'SIN RESPALDOS' };
-  if (r) {
-    try {
-      var ss = SpreadsheetApp.openById(r.ARCHIVO_ID);
-      var todo = true;
-      var rx = /(.+?) F=([0-9a-f]{32})(?: V=([0-9a-f]{32}))?(?: |$)/g, m;
-      while ((m = rx.exec(String(r.HUELLA_MD5))) !== null) {
-        var sh = ss.getSheetByName(m[1]), sv = ss.getSheetByName(m[1] + ' (VALORES)');
-        var hf = sh ? huellaHoja_(sh).md5 : '', hv = sv ? huellaValores_(sv).md5 : '';
-        var okF = hf === m[2], okV = !m[3] || hv === m[3];
-        if (!okF || !okV) todo = false;
-        res.hojas.push({ hoja: m[1], formulas: okF ? 'COINCIDE' : 'NO COINCIDE', valores: m[3] ? (okV ? 'COINCIDE' : 'NO COINCIDE') : 'NO REGISTRADO' });
-      }
-      res.resultado = res.hojas.length && todo ? 'VERIFICADO' : 'NO COINCIDE';
-    } catch (e) { res.resultado = 'ERROR'; res.detalle = String(e.message || e); }
-  }
-  setProp_('RESPALDO_ULT_VERIF', JSON.stringify(res));
-  logAux_(res.resultado === 'VERIFICADO' ? 'RESPALDO_VERIFICADO' : 'RESPALDO_VERIFICACION_FALLIDA', JSON.stringify(res));
-  if (res.resultado !== 'VERIFICADO') alertaSistema_('VERIFICACIÓN DE RESPALDO: ' + res.resultado,
-    'El último respaldo (' + res.respaldo + ') no pasó la verificación de integridad. Revise Seguridad y copias de respaldo.', 'verif');
-  return { ok: true, verificacion: res };
-}
-
-/* ---------- Copia independiente semanal por correo (requiere autorizar el envío de correo) ---------- */
-
-function estadoCorreo_() {
-  var cfg = getConfig_();
-  var dest = String(cfg.RESPALDO_CORREO || '').trim();
-  var e = JSON.parse(prop_('CORREO_ESTADO') || 'null');
-  if (!dest) return { estado: 'NO CONFIGURADO', destino: '', detalle: 'falta indicar el correo destino (CONFIG → RESPALDO_CORREO).' };
-  var enmasc = dest.replace(/^(.{2}).*(@.*)$/, '$1***$2');
-  if (!e) return { estado: 'PENDIENTE', destino: enmasc, detalle: 'se enviará el próximo lunes desde las 07:00.' };
-  return { estado: e.ok ? 'OK' : 'ERROR', destino: enmasc, ultimo: e.fecha, sha256: e.sha256 || '',
-    detalle: e.ok ? 'último envío ' + e.fecha : (e.detalle || 'error') };
-}
-
-function correoSemanalSiCorresponde_(nowMs) {
-  if (entornoPruebas_()) return;
-  var d = new Date(nowMs);
-  // v1.5.0: primero el día y la hora (sin abrir CONFIG); antes se leía CONFIG cada minuto.
-  if (Utilities.formatDate(d, QC.TZ, 'u') !== '1' || Number(Utilities.formatDate(d, QC.TZ, 'H')) < 7) return;
-  if (prop_('CORREO_SEMANA') === Utilities.formatDate(d, QC.TZ, 'yyyy-MM-dd')) return;
-  var cfg = getConfig_();
-  var dest = String(cfg.RESPALDO_CORREO || '').trim();
-  if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(dest)) return;
-  var semana = Utilities.formatDate(d, QC.TZ, 'yyyy-MM-dd');
-  if (prop_('CORREO_SEMANA') === semana) return;
-  if (nowMs - Number(prop_('CORREO_INTENTO') || 0) < 6 * 3600000) return;   // como máximo un intento cada 6 h
-  setProp_('CORREO_INTENTO', String(nowMs));
-  var ok = filasRespaldos_().filter(function (r) { return r.RESULTADO === 'OK'; });
-  var r = ok[ok.length - 1];
-  var est = { fecha: nowIso_(), ok: false };
-  try {
-    if (!r) throw new Error('no hay respaldo íntegro para enviar');
-    var resp = UrlFetchApp.fetch('https://www.googleapis.com/drive/v3/files/' + r.ARCHIVO_ID +
-      '/export?mimeType=' + encodeURIComponent('application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'),
-      { headers: { Authorization: 'Bearer ' + ScriptApp.getOAuthToken() }, muteHttpExceptions: true });
-    if (resp.getResponseCode() !== 200) throw new Error('exportación HTTP ' + resp.getResponseCode());
-    var blob = resp.getBlob().setName('COMESA_QC_Respaldo_' + r.FECHA.slice(0, 10) + '.xlsx');
-    var sha = Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, blob.getBytes())
-      .map(function (b) { var h = (b & 0xff).toString(16); return h.length === 1 ? '0' + h : h; }).join('');
-    MailApp.sendEmail({ to: dest, subject: 'COMESA QC · Copia independiente semanal del Excel de PCP (' + r.FECHA.slice(0, 10) + ')',
-      body: 'Copia semanal independiente generada automáticamente por COMESA QUALITY CONTROL.\n\nRespaldo: ' + r.FECHA + ' (' + r.MOTIVO +
-        ')\nHuellas: ' + r.HUELLA_MD5 + '\nSHA-256 del adjunto: ' + sha + '\n\nNo responda este correo.', attachments: [blob] });
-    est.ok = true; est.sha256 = sha; setProp_('CORREO_SEMANA', semana);
-    logAux_('CORREO_RESPALDO_OK', 'Copia semanal enviada a ' + dest + ' · SHA-256 ' + sha);
-  } catch (e) {
-    est.detalle = /permiso|permission|authoriz|autoriz/i.test(String(e)) ?
-      'falta autorizar el envío de correo en el proyecto Apps Script (procedimiento en el informe).' : String(e.message || e);
-    logAux_('CORREO_RESPALDO_ERROR', est.detalle);
-  }
-  setProp_('CORREO_ESTADO', JSON.stringify(est));
 }
 
 /* ---------- Alertas del sistema y recordatorios (un aviso por evento; nunca masivos) ---------- */

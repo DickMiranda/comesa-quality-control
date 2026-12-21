@@ -173,21 +173,6 @@ if esc:
     print("rápidas %s · verificaciones %s · completas %s · nuevas %s · pendientes de aviso %s · FCM error %s · horario %s" % (
         esc["rapidas"], esc["verificaciones"], esc["completas"], esc["nuevasDetectadas"], esc["pendientesAviso"], esc["fcmError"], esc["horario"]))
 
-rs, errr = get("respaldos")
-print("\n=== CENTRO DE RESPALDOS ===")
-if errr or not (rs or {}).get("ok"):
-    print("::warning::respaldos → %s" % (errr or "%s: %s" % ((rs or {}).get("code"), (rs or {}).get("message"))))
-else:
-    c = rs.get("carpeta") or {}
-    print("ubicación:", c.get("ubicacion"), "| organizada:", c.get("organizada"), "| propietario:", rs.get("propietario"))
-    print("disponibles en carpeta:", rs.get("disponibles"), "| registrados:", rs.get("registrados"), "(%s íntegros)" % rs.get("registradosOk"))
-    u = rs.get("ultimoOk") or {}
-    print("último íntegro:", u.get("fecha"), u.get("motivo"), "| tamaño:", u.get("tamanoBytes"), "| prueba restauración:", (rs.get("ultimaPruebaRestauracion") or {}).get("resultado"))
-    print("correo semanal:", (rs.get("correoSemanal") or {}).get("estado"), "| errores:", rs.get("errores"))
-if os.environ.get("VERIFICAR_RESPALDO") == "SI":
-    v, ev = get("verificarRespaldo")
-    print("verificación del último respaldo:", ev or json.dumps((v or {}).get("verificacion"), ensure_ascii=False)[:400])
-
 h, err = get("historial", limit="5")
 print("\nHistorial (últimas liberaciones desde la app):", "error " + err if err else len(h.get("items", [])))
 
