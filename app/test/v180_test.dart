@@ -194,7 +194,7 @@ void main() {
       // v1.8.2 · Un solo toque: sin «Confirmar registro» y las fotos se encolan ANTES de recargar la lista.
       expect(src.contains('Confirmar registro'), isFalse);
       expect(src.contains('confirmar: () async => mounted'), isTrue);
-      final iCola = src.indexOf('nFotos = await _encolarFotos(esc.idOperacion)'), iRec = src.indexOf('unawaited(appState.refresh(silent: true))');
+      final iCola = src.indexOf('nFotos = await _encolarFotos(esc.idOperacion)'), iRec = src.indexOf('unawaited(appState.sync.sincronizar(nueva: true))');
       expect(iCola > 0 && iRec > iCola, isTrue, reason: 'la cola arranca antes de la recarga completa');
       for (final d in ['registrada', 'registradaConAlerta', 'recuperada']) {
         expect(src.contains('r.desenlace == DesenlaceLiberacion.$d'), isTrue);

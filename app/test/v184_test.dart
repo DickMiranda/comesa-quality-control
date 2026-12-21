@@ -175,8 +175,15 @@ void main() {
     test('Liberar: GUARDAR → el backend confirma → fotos a la cola y envío inmediato; aviso con «IR A PENDIENTES»', () {
       final src = File('lib/screens/liberar.dart').readAsStringSync();
       final g = src.substring(src.indexOf('Future<void> _guardar()'), src.indexOf('Future<void> _mostrarDesenlace('));
-      expect(g.indexOf('_encolarFotos(esc.idOperacion)') < g.indexOf('appState.refresh(silent: true)'), isTrue,
+      // v1.9.0 · Flujo directo (solo para completar una operación interrumpida): fotos antes de la nueva sincronización.
+      expect(g.indexOf('_encolarFotos(esc.idOperacion)') < g.indexOf('appState.sync.sincronizar(nueva: true)'), isTrue,
           reason: 'no se espera a recargar la lista para iniciar la subida');
+      // v1.9.0 · Flujo normal asíncrono: fotos guardadas con la operación y enviadas SOLO tras la confirmación.
+      expect(g.contains('return _guardarAsincrono(lib, obs)'), isTrue);
+      final asin = src.substring(src.indexOf('Future<void> _guardarAsincrono('), src.indexOf('Future<void> _guardar()'));
+      expect(asin.contains('colaLiberaciones.encolar(op)'), isTrue);
+      expect(asin.contains("PlanificadorEvidencias.programar('lib-\$id')"), isTrue, reason: 'continúa aunque se cierre la app');
+      expect(asin.contains('popUntil((r) => r.isFirst)'), isTrue, reason: 'vuelve de inmediato a la lista');
       expect(g.contains('_t0 = DateTime.now()'), isTrue, reason: 'se mide desde el toque en GUARDAR');
       final aviso = src.substring(src.indexOf('void avisoFotografiasEnviandose('));
       expect(aviso.contains('FOTOGRAFÍAS ENVIÁNDOSE'), isTrue);
@@ -330,7 +337,7 @@ void main() {
     test('La app pide fresco=1 al verificar, y tras un rechazo del servidor relee el Excel', () {
       expect(File('lib/api.dart').readAsStringSync().contains("if (fresco) 'fresco': '1'"), isTrue);
       final st = File('lib/state.dart').readAsStringSync();
-      expect(st.contains('consultarFresco: (b) => api.getCambios(b, fresco: true)'), isTrue);
+      expect(st.contains('consultarFresco: (b) => api.getCambios(b, fresco: true'), isTrue);
       final g = st.substring(st.indexOf('Future<bool> obtenerDatosFrescos'));
       expect(g.substring(0, 900).contains('sincronizar(fresco: true)'), isTrue);
       final lib = File('lib/screens/liberar.dart').readAsStringSync();
@@ -358,10 +365,12 @@ void main() {
       final src = File('lib/screens/pendientes.dart').readAsStringSync();
       final it = src.substring(src.indexOf('class _Item extends StatelessWidget'));
       final cuerpo = it.substring(0, it.indexOf('\n}\n'));
-      for (final k in ["v('OT')", "v('CODIGO')", "v('UBICACION')", "v('SOLICITADO_POR')", "v('FECHA')", "v('HORA_SOL')", "RecuadroCantidad(cantidad: v('CANT')"]) {
+      // v1.9.0 · Se agregan la DESCRIPCIÓN (una línea) y el avance parcial (lib/obs) para leer mejor la pieza.
+      for (final k in ["v('OT')", "v('CODIGO')", "v('UBICACION')", "v('SOLICITADO_POR')", "v('FECHA')", "v('HORA_SOL')", "RecuadroCantidad(cantidad: v('CANT')",
+          "v('DESCRIPCION')", "v('CANT_LIB')"]) {
         expect(cuerpo.contains(k), isTrue, reason: k);
       }
-      for (final k in ["'DESCRIPCION'", "'CLIENTE'", 'textoHoraDetectado']) {
+      for (final k in ["'CLIENTE'", 'textoHoraDetectado']) {
         expect(cuerpo.contains(k), isFalse, reason: 'no se repite: $k');
       }
     });

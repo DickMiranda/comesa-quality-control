@@ -82,7 +82,11 @@ void main() {
     expect(n(agruparPorDia(l, hoyLima, d: d, proceso: 'fundicion')), 1);
     expect(n(agruparPorDia(l, hoyLima, d: d, cliente: 'C3')), 1);
     expect(n(agruparPorDia(l, hoyLima, d: d, texto: 'x3')), 1);
-    expect(n(agruparPorDia(l, hoyLima, d: d, texto: 'B')), 1);
+    // v1.9.0 · La búsqueda recorre TODOS los campos y exige todas las palabras (en cualquier orden).
+    expect(n(agruparPorDia(l, hoyLima, d: d, texto: 'x2')), 1);
+    expect(n(agruparPorDia(l, hoyLima, d: d, texto: 'c3 montaje')), 1);
+    expect(n(agruparPorDia(l, hoyLima, d: d, texto: 'fundición')), 1, reason: 'sin tildes');
+    expect(n(agruparPorDia(l, hoyLima, d: d, texto: 'montaje zzz')), 0);
   });
 
   test('fecha declarada estricta: vacía o inválida → null (no se inventa)', () {
