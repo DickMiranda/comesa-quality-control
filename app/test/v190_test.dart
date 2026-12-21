@@ -203,6 +203,18 @@ void main() {
       expect(c.rechazadaPara('R1'), isNotNull);
     });
 
+    test('backend anterior a 1.9.0: sin respuesta → «sin confirmar» (no se reintenta a ciegas)', () async {
+      final srv = ServidorSimulado()..guion.add('red_despues');
+      final c = nuevaCola(srv, Almacen())..reintentoSeguro = () => false;
+      await c.encolar(op('R1'));
+      await c.procesar();
+      final o = c.operaciones.single;
+      expect(o.estado, EstadoOp.rechazada);
+      expect(o.codigoRespuesta, 'SIN_CONFIRMAR');
+      await c.procesar();
+      expect(srv.llamadas, 1, reason: 'no se reenvía automáticamente');
+    });
+
     test('escritura interrumpida → INTERRUMPIDA (requiere decisión del inspector)', () async {
       final srv = ServidorSimulado()..guion.add('interrumpida');
       final c = nuevaCola(srv, Almacen());

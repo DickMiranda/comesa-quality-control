@@ -176,6 +176,9 @@ class ColaLiberaciones extends ChangeNotifier {
   Future<void> Function(OperacionLiberacion op)? alConfirmar;
   /// Se llama cuando el servidor rechaza o interrumpe una operación (avisar al inspector).
   void Function(OperacionLiberacion op)? alFallar;
+  /// El reintento automático tras «sin respuesta» solo es seguro si el backend reconoce el ID de operación (v1.9.0+).
+  /// Con un backend anterior, una operación sin respuesta queda «sin confirmar» para que el inspector la revise.
+  bool Function() reintentoSeguro = () => true;
 
   ColaLiberaciones({
     required this.enviar,
@@ -397,6 +400,12 @@ class ColaLiberaciones extends ChangeNotifier {
           ..estado = EstadoOp.rechazada
           ..codigoRespuesta = '${resp['code'] ?? ''}'
           ..mensaje = '${resp['message'] ?? ''}';
+      case ResultadoEnvio.reintentar when r == null && !reintentoSeguro():
+        cur
+          ..estado = EstadoOp.rechazada
+          ..codigoRespuesta = 'SIN_CONFIRMAR'
+          ..mensaje = 'El servidor no respondió y no se puede confirmar si quedó registrada. Revise la solicitud en la lista '
+              'antes de volver a registrarla. (${error.isEmpty ? 'sin respuesta' : error})';
       case ResultadoEnvio.reintentar:
         cur
           ..estado = EstadoOp.pendiente

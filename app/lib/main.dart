@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 
+import 'api.dart' show versionAlMenos;
 import 'cola_liberaciones.dart';
 import 'constantes.dart';
 import 'evidencias.dart';
@@ -29,7 +30,9 @@ final colaEvidencias = ColaEvidencias.dispositivo((lote, fotos) => appState.api.
 /// v1.9.0 · Cola persistente de liberaciones asíncronas (ID de operación del teléfono, idempotente en el servidor).
 final colaLiberaciones = ColaLiberaciones.dispositivo((cuerpo) => appState.api.enviarLiberacion(cuerpo))
   ..alConfirmar = _alConfirmarLiberacion
-  ..alFallar = _alFallarLiberacion;
+  ..alFallar = _alFallarLiberacion
+  // Reintento automático solo con backend 1.9.0+ (reconoce el ID de operación y responde «duplicado»).
+  ..reintentoSeguro = (() => versionAlMenos(appState.data?.version ?? '', '1.9.0'));
 final messengerKey = GlobalKey<ScaffoldMessengerState>();
 
 /// v1.9.0 · El servidor confirmó: se aplica la fila devuelta (la pieza sale de Pendientes sin esperar otra consulta),
