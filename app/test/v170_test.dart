@@ -2,7 +2,6 @@
 // apertura inmediata de la ventana de pendientes, números regionales y compatibilidad de lectura.
 import 'package:comesa_qc/api.dart' show versionAlMenos;
 import 'package:comesa_qc/models.dart';
-import 'package:comesa_qc/prefs.dart';
 import 'package:comesa_qc/procesos.dart';
 import 'package:comesa_qc/state.dart';
 import 'package:comesa_qc/sync.dart';

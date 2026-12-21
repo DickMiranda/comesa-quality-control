@@ -5,7 +5,6 @@ import 'package:url_launcher/url_launcher.dart';
 
 import '../constantes.dart';
 import '../main.dart';
-import '../prefs.dart';
 import '../state.dart';
 import '../theme.dart';
 import 'ajustes.dart';
