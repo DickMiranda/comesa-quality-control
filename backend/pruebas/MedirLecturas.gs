@@ -34,7 +34,7 @@ function md5_(s) {
 }
 function hashBloque_(filas2d, c0, c1) { return md5_(filas2d.map(function (r) { return r.slice(c0, c1 + 1).join('\u0001'); }).join('\u0002')); }
 function letra_(i) { return String.fromCharCode(65 + i); }
-function norm_(s) { return String(s == null ? '' : s).normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/[^A-Za-z0-9 ]/g, ' ').replace(/\s+/g, ' ').trim().toUpperCase(); }
+function norm_(s) { return String(s == null ? '' : s).normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^A-Za-z0-9 ]/g, ' ').replace(/\s+/g, ' ').trim().toUpperCase(); }
 function ahora_() { return Date.now(); }
 
 function abrir_() {
