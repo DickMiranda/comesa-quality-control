@@ -7,6 +7,7 @@ import 'api.dart';
 import 'arranque.dart';
 import 'cache_local.dart';
 import 'cambios_pcp.dart';
+import 'compat_backend.dart';
 import 'models.dart';
 import 'prefs.dart';
 import 'procesos.dart';
@@ -228,6 +229,8 @@ class AppState extends ChangeNotifier {
       });
 
   Future<void> _aplicarInterno(Map<String, dynamic> raw, bool filasCambiaron) async {
+    // v1.9.1 · La versión del backend se guarda siempre (la tarea de Android decide con ella si puede reintentar sola).
+    unawaited(guardarVersionBackend('${raw['backend'] ?? raw['version'] ?? ''}'));
     if (filasCambiaron || data == null) {
       // v1.5.1: las 2 764 solicitudes se construyen fuera del hilo de la interfaz.
       final nueva = await construirDatos(raw);

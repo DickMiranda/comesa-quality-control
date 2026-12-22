@@ -235,6 +235,13 @@ class ApiClient {
     };
   }
 
+  /// v1.9.1 · Versión del backend y hora del servidor (solo lectura; existe en 1.8.3 y 1.9.0).
+  Future<Map<String, dynamic>> ping() async {
+    final j = await _get({'action': 'ping'});
+    _check(j);
+    return j;
+  }
+
   /// v1.9.0 · Envío de la cola asíncrona: devuelve el JSON del backend tal cual (la cola lo clasifica).
   Future<Map<String, dynamic>> enviarLiberacion(Map<String, dynamic> cuerpo) =>
       _post(cuerpo, timeout: const Duration(seconds: 60));

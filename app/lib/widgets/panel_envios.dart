@@ -25,6 +25,7 @@ Color colorOperacion(OperacionLiberacion o) => switch (o.estado) {
       EstadoOp.confirmada => o.conAlerta ? const Color(0xFFB45309) : verdeComesa,
       EstadoOp.rechazada || EstadoOp.interrumpida => rojo,
       EstadoOp.pendiente when o.intentos > 0 => const Color(0xFFB45309),
+      EstadoOp.confirmando => const Color(0xFFB45309),
       _ => azulMedio,
     };
 
@@ -99,7 +100,7 @@ class FilaOperacion extends StatelessWidget {
     final detalle = [
       'Lib ${_cant(o.cantLiberada)}${o.cantObservada > 0 ? ' · Obs ${_cant(o.cantObservada)}' : ''}',
       if (o.fotosLib.length + o.fotosObs.length > 0) '${o.fotosLib.length + o.fotosObs.length} foto(s)',
-      if (o.requiereAtencion && o.mensaje.isNotEmpty) o.mensaje,
+      if ((o.requiereAtencion || o.estado == EstadoOp.confirmando) && o.mensaje.isNotEmpty) o.mensaje,
     ].join(' · ');
     return Container(
       key: ValueKey('op_${o.idOperacion}'),
@@ -111,7 +112,7 @@ class FilaOperacion extends StatelessWidget {
           child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
             Text('${o.ot}  ${o.codigo}', maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 13.5)),
             Text(etiquetaOperacion(o, DateTime.now()), style: TextStyle(color: col, fontWeight: FontWeight.w800, fontSize: 12)),
-            Text(detalle, maxLines: o.requiereAtencion ? 3 : 1, overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 11.5, color: suave)),
+            Text(detalle, maxLines: (o.requiereAtencion || o.estado == EstadoOp.confirmando) ? 3 : 1, overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 11.5, color: suave)),
           ]),
         ),
         if (o.estado == EstadoOp.rechazada) ...[
@@ -130,6 +131,9 @@ class FilaOperacion extends StatelessWidget {
             onPressed: () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => DetalleScreen(id: o.idRegistro, fila: o.fila))),
             child: const Text('REVISAR'),
           )
+        else if (o.estado == EstadoOp.confirmando)
+          // v1.9.1 · Sin «Descartar»: hasta saber si el servidor escribió, la operación y sus fotos se conservan.
+          TextButton(onPressed: () => colaLiberaciones.reintentar(o.idOperacion), child: const Text('VERIFICAR'))
         else if (o.estado == EstadoOp.pendiente && o.intentos > 0)
           TextButton(onPressed: () => colaLiberaciones.reintentar(o.idOperacion), child: const Text('REINTENTAR'))
         else if (o.estado == EstadoOp.confirmada)

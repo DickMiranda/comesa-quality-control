@@ -58,7 +58,16 @@ class _LiberarScreenState extends State<LiberarScreen> {
     final ult = appState.prefs.inspectorActivo ?? appState.ultimoInspector;   // v1.4.0: inspector activo del teléfono
     if (ult != null && d.config.inspectores.contains(ult)) _inspector = ult;
     // v1.9.0 · Si la liberación anterior de esta solicitud fue rechazada, sus fotos se recuperan en el formulario.
-    _previa = colaLiberaciones.rechazadaPara(s.id);
+    // v1.9.1 · También las de una operación INTERRUMPIDA: sus fotos se conservan hasta completarla, y el formulario
+    // parte de lo que el inspector registró (cantidades y NOTA), de modo que al completarla la nota OBS se escriba.
+    final interr = colaLiberaciones.interrumpidaPara(s.id);
+    _previa = interr ?? colaLiberaciones.rechazadaPara(s.id);
+    if (interr != null) {
+      _lib.text = fmtNum(interr.cantLiberada);
+      _obs.text = fmtNum(interr.cantObservada);
+      final nota = '${interr.cuerpo['observacion'] ?? ''}'.trim();
+      if (nota.isNotEmpty) _nota.text = nota;
+    }
     if (_previa != null) unawaited(_cargarFotosPrevias(_previa!));
   }
 
@@ -269,7 +278,7 @@ class _LiberarScreenState extends State<LiberarScreen> {
       }
       if (r.envios > 0) unawaited(appState.sync.sincronizar(nueva: true));
       if (r.desenlace == DesenlaceLiberacion.recuperada || r.desenlace == DesenlaceLiberacion.registrada) {
-        unawaited(colaLiberaciones.descartar(interrumpida.idOperacion, borrarFotos: false));
+        unawaited(colaLiberaciones.descartar(interrumpida.idOperacion, borrarFotos: false, trasRecuperar: true));
       }
       if (!mounted) return;
       await _mostrarDesenlace(r, nFotos);

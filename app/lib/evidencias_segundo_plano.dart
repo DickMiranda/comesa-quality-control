@@ -56,7 +56,8 @@ Future<bool> ejecutarLiberacionesSegundoPlano(
         ColaEvidencias.dispositivo((l, f) async => (await cliente()).subirEvidencias(
             idOperacion: l.idOperacion, idRegistro: l.idRegistro, tipo: l.tipo, fotosBase64: f, subidoPor: l.subidoPor, enlaceExcel: l.enlaceExcel));
     late final ColaLiberaciones c;
-    c = cola ?? ColaLiberaciones.dispositivo((cuerpo) async => (await cliente()).enviarLiberacion(cuerpo));
+    // v1.9.1 · Misma fábrica y misma protección de compatibilidad que la app abierta (antes aquí el reintento era siempre «seguro»).
+    c = cola ?? crearColaLiberaciones(cliente);
     c.alConfirmar = (op) async {
       await encolarFotosConfirmadas(op, ev, c);
       await (avisar ?? avisarLiberacion)(op);
@@ -82,7 +83,9 @@ Future<void> avisarLiberacion(OperacionLiberacion op) async {
     final ok = op.estado == EstadoOp.confirmada;
     await n.show(
       9300 + (op.idOperacion.hashCode & 0x3ff),
-      ok ? '✅ Liberación confirmada' : '⚠️ Liberación NO registrada',
+      ok
+          ? '✅ Liberación confirmada'
+          : (op.estado == EstadoOp.interrumpida ? '⚠️ Liberación A MEDIAS: revísela' : '⚠️ Liberación NO registrada'),
       'COD ${op.codigo} · OT ${op.ot}${ok ? (op.estadoQc.isEmpty ? '' : ' · ${op.estadoQc}') : ' · ${op.mensaje}'}',
       NotificationDetails(
           android: AndroidNotificationDetails(_canalLiberaciones.id, _canalLiberaciones.name,

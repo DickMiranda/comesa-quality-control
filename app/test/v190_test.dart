@@ -45,12 +45,14 @@ class Almacen {
   String? json;
 }
 
+/// v1.9.1 · Esta suite simula un backend 1.9.0 (idempotente): el reintento automático es seguro. La cola ya no lo supone
+/// por defecto (sin saber la versión del backend no reenvía a ciegas); las pruebas con 1.8.3 están en v191_test.dart.
 ColaLiberaciones nuevaCola(ServidorSimulado srv, Almacen alm, {DateTime Function()? reloj}) => ColaLiberaciones(
       enviar: srv.enviar,
       guardarEstado: (j) async => alm.json = j,
       cargarEstado: () async => alm.json,
       reloj: reloj,
-    );
+    )..backendIdempotente = (() async => true);
 
 OperacionLiberacion op(String reg, {String? id, List<String> fotos = const []}) => OperacionLiberacion(
       idOperacion: id ?? uuidV4(),
@@ -203,16 +205,17 @@ void main() {
       expect(c.rechazadaPara('R1'), isNotNull);
     });
 
-    test('backend anterior a 1.9.0: sin respuesta → «sin confirmar» (no se reintenta a ciegas)', () async {
+    test('backend anterior a 1.9.0: sin respuesta → PENDIENTE DE CONFIRMACIÓN (no «No registrada», no se reenvía a ciegas)', () async {
       final srv = ServidorSimulado()..guion.add('red_despues');
-      final c = nuevaCola(srv, Almacen())..reintentoSeguro = () => false;
+      final c = nuevaCola(srv, Almacen())..backendIdempotente = (() async => false);
       await c.encolar(op('R1'));
       await c.procesar();
       final o = c.operaciones.single;
-      expect(o.estado, EstadoOp.rechazada);
-      expect(o.codigoRespuesta, 'SIN_CONFIRMAR');
-      await c.procesar();
-      expect(srv.llamadas, 1, reason: 'no se reenvía automáticamente');
+      expect(o.estado, EstadoOp.confirmando);
+      expect(o.estado, isNot(EstadoOp.rechazada));
+      expect(o.descartable, isFalse);
+      await c.procesar(forzar: true);
+      expect(srv.llamadas, 1, reason: 'no se reenvía automáticamente sin poder verificar el HISTORIAL');
     });
 
     test('escritura interrumpida → INTERRUMPIDA (requiere decisión del inspector)', () async {

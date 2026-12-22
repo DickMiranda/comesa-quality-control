@@ -2,7 +2,6 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 
-import 'api.dart' show versionAlMenos;
 import 'cola_liberaciones.dart';
 import 'constantes.dart';
 import 'evidencias.dart';
@@ -28,11 +27,11 @@ final appState = AppState();
 final colaEvidencias = ColaEvidencias.dispositivo((lote, fotos) => appState.api.subirEvidencias(
     idOperacion: lote.idOperacion, idRegistro: lote.idRegistro, tipo: lote.tipo, fotosBase64: fotos, subidoPor: lote.subidoPor, enlaceExcel: lote.enlaceExcel));
 /// v1.9.0 · Cola persistente de liberaciones asíncronas (ID de operación del teléfono, idempotente en el servidor).
-final colaLiberaciones = ColaLiberaciones.dispositivo((cuerpo) => appState.api.enviarLiberacion(cuerpo))
+/// v1.9.1 · Se arma con la MISMA fábrica que usa la tarea de Android (crearColaLiberaciones): reintento automático solo
+/// con backend 1.9.0+; con 1.8.3 o versión desconocida, conciliación con el HISTORIAL antes de reenviar.
+final colaLiberaciones = crearColaLiberaciones(() async => appState.api)
   ..alConfirmar = _alConfirmarLiberacion
-  ..alFallar = _alFallarLiberacion
-  // Reintento automático solo con backend 1.9.0+ (reconoce el ID de operación y responde «duplicado»).
-  ..reintentoSeguro = (() => versionAlMenos(appState.data?.version ?? '', '1.9.0'));
+  ..alFallar = _alFallarLiberacion;
 final messengerKey = GlobalKey<ScaffoldMessengerState>();
 
 /// v1.9.0 · El servidor confirmó: se aplica la fila devuelta (la pieza sale de Pendientes sin esperar otra consulta),
@@ -65,7 +64,10 @@ void _alFallarLiberacion(OperacionLiberacion op) {
   messengerKey.currentState?.showSnackBar(SnackBar(
     backgroundColor: rojo,
     duration: const Duration(seconds: 8),
-    content: Text('NO se registró · COD ${op.codigo} · OT ${op.ot}: ${op.mensaje}',
+    content: Text(
+        op.estado == EstadoOp.interrumpida
+            ? 'Quedó A MEDIAS en el Excel · COD ${op.codigo} · OT ${op.ot}: ${op.mensaje}'
+            : 'NO se registró · COD ${op.codigo} · OT ${op.ot}: ${op.mensaje}',
         style: const TextStyle(color: Colors.white, fontWeight: FontWeight.w700)),
     action: SnackBarAction(
         label: 'VER',
