@@ -363,21 +363,29 @@ class ColaLiberaciones extends ChangeNotifier {
   Future<int> procesar({bool forzar = false, int simultaneos = 3}) async {
     if (_procesando) return 0;
     _procesando = true;
+    _omitidoPorRed = false;
     notifyListeners();
     var hechas = 0;
     try {
       await cargar();
-      final cola = _todas.where((o) => o.pendienteEn(ahora())).map((o) => o.idOperacion).toList();
+      // Solo las que ya les toca (respetan su espera): así no se consulta el servidor en cada tic del temporizador.
+      final cola = _todas
+          .where((o) => o.pendienteEn(ahora()) && (forzar || o.proximoIntento == null || !o.proximoIntento!.isAfter(ahora())))
+          .map((o) => o.idOperacion)
+          .toList();
       // v1.9.1 · Una sola vez por pasada: se vuelve a leer la versión del backend (pudo cambiar: despliegue o reversión).
+      var servidorAlcanzable = true;
       if (cola.isNotEmpty && refrescarBackend != null) {
         try {
           await refrescarBackend!();
-        } catch (_) {/* sin red: se usa la última versión guardada */}
+        } catch (_) {
+          servidorAlcanzable = false; // sin red: se usa la última versión guardada
+        }
       }
       Future<void> trabajador() async {
         while (cola.isNotEmpty) {
           final id = cola.removeAt(0);
-          if (await _enviarUna(id, forzar)) hechas++;
+          if (await _enviarUna(id, forzar, servidorAlcanzable: servidorAlcanzable)) hechas++;
         }
       }
       await Future.wait([for (var i = 0; i < simultaneos; i++) trabajador()]);
@@ -386,13 +394,14 @@ class ColaLiberaciones extends ChangeNotifier {
       notifyListeners();
     }
     // Lo que llegó mientras se procesaba (otra liberación guardada en ese lapso) se envía enseguida.
-    if (_todas.any((o) => o.estado == EstadoOp.pendiente && (o.proximoIntento == null || !o.proximoIntento!.isAfter(ahora())))) {
+    if (!_omitidoPorRed && _todas.any((o) => o.estado == EstadoOp.pendiente && (o.proximoIntento == null || !o.proximoIntento!.isAfter(ahora())))) {
       hechas += await procesar(forzar: forzar, simultaneos: simultaneos);
     }
     return hechas;
   }
 
   final Set<String> _registrosEnvio = {};
+  bool _omitidoPorRed = false;
 
   /// IDs internos del servidor ya asignados a OTRAS operaciones (para que una fila del HISTORIAL no se atribuya a dos).
   Set<String> _reclamadosPorOtras(String idOperacion) => {
@@ -500,7 +509,7 @@ class ColaLiberaciones extends ChangeNotifier {
     }
   }
 
-  Future<bool> _enviarUna(String id, bool forzar) async {
+  Future<bool> _enviarUna(String id, bool forzar, {bool servidorAlcanzable = true}) async {
     await cargar();
     final i = _todas.indexWhere((x) => x.idOperacion == id);
     if (i < 0) return false;
@@ -511,6 +520,12 @@ class ColaLiberaciones extends ChangeNotifier {
     if (!forzar && o.proximoIntento != null && o.proximoIntento!.isAfter(ahora())) return false;
     if (_registrosEnvio.contains(o.idRegistro)) return false;
     final idem = await backendIdempotente();
+    // v1.9.1 · Con un backend que no reconoce el ID, no se envía si ni el `ping` respondió: sin red el envío no puede llegar
+    // y, si fallara, crearía una duda innecesaria (esperar a conciliar). La operación sigue «en cola», sin intento registrado.
+    if (!servidorAlcanzable && !idem && o.estado == EstadoOp.pendiente) {
+      _omitidoPorRed = true;
+      return false;
+    }
 
     // v1.9.1 · Una reserva vencida («enviando») es de un ejecutor que se detuvo A MITAD del envío (app cerrada, teléfono
     // reiniciado): la petición pudo llegar al servidor. Es una DUDA, igual que un envío sin respuesta.

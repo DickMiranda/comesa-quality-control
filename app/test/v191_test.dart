@@ -521,6 +521,52 @@ void main() {
       expect(b.llamadas, 2, reason: 'ninguna se reenvió');
     });
   });
+
+  group('11 · Sin red y consultas innecesarias', () {
+    test('backend 1.8.3 y el ping falla: la operación NO se envía (queda en cola) y no genera duda', () async {
+      final r = Reloj(), b = Backend(idempotente: false, reloj: r.ahora);
+      var pings = 0;
+      final c = colaCon(b, Almacen(), r)
+        ..refrescarBackend = (() async {
+          pings++;
+          throw TimeoutException('sin red');
+        });
+      await c.encolar(nuevaOp(b, 'R1'));
+      await c.procesar();
+      expect(pings, 1, reason: 'sin recursión infinita');
+      expect(b.llamadas, 0);
+      expect(c.operaciones.single.estado, EstadoOp.pendiente);
+      expect(c.operaciones.single.dudosa, isFalse);
+      c.refrescarBackend = () async {}; // vuelve la red
+      await c.procesar();
+      expect(c.operaciones.single.estado, EstadoOp.confirmada);
+      expect(b.llamadas, 1);
+    });
+
+    test('backend 1.9.0 con el ping caído: sí se intenta (el reintento es seguro)', () async {
+      final r = Reloj(), b = Backend(idempotente: true, reloj: r.ahora);
+      final c = colaCon(b, Almacen(), r)..refrescarBackend = (() async => throw TimeoutException('ping caído'));
+      await c.encolar(nuevaOp(b, 'R1'));
+      await c.procesar();
+      expect(c.operaciones.single.estado, EstadoOp.confirmada);
+    });
+
+    test('no se consulta el servidor (ping) en cada tic: solo cuando hay algo que ya toca enviar', () async {
+      final r = Reloj(), b = Backend(idempotente: true, reloj: r.ahora)..guion.add('perder_antes');
+      var pings = 0;
+      final c = colaCon(b, Almacen(), r)..refrescarBackend = (() async => pings++);
+      await c.encolar(nuevaOp(b, 'R1'));
+      await c.procesar();
+      expect(pings, 1);
+      await c.procesar(); // la operación espera su reintento (5 s): nada vence todavía
+      await c.procesar();
+      expect(pings, 1);
+      r.avanzar(const Duration(seconds: 6));
+      await c.procesar();
+      expect(pings, 2);
+      expect(c.operaciones.single.estado, EstadoOp.confirmada);
+    });
+  });
 }
 
 /// Cola «recién arrancada» tras reiniciar el teléfono: instancia nueva, mismo almacenamiento.
