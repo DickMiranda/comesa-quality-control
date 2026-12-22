@@ -89,7 +89,10 @@ jobs:
           VERSION=$(grep -E '^version:' app/pubspec.yaml | sed -E 's/version:[[:space:]]*([0-9.]+).*/\1/')
           [ "$ETIQUETA" = "v$VERSION" ] || { echo "::error::La etiqueta $ETIQUETA no coincide con la versión del pubspec (v$VERSION)"; exit 1; }
           [ -n "$CERT_FIJO" ] || { echo "::error::Defina la variable CERT_SHA256: toda Release exige huella de firma fija"; exit 1; }
-          if gh api "repos/$GH_REPO/releases" --paginate --jq '.[].tag_name' | grep -qx "$ETIQUETA"; then
+          # Se captura la lista completa ANTES de buscar: sin tubería no hay SIGPIPE, y si la API falla se aborta (falla cerrada).
+          TAGS=$(gh api "repos/$GH_REPO/releases" --paginate --jq '.[].tag_name') \
+            || { echo "::error::No se pudo consultar las Releases existentes (permisos o red). No se compila para publicar."; exit 1; }
+          if grep -qxF -- "$ETIQUETA" <<< "$TAGS"; then
             echo "::error::Ya existe una Release $ETIQUETA. Las Releases no se sobrescriben."; exit 1
           fi
           echo "Petición válida: $ETIQUETA (versión $VERSION, build ${{ github.run_number }})"
