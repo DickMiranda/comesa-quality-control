@@ -30,13 +30,24 @@ class AppConfig {
   Future<void> load() async {
     final p = await SharedPreferences.getInstance();
     url = p.getString('backend_url') ?? _defUrl;
-    key = p.getString('app_key') ?? _defKey;
+    key = claveVigente(guardada: p.getString('app_key'), compilada: _defKey, ultimaCompilada: p.getString('app_key_compilada'));
+    if (_defKey.isNotEmpty && p.getString('app_key_compilada') != _defKey) {
+      if (p.containsKey('app_key')) await p.setString('app_key', key);
+      await p.setString('app_key_compilada', _defKey);
+    }
     instalacion = p.getString('instalacion_id') ?? '';
     if (instalacion.isEmpty) {
       final r = Random.secure();
       instalacion = List.generate(16, (_) => r.nextInt(256).toRadixString(16).padLeft(2, '0')).join();
       await p.setString('instalacion_id', instalacion);
     }
+  }
+
+  /// v1.9.1 · Cambio de clave: al instalar un APK compilado con una clave distinta, manda la del APK aunque el teléfono
+  /// tuviera otra guardada (si no, seguiría usando la anterior y dejaría de funcionar al revocarla).
+  static String claveVigente({String? guardada, required String compilada, String? ultimaCompilada}) {
+    if (guardada == null || guardada.isEmpty) return compilada;
+    return compilada.isNotEmpty && compilada != ultimaCompilada ? compilada : guardada;
   }
 
   Future<void> save(String newUrl, String newKey) async {
@@ -119,15 +130,15 @@ class ApiClient {
   ///
   /// v1.9.0 · [hashes] = huellas {clave: h} de las filas que el teléfono YA tiene. Si la instantánea del servidor expiró
   /// (6 h), el backend calcula el delta con ellas en vez de reenviar las ~3 300 filas. Solo viajan por POST.
-  Future<Map<String, dynamic>> getCambios(String? base, {bool fresco = false, Map<String, String>? hashes}) async {
+  Future<Map<String, dynamic>> getCambios(String? base, {bool fresco = false, bool rapido = false, Map<String, String>? hashes}) async {
     final c = _clienteParaSync();
     try {
       final Map<String, dynamic> j;
       if (hashes != null && hashes.isNotEmpty && cfg.configurado) {   // POST: backend 1.7+ (producción: 1.8.3+)
-        j = await _post({'action': 'cambios', 'base': base ?? '', if (fresco) 'fresco': '1', 'hashes': hashes}, cliente: c);
+        j = await _post({'action': 'cambios', 'base': base ?? '', if (fresco) 'fresco': '1', if (rapido) 'rapido': '1', 'hashes': hashes}, cliente: c);
         _notarVersion(j);
       } else {
-        j = await _get({'action': 'cambios', 'base': base ?? '', if (fresco) 'fresco': '1'}, cliente: c);
+        j = await _get({'action': 'cambios', 'base': base ?? '', if (fresco) 'fresco': '1', if (rapido) 'rapido': '1'}, cliente: c);
       }
       if (j['ok'] != true && j['code'] == 'ACCION_DESCONOCIDA') {
         return await _get({'action': 'data'}, cliente: c);

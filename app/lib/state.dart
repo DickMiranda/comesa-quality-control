@@ -46,6 +46,7 @@ class AppState extends ChangeNotifier {
   late final SyncEngine sync = SyncEngine(
     consultar: (b) => api.getCambios(b, hashes: _hashesSiConviene(b)),
     consultarFresco: (b) => api.getCambios(b, fresco: true, hashes: _hashesSiConviene(b)),
+    consultarRapido: (b) => api.getCambios(b, rapido: true, hashes: _hashesSiConviene(b)),
     alAplicar: _alAplicar,
     cancelar: api.cancelarSincronizacion,
     alCambiar: notifyListeners,
@@ -243,10 +244,10 @@ class AppState extends ChangeNotifier {
       }
       data = nueva;
       unawaited(cacheLocal.guardar(raw));
-      _guardarConfirmacion(forzar: true);
+      if (!sync.aplicandoPreliminar) _guardarConfirmacion(forzar: true);
     } else {
       data!.liberacionesHoy = ((raw['resumen'] as Map?)?['liberacionesHoy'] as num?)?.toInt() ?? data!.liberacionesHoy;
-      _guardarConfirmacion();
+      if (!sync.aplicandoPreliminar) _guardarConfirmacion();
     }
     desdeCache = false;
   }

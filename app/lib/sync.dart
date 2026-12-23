@@ -94,6 +94,7 @@ class SyncEngine {
   SyncEngine({
     required this.consultar,
     this.consultarFresco,
+    this.consultarRapido,
     required this.alAplicar,
     this.cancelar,
     this.alCambiar,
@@ -109,6 +110,14 @@ class SyncEngine {
   /// v1.8.4 · Consulta que lee el Excel en el momento (sin la respuesta «sin cambios» compartida entre teléfonos).
   /// Se usa para la verificación obligatoria antes de liberar.
   final Consulta? consultarFresco;
+  /// v1.9.1 · Respuesta inmediata al abrir: la última lectura que hizo el servidor (segundos en vez de esperar el Excel).
+  /// Es PRELIMINAR: se muestra con su hora y NO cuenta como sincronización; enseguida se hace la consulta normal.
+  final Consulta? consultarRapido;
+  static const rapidaTras = Duration(minutes: 2);
+  /// Hora (servidor) de los datos preliminares en pantalla mientras se confirman; null si no hay.
+  String? preliminarEn;
+  /// true mientras se aplican datos preliminares (no se guarda como «confirmado»).
+  bool aplicandoPreliminar = false;
   bool _pedidoFresco = false;
   /// Aplica los datos recibidos. v1.5.1: puede ser asíncrono (los datos se construyen fuera del
   /// hilo de la interfaz); la sincronización se da por confirmada SOLO cuando termina.
@@ -215,6 +224,25 @@ class SyncEngine {
     _timer = Timer(d, () => unawaited(sincronizar()));
   }
 
+  Future<void> _aplicarPreliminar(Map<String, dynamic> r) async {
+    final leido = '${r['leidoEn'] ?? ''}', mia = '${raw?['serverTime'] ?? ''}';
+    // Nunca se retrocede: si el teléfono ya tiene datos posteriores a esa lectura, se conservan.
+    if (raw != null && r['datosVersion'] != raw!['datosVersion'] && leido.compareTo(mia) < 0) return;
+    final (nuevo, cambiaron) = aplicarRespuesta(raw, r);
+    nuevo
+      ..remove('preliminar')
+      ..remove('leidoEn');
+    aplicandoPreliminar = true;
+    try {
+      await alAplicar(nuevo, cambiaron);
+    } finally {
+      aplicandoPreliminar = false;
+    }
+    raw = nuevo;
+    preliminarEn = leido;
+    alCambiar?.call();
+  }
+
   Future<void> _ejecutar() async {
     _timer?.cancel();
     sincronizando = true;
@@ -225,8 +253,19 @@ class SyncEngine {
       inicioEnCurso = inicio;
       final fresco = _pedidoFresco && consultarFresco != null;
       _pedidoFresco = false;
-      final r = await (fresco ? consultarFresco! : consultar)(raw?['datosVersion'] as String?);
-      consultas++;
+      Map<String, dynamic>? r;
+      if (!fresco && consultarRapido != null && (ultimaOk == null || inicio.difference(ultimaOk!) > rapidaTras)) {
+        r = await consultarRapido!(raw?['datosVersion'] as String?);
+        consultas++;
+        if (r['ok'] == true && r['preliminar'] == true) {
+          await _aplicarPreliminar(r);
+          r = null; // falta la confirmación con el Excel
+        }
+      }
+      if (r == null) {
+        r = await (fresco ? consultarFresco! : consultar)(raw?['datosVersion'] as String?);
+        consultas++;
+      }
       if (r['ok'] != true) throw ApiException('${r['code'] ?? 'ERROR'}', '${r['message'] ?? 'Error del servidor'}');
       final (nuevo, cambiaron) = aplicarRespuesta(raw, r);
       // v1.5.1: primero se aplican los datos; solo después se marcan como confirmados
@@ -240,6 +279,7 @@ class SyncEngine {
       estado = EstadoConexion.enLinea;
       ultimaOk = reloj();
       inicioUltimaOk = inicio;
+      preliminarEn = null;
       alTerminar?.call(true, completo: r['filas'] is List);
       // Si el delta no correspondía a nuestra versión, pedir la completa enseguida.
       _programar(nuevo['datosVersion'] == null ? esperaInicial : intervalo);

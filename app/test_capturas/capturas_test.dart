@@ -280,6 +280,22 @@ void main() {
     await capturar(t, '16_v170_ventana_pendientes_actualizando');
   });
 
+  testWidgets('v1.9.1 · Ventana de pendientes con letra grande, datos preliminares del servidor', (t) async {
+    await preparar(t, confirmado: false);
+    appState.sync
+      ..sincronizando = true
+      ..preliminarEn = '2026-12-23T08:38:05';
+    addTearDown(() => appState.sync
+      ..sincronizando = false
+      ..preliminarEn = null);
+    t.platformDispatcher.textScaleFactorTestValue = 1.3;
+    addTearDown(t.platformDispatcher.clearTextScaleFactorTestValue);
+    await t.pumpWidget(app(Scaffold(body: ResumenPendientesDialog(onVerPendientes: () {}))));
+    expect(find.byType(LinearProgressIndicator), findsNothing);
+    expect(find.textContaining('Datos del servidor de las 08:38'), findsOneWidget);
+    await capturar(t, '16b_v191_ventana_pendientes_preliminar');
+  });
+
   testWidgets('v1.7 · Liberaciones con filtro de áreas (OT · COD)', (t) async {
     await preparar(t, confirmado: true);
     await t.pumpWidget(app(SolicitudesScreen(titulo: 'Liberaciones', inicial: Filtro(), enTab: true)));

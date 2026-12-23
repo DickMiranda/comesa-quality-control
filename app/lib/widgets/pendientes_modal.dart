@@ -122,7 +122,8 @@ class ResumenPendientesDialog extends StatelessWidget {
             final lista = todas.where((x) => sel.contains(x.$1.area)).toList();
             return Column(mainAxisSize: MainAxisSize.min, children: [
               _Cabecera(total: modo == ModoResumen.conPendientes ? lista.length : null),
-              if (appState.loading) const LinearProgressIndicator(minHeight: 2),
+              // v1.9.1: con datos del servidor en pantalla no hay nada que esperar: la confirmación va por detrás.
+              if (appState.loading && appState.sync.preliminarEn == null) const LinearProgressIndicator(minHeight: 2),
               _EstadoDatos(modo: modo),
               if (modo == ModoResumen.conPendientes)
                 FiltroAreasBar(
@@ -158,18 +159,18 @@ class ResumenPendientesDialog extends StatelessWidget {
                 child: Row(children: [
                   Expanded(
                     child: OutlinedButton(
-                      style: OutlinedButton.styleFrom(minimumSize: const Size.fromHeight(48)),
+                      style: OutlinedButton.styleFrom(minimumSize: const Size.fromHeight(48), padding: const EdgeInsets.symmetric(horizontal: 8)),
                       onPressed: () => Navigator.of(context).pop(),
-                      child: const Text('CERRAR'),
+                      child: const FittedBox(fit: BoxFit.scaleDown, child: Text('CERRAR', maxLines: 1, softWrap: false)),
                     ),
                   ),
                   const SizedBox(width: 10),
                   Expanded(
                     flex: 2,
                     child: FilledButton.icon(
-                      style: FilledButton.styleFrom(minimumSize: const Size.fromHeight(48)),
+                      style: FilledButton.styleFrom(minimumSize: const Size.fromHeight(48), padding: const EdgeInsets.symmetric(horizontal: 10)),
                       icon: const Icon(Icons.pending_actions),
-                      label: const Text('Ver solicitudes pendientes', overflow: TextOverflow.ellipsis),
+                      label: const FittedBox(fit: BoxFit.scaleDown, child: Text('Ver pendientes', maxLines: 1, softWrap: false)),
                       onPressed: () {
                         Navigator.of(context).pop();
                         onVerPendientes();
@@ -201,6 +202,7 @@ class _Cabecera extends StatelessWidget {
             child: TituloAjustado('Pendientes de liberación',
                 estilo: TextStyle(color: Colors.white, fontWeight: FontWeight.w800, fontSize: 16)),
           ),
+          if (total != null) const SizedBox(width: 8),
           if (total != null)
             Container(
               padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
@@ -228,7 +230,9 @@ class _EstadoDatos extends StatelessWidget {
     // v1.5.1: se distingue «sincronizando» de «sin conexión» y se muestra la fecha y hora de los
     // datos guardados. Nunca se presenta como actualizado algo que el servidor no confirmó.
     final String txt;
-    if (enLinea) {
+    if (s.sincronizando && s.preliminarEn != null) {
+      txt = texto;
+    } else if (enLinea) {
       txt = 'Datos del servidor de producción · ${texto.replaceFirst('En línea · ', '')}';
     } else if (s.ultimaOk != null) {
       txt = 'Sin conexión · última sincronización ${horaCorta(s.ultimaOk!)}';

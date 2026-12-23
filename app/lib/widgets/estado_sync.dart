@@ -14,6 +14,9 @@ String horaCorta(DateTime d) => '${two(d.hour)}:${two(d.minute)}:${two(d.second)
 String fechaHoraDatos(DateTime? d) =>
     d == null ? 'no registrada' : '${two(d.day)}/${two(d.month)} ${two(d.hour)}:${two(d.minute)}';
 
+/// v1.9.1 · «2026-12-23T08:38:05» (hora de Lima) → «08:38».
+String horaLectura(String iso) => iso.length >= 16 ? iso.substring(11, 16) : iso;
+
 /// Texto y color del estado de conexión (sin errores rojos por cortes momentáneos).
 /// v1.5.1: los datos guardados en el teléfono se rotulan «sin confirmar» con su fecha y hora
 /// hasta que el servidor responde; nunca se presentan como recién sincronizados.
@@ -24,6 +27,7 @@ String fechaHoraDatos(DateTime? d) =>
   if (s.estado == EstadoConexion.error) return (Icons.error_outline, rojo, 'Requiere atención');
   if (a.cargandoCache && a.data == null) return (Icons.hourglass_top, Colors.blueGrey, 'Cargando datos guardados…');
   if (s.sincronizando && s.estado != EstadoConexion.sinConexion) {
+    if (s.preliminarEn != null) return (Icons.cloud_sync, const Color(0xFF0288D1), 'Datos del servidor de las ${horaLectura(s.preliminarEn!)} · confirmando con el Excel');
     if (ult != null) return (Icons.sync, const Color(0xFF0288D1), 'Sincronizando · última sincronización $ult');
     return a.data != null
         ? (Icons.sync, ambar, '$guardados · sincronizando…')
@@ -144,6 +148,7 @@ class AvisoConexion extends StatelessWidget {
         // (no depende de la preferencia de avisos): nunca se presentan como actualizados.
         if (appState.datosSinConfirmar) {
           final (_, _, texto) = descripcionEstado(appState);
+          if (s.preliminarEn != null && s.sincronizando) return _barra(Icons.cloud_sync, const Color(0xFF0288D1), '$texto.');
           return _barra(Icons.history, ambar,
               '${texto.replaceFirst(RegExp(r'…$'), '')}. Las cifras pueden no estar al día hasta que el servidor responda.');
         }
