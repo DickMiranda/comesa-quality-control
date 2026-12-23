@@ -11,6 +11,7 @@ const kExcelOficialUrl = 'https://docs.google.com/spreadsheets/d/$kExcelOficialI
 
 /// Novedades que se muestran una vez tras actualizar.
 const kNovedades = [
+  'Inicio renovado: pendientes con las de 24 h o más, las tres que más esperan (un toque abre la solicitud) y cifras del día.',
   'Apertura más rápida: al entrar se muestran enseguida los últimos datos del servidor, con su hora, y se confirman con el Excel sin hacerlo esperar.',
   'Liberación inmediata: al pulsar GUARDAR el formulario se cierra al instante y la pieza sale de Pendientes; '
       'queda LIBERADA cuando el servidor lo confirma (aviso verde). Sin señal, se reintenta sola sin duplicar.',

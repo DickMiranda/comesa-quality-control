@@ -350,6 +350,15 @@ void main() {
         home: home,
       );
 
+  testWidgets('v1.9.1 · Inicio (tema oscuro) y acceso a pendientes', (t) async {
+    await preparar(t, confirmado: false);
+    var ido = 0;
+    await t.pumpWidget(appOscuro(DashboardScreen(onIrSolicitudes: () {}, onIrPendientes: () => ido++)));
+    await capturar(t, '44_v191_inicio_oscuro');
+    await t.tap(find.byKey(const ValueKey('inicio_pendientes')));
+    expect(ido, 1);
+  });
+
   testWidgets('v1.8.4 · Pendientes compacto (tema claro)', (t) async {
     await preparar(t, confirmado: true, tamano: const Size(824, 1600), ppp: 2.0);
     appState.prefs.areasPendientes = {for (final a in areas) a.clave};

@@ -48,7 +48,7 @@ for i in range(N):
         if j.get("ok"):
             confirma.append(dt)
         else:
-            errores += 1
+            errores += 1; print("  error en la confirmación: %s a los %.1f s" % (j.get("code"), dt))
     base = j.get("datosVersion") or base
     print("  apertura %d: datos en pantalla %.2f s%s · lectura en servidor %s ms" % (
         i + 1, muestra[-1], " · confirmado con el Excel %.2f s después" % confirma[-1] if confirma else "", j.get("msLectura", "-")))
