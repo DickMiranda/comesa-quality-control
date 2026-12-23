@@ -160,7 +160,7 @@ jobs:
       - name: Pruebas
         run: |
           mkdir -p "$RUNNER_TEMP/informe"
-          flutter test 2>&1 | tee "$RUNNER_TEMP/informe/pruebas.log"
+          flutter test --reporter expanded 2>&1 | tee "$RUNNER_TEMP/informe/pruebas.log"
 
       # versionCode = número de ejecución: siempre creciente, para que Android acepte la actualización.
       - name: Compilar APK release (firma de producción)
