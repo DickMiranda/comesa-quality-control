@@ -33,6 +33,10 @@ concurrency:
   group: compilar-apk-${{ github.ref }}
   cancel-in-progress: false
 
+# Huella (pública) del certificado de producción con el que se firmó la 1.8.4 (build 33). Una firma distinta detiene la compilación.
+env:
+  CERT_PRODUCCION: 068903ced2ef55f7100b34d786a21a4f2d62116af87beab8988a52d8ac9ba129
+
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -81,7 +85,7 @@ jobs:
         working-directory: .
         env:
           ETIQUETA: ${{ inputs.etiqueta }}
-          CERT_FIJO: ${{ vars.CERT_SHA256 }}
+          CERT_FIJO: ${{ vars.CERT_SHA256 || env.CERT_PRODUCCION }}
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
@@ -113,7 +117,7 @@ jobs:
           KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
           KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
-          CERT_SHA256: ${{ vars.CERT_SHA256 }}
+          CERT_SHA256: ${{ vars.CERT_SHA256 || env.CERT_PRODUCCION }}
         run: python3 tool/prepare_keystore.py
 
       - uses: subosito/flutter-action@v2
@@ -199,7 +203,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}          # el token solo existe en ESTE paso
           GH_REPO: ${{ github.repository }}
           ETIQUETA: ${{ inputs.etiqueta }}
-          CERT_FIJO: ${{ vars.CERT_SHA256 }}
+          CERT_FIJO: ${{ vars.CERT_SHA256 || env.CERT_PRODUCCION }}
           NOMBRE: ${{ steps.art.outputs.nombre }}
         run: |
           set -euo pipefail
@@ -226,7 +230,10 @@ jobs:
           echo "### Release en borrador: \`$ETIQUETA\`" >> "$GITHUB_STEP_SUMMARY"
           echo "Revise el borrador en Releases y pulse **Publish release**." >> "$GITHUB_STEP_SUMMARY"
 
+      # El APK lleva dentro la dirección del backend y la APP_KEY: en un repositorio PÚBLICO cualquiera podría descargar el
+      # artifact. Solo se guarda si el repositorio es privado; si es público, se entrega con la Release en borrador.
       - uses: actions/upload-artifact@v4
+        if: ${{ github.event.repository.private == true }}
         # Si se publicó la Release, el artifact es solo una comodidad: su fallo (cuota) ya no pierde el APK.
         continue-on-error: ${{ inputs.publicar_release == 'borrador' }}
         with:
