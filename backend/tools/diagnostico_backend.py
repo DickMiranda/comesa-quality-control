@@ -10,6 +10,8 @@ import sys
 import urllib.parse
 import urllib.request
 
+# Repositorio público: el registro lo puede leer cualquiera → sin OT, códigos, inspectores, clientes ni identificadores.
+OCULTAR = os.environ.get("OCULTAR_DATOS") == "true"
 URL = (os.environ.get("BACKEND_URL") or "").strip()
 KEY = (os.environ.get("APP_KEY") or "").strip()
 faltan = [n for n, v in (("BACKEND_URL", URL), ("APP_KEY", KEY)) if not v]
@@ -51,7 +53,7 @@ print("\n=== DIAGNÓSTICO ===")
 if dg.get("archivo"):
     aid = dg.get("archivoId", "")
     destino = "ORIGINAL" if aid == "1vMPySaCKDNzZVLfpTunzAKmS3QiBFLE9EK0Ux7mWea0" else ("COPIA DE PRUEBA" if aid == "1k7WU2mX62Zs2OonfcZNHzhtA4T1DMMWqqCd7v0MRLoc" else "OTRO")
-    print("archivo leído:", dg["archivo"], "| ID:", aid, "→", destino)
+    print("archivo leído:", "" if OCULTAR else dg["archivo"] + " | ID: " + aid, "→", destino)
 else:
     print("archivo leído: (el Web App desplegado es anterior a v1.1.0 y no lo informa)")
 print("MODO:", dg.get("modo"), "| hoja:", dg.get("hoja"), "| fila encabezado:", dg.get("filaEncabezado"),
@@ -60,8 +62,11 @@ print("escritura habilitada:", dg.get("escrituraHabilitada"), "| columnas de Cal
 print("advertencias:", dg.get("advertencias"))
 ap = dg.get("aplicaciones") or {}
 print("\n=== VERSIONES DE LA APP EN USO (últimas 30 instalaciones vistas) ===")
-for x in sorted(ap.get("instalaciones") or [], key=lambda x: str(x.get("ultimaVez")), reverse=True):
+for x in sorted([] if OCULTAR else ap.get("instalaciones") or [], key=lambda x: str(x.get("ultimaVez")), reverse=True):
     print("  instalación %s… · app %s · última vez %s" % (x.get("id"), x.get("version"), x.get("ultimaVez")))
+if OCULTAR:
+    from collections import Counter
+    print("  teléfonos por versión:", dict(Counter(x.get("version") for x in ap.get("instalaciones") or [])))
 print("última solicitud de una app sin versión (anterior a 1.6):", ap.get("ultimaSolicitudAppAntigua") or "ninguna registrada")
 if dg.get("cuota"):
     c = dg["cuota"]
@@ -81,8 +86,8 @@ print("\n=== DATOS QUE RECIBE LA APP ===")
 print("última fila leída:", d["hoja"]["ultimaFila"], "| solicitudes:", len(filas), "| con ID interno:", sum(1 for r in filas if r.get("id")),
       "| pendientes:", len(pend), "| nuevas (24 h):", sum(1 for r in filas if r.get("nuevo")),
       "| liberaciones del día (app):", d["resumen"]["liberacionesHoy"])
-print("Últimas 6 solicitudes (fila | fecha | OT | código | estado):")
-for r in filas[-6:]:
+if not OCULTAR: print("Últimas 6 solicitudes (fila | fecha | OT | código | estado):")
+for r in ([] if OCULTAR else filas[-6:]):
     print("  %s | %s | %s | %s | %s" % (r["fila"], val(r, "FECHA"), val(r, "OT"), val(r, "CODIGO"), val(r, "ESTADO")))
 
 import time
@@ -96,7 +101,7 @@ if c1 and c1.get("ok"):
     print("  ok=%s code=%s base_coincide=%s cambios=%d eliminados=%d mensaje=%s" % (
         c2.get("ok"), c2.get("code"), c2.get("base") == c1.get("datosVersion"),
         len(c2.get("cambios") or []), len(c2.get("eliminados") or []), str(c2.get("message", ""))[:160]))
-    for f in (c2.get("cambios") or [])[:3]:
+    for f in ([] if OCULTAR else (c2.get("cambios") or [])[:3]):
         print("   cambio fila", f.get("fila"), "k", f.get("k"), "d", f.get("d"), "b", f.get("b"))
 else:
     print("\ncambios: no disponible en este backend (%s)" % (err1 or (c1 or {}).get("code")))
@@ -135,7 +140,7 @@ else:
     print("\n=== DASHBOARD GERENCIAL vs CÁLCULO INDEPENDIENTE (producción, todo el registro) ===")
     print("backend   : total %s · liberadas %s · observadas %s · pendientes %s · otros %s · %%lib %s" % (k["total"], k["liberadas"], k["observadas"], k["pendientes"], k["otros"], k["pctLiberacion"]))
     print("python    : total %s · liberadas %s · observadas %s · pendientes %s · otros %s" % (len(listas), exp["LIBERADO"], exp["OBSERVADO"], exp["PENDIENTE"], exp["OTRO"]))
-    print("KPI coinciden:", ok_kpi, "| ranking top-5 inspectores coincide:", ok_insp, top[:3])
+    print("KPI coinciden:", ok_kpi, "| ranking top-5 inspectores coincide:", ok_insp, "" if OCULTAR else top[:3])
     print("tamaño respuesta: %d KB | corte %s | hora real verificable: %s / no verificable: %s" % (
         len(json.dumps(dash)) // 1024, dash.get("corte"), dash["auditoria"]["horaRealVerificadas"], dash["auditoria"]["horaRealNoVerificables"]))
     for nombre, filtro in (("noviembre", {"desde": "%d-11-01" % anio, "hasta": "%d-11-30" % anio}), ("montaje", {"proceso": "MONTAJE"})):

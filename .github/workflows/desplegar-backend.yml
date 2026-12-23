@@ -97,7 +97,7 @@ jobs:
           COMMIT_PRODUCCION: ${{ inputs.commit_produccion }}
         run: |
           [[ "$COMMIT_PRODUCCION" =~ ^[0-9a-f]{7,40}$ ]] || { echo "::error::Indique commit_produccion (el código que hoy está en producción)"; exit 1; }
-          actual=$(ls respaldo/Code.js respaldo/Code.gs 2>/dev/null | head -1)
+          actual=""; for f in respaldo/Code.js respaldo/Code.gs; do [ -f "$f" ] && actual="$f"; done
           [ -n "$actual" ] || { echo "::error::No se encontró Code en el proyecto de Apps Script"; exit 1; }
           git show "$COMMIT_PRODUCCION:backend/Code.gs" > /tmp/esperado.gs
           norm() { tr -d '\r' < "$1" | sed -e '$a\'; }
@@ -123,7 +123,7 @@ jobs:
         if: ${{ inputs.actualizar_webapp }}
         run: |
           cd gas
-          clasp deployments | tee ../deployments.log
+          clasp deployments > ../deployments.log
           grep -q "$DEPLOYMENT_ID" ../deployments.log || { echo "::error::El despliegue de BACKEND_URL no existe en este proyecto."; exit 1; }
           clasp deploy --deploymentId "$DEPLOYMENT_ID" --description "COMESA QC ${GITHUB_SHA::7} (GitHub Actions #${GITHUB_RUN_NUMBER})"
 
@@ -131,6 +131,7 @@ jobs:
         env:
           BACKEND_URL: ${{ secrets.BACKEND_URL }}
           APP_KEY: ${{ secrets.APP_KEY }}
+          OCULTAR_DATOS: ${{ github.event.repository.private != true }}
         run: python3 backend/tools/diagnostico_backend.py
 
       - name: Borrar credenciales temporales
