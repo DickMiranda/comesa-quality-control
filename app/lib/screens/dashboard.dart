@@ -113,8 +113,9 @@ class DashboardScreen extends StatelessWidget {
           child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
             TituloAjustado('${dia[0].toUpperCase()}${dia.substring(1)} ${hoy.day} de ${meses[hoy.month - 1]}',
                 estilo: const TextStyle(fontWeight: FontWeight.w800, fontSize: 19)),
-            const SizedBox(height: 6),
-            const EstadoSyncChip(claro: false),
+            // Con datos sin confirmar, el aviso de arriba ya dice lo mismo.
+            if (!appState.datosSinConfirmar) const SizedBox(height: 6),
+            if (!appState.datosSinConfirmar) const EstadoSyncChip(claro: false),
           ]),
         ),
         if (d.modo != 'PRODUCCION')
