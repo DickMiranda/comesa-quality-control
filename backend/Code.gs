@@ -16,7 +16,7 @@
  */
 
 var QC = {
-  VERSION: '1.9.1',
+  VERSION: '1.8.3',
   TZ: 'America/Lima',
   TOPIC: 'nuevas_solicitudes',
   CANAL_ANDROID: 'nuevas_solicitudes',
@@ -46,9 +46,6 @@ var QC = {
   VERIF_COMPLETA_MS: 15 * 60 * 1000,    // verificación completa de columnas clave (ediciones o movimientos en medio)
   ARRANQUE_MS_EST: 400,                 // arranque del script que Google cuenta y el contador interno no ve
   CACHE_COMPARTIDA_S: 45,
-  RAPIDA_MAX_MS: 20 * 60 * 1000,        // v1.9.1: antigüedad máxima de la respuesta inmediata al abrir la app
-  RAPIDA_MAX_PARCHES: 60,
-  FORMATO_FILAS: 2,                    // v1.9.0: sube SOLO si cambia la forma de las filas que recibe la app
   TAREAS_CADA_MIN: 5,                   // tareas remotas de CONFIG (antes: cada minuto)
   DISPARADOR_CADA_MIN: 60,              // verificación del disparador único (antes: cada minuto)               // respuesta «sin cambios» compartida entre teléfonos
   NOTIF_INICIO: '07:00',                // horario predeterminado de avisos ordinarios (Lima)
@@ -97,6 +94,8 @@ var READY_FIELDS = ['OT', 'CODIGO', 'CANT'];
 
 var DEFAULT_CONFIG = {
   INSPECTORES: 'Jesús Ccala;Dick Miranda;Victor Terry;Levi Dominguez;Paul Perez',
+  RESPALDO_CORREO: '',
+  ORGANIZAR_RESPALDOS: '',
   ESTADO_LIBERADO: 'Liberado',
   ESTADO_OBSERVADO: 'Observado',
   ESTADO_PARCIAL: 'Liberado',
@@ -113,12 +112,12 @@ var DEFAULT_CONFIG = {
 
 // ENVIO_INICIO: fecha-hora (ms epoch) en que se marcó ENVIANDO; ENVIO_PREVIO: estado anterior al envío.
 var REG_COLS = ['ID', 'HUELLA', 'CLAVE', 'FILA', 'PRIMERA_VEZ', 'NOTIFICADO', 'ESTADO_REG', 'OT', 'CODIGO',
-  'ENVIO_INICIO', 'ENVIO_PREVIO', 'DETECTADO_LIMA', 'ULTIMO_CAMBIO', 'PCP_VALORES', 'MODIF', 'MODIF_MS'];
-// v1.9.0 · PCP_VALORES: valores de las columnas de PCP vistos en el último escaneo (JSON, para saber QUÉ cambió).
-// MODIF: cambios de PCP aún no avisados {campo: [antes, después]}; MODIF_MS: hora del último cambio (espera de estabilidad).
+  'ENVIO_INICIO', 'ENVIO_PREVIO', 'DETECTADO_LIMA', 'ULTIMO_CAMBIO'];
 // ULTIMO_CAMBIO: ms epoch del último cambio de contenido visto (para la espera de estabilidad).
 // DETECTADO_LIMA: fecha-hora (America/Lima) en que el sistema vio la solicitud por PRIMERA vez. Se fija una
 // sola vez y nunca se sobrescribe (no depende de la fecha/hora que PCP escribe en las columnas A y B).
+var RESP_COLS = ['FECHA', 'MOTIVO', 'RESULTADO', 'ARCHIVO_ID', 'URL', 'HOJAS', 'FILAS', 'HUELLA_MD5',
+  'LEGIBLE', 'RESTAURACION', 'SEGUNDOS', 'DETALLE'];
 var HIST_COLS = ['REGISTRADO_EN', 'ID', 'FILA', 'OT', 'CODIGO', 'DESCRIPCION', 'CANT_SOLICITADA',
   'CANT_LIBERADA', 'CANT_OBSERVADA', 'FECHA', 'HORA', 'INSPECTOR', 'OBSERVACION', 'ESTADO',
   'VALORES_PREVIOS', 'RESULTADO', 'DETALLE'];
@@ -138,21 +137,18 @@ function doGet(e) {
 }
 
 /** v1.7 · Acciones de solo lectura. Se aceptan por GET (apps anteriores) y por POST (v1.7+, sin la clave en la URL). */
-var ACCIONES_LECTURA = ['ping', 'data', 'cambios', 'historial', 'diagnostico', 'dashboard',
+var ACCIONES_LECTURA = ['ping', 'data', 'cambios', 'historial', 'diagnostico', 'dashboard', 'respaldos', 'verificarRespaldo',
   'evidencias', 'fotoEvidencia'];
 function rutaLectura_(p) {
     switch (p.action || 'ping') {
       case 'ping': return { ok: true, version: QC.VERSION, modo: modo_(), serverTime: nowIso_() };
       case 'data': return apiData_();
-      case 'cambios': {
-        // v1.9.1 · Al abrir la app («rapido»): última lectura del servidor, sin bloqueo ni Excel. La app confirma después.
-        var fresco = p.fresco === '1' || p.fresco === true;
-        var rap = !fresco && p.rapido === '1' ? respuestaRapida_(String(p.base || ''), p.hashes) : null;
-        return rap || apiCambios_(String(p.base || ''), fresco, p.hashes);
-      }
+      case 'cambios': return apiCambios_(String(p.base || ''));
       case 'historial': return apiHistorial_(Number(p.limit) || 300);
       case 'diagnostico': return apiDiagnostico_();
       case 'dashboard': return apiDashboard_(p);                 // v1.4.0: solo lectura
+      case 'respaldos': return apiRespaldos_();                  // v1.4.0: solo lectura
+      case 'verificarRespaldo': return apiVerificarRespaldo_();  // v1.4.0: lee el respaldo, no lo modifica
       case 'evidencias': return apiEvidencias_(p);               // v1.8: índice de fotografías (paginado)
       case 'fotoEvidencia': return apiFotoEvidencia_(p);         // v1.8: una fotografía desde Telegram (vía backend)
       default: throw qcErr_('ACCION_DESCONOCIDA', 'Acción no soportada: ' + p.action);
@@ -174,10 +170,7 @@ function doPost(e) {
     if (body.action === 'subirEvidencias') return apiSubirEvidencias_(body);   // v1.8: fuera del bloqueo de liberaciones
     invalidarCompartida_();             // una escritura cambia los datos: ningún teléfono recibe «sin cambios» viejo
     switch (body.action) {
-      case 'liberar':
-        try { var rl = apiLiberar_(body); if (rl && rl.escrita !== false && !rl.filaApp) invalidarRapida_(); return rl; }
-        catch (el) { invalidarRapida_(); throw el; }      // pudo quedar una escritura parcial: la próxima apertura lee el Excel
-        finally { invalidarCompartida_(); }
+      case 'liberar': try { return apiLiberar_(body); } finally { invalidarCompartida_(); }
       case 'setInspectores': return apiSetInspectores_(body);
       default: throw qcErr_('ACCION_DESCONOCIDA', 'Acción no soportada: ' + body.action);
     }
@@ -213,209 +206,61 @@ function apiData_() {
  *  - si cambió la estructura (encabezados, configuración) o la base no está en caché → respuesta completa.
  * Siempre se lee el Excel en el momento: la exactitud no depende de la caché.
  */
-function apiCambios_(base, fresco, hashesCliente) {
+function apiCambios_(base) {
   // v1.5.0: si otro teléfono acaba de consultar y nada cambió, se responde «sin cambios» sin leer el Excel.
-  // v1.8.4: EXCEPTO en la verificación obligatoria antes de liberar (fresco): ahí siempre se lee el Excel. Antes, una
-  // corrección de PCP (cantidad, datos del PDF) hecha dentro de esos 45 s no se veía: la app «verificaba» la versión
-  // vieja, el backend rechazaba con SOLICITUD_MODIFICADA y cada reintento volvía a fallar mientras duraba la caché.
-  var comp = fresco ? null : leerCompartida_();
+  var comp = leerCompartida_();
   if (base && comp && comp.v === base) {
     return { ok: true, version: QC.VERSION, datosVersion: base, sinCambios: true, modo: modo_(), serverTime: nowIso_(),
       resumen: comp.r, backend: QC.VERSION, compartida: true };
   }
   return withLock_(function () {
-    var tL = Date.now(), e = estadoActual_(), msLectura = Date.now() - tL;   // v1.9.0 · instrumentación
+    var e = estadoActual_();
     var resumen = resumenRapido_(e);
     guardarCompartida_(e.version, resumen);
     if (base && base === e.version) {
       return { ok: true, version: QC.VERSION, datosVersion: e.version, sinCambios: true, modo: modo_(), serverTime: nowIso_(),
-        resumen: resumen, backend: QC.VERSION, msLectura: msLectura };
+        resumen: resumen, backend: QC.VERSION };
     }
-    var mismoMeta = base && String(base).split('.')[0] === e.meta, origen = 'instantanea';
-    var prev = mismoMeta ? leerInstantanea_(base) : null;
-    // v1.9.0 · Si la instantánea del servidor expiró (TTL 6 h → típicamente cada mañana), la app envía por POST las huellas
-    // {clave: h} de lo que YA tiene. Con eso se calcula el delta exacto en vez de reenviar las ~3 300 filas (1,5 MB).
-    // Si el formato/encabezados cambiaron (meta distinto), se responde completo como siempre (exactitud ante todo).
-    if (!prev && mismoMeta) { prev = hashesValidos_(hashesCliente); origen = 'cliente'; }
-    if (!prev) { var full = respuestaCompleta_(e); full.completo = true; full.msLectura = msLectura; return full; }
+    var prev = base && String(base).split('.')[0] === e.meta ? leerInstantanea_(base) : null;
+    if (!prev) { var full = respuestaCompleta_(e); full.completo = true; return full; }
     var cambios = e.filas.filter(function (r) { return prev[r.k] !== e.hashes[r.k]; });
     var eliminados = Object.keys(prev).filter(function (k) { return !(k in e.hashes); });
     return { ok: true, version: QC.VERSION, datosVersion: e.version, base: base, completo: false, cambios: cambios, eliminados: eliminados,
-      origenBase: origen, msLectura: msLectura, modo: modo_(), serverTime: nowIso_(), resumen: resumen, backend: QC.VERSION,
+      modo: modo_(), serverTime: nowIso_(), resumen: resumen, backend: QC.VERSION,
       hoja: { nombre: e.ctx.sheetName, filaEncabezado: e.ctx.headerRow, ultimaFila: e.ctx.lastRow } };
   });
 }
 
-/** v1.9.0 · Huellas enviadas por la app: objeto {clave: hash} con claves y hashes cortos alfanuméricos; si no, null. */
-function hashesValidos_(h) {
-  if (!h || typeof h !== 'object' || Array.isArray(h)) return null;
-  var ks = Object.keys(h);
-  if (!ks.length || ks.length > 20000) return null;
-  for (var i = 0; i < ks.length; i++) {
-    if (!/^[A-Za-z0-9_-]{1,64}$/.test(ks[i]) || !/^[a-z0-9]{1,16}$/.test(String(h[ks[i]]))) return null;
-  }
-  return h;
-}
-
 /** Lee el Excel, reconcilia IDs y arma las filas que ve la app, con su huella por fila y la versión global. */
 function estadoActual_() {
-  var t = Date.now();
   var ctx = loadSource_({ soloMostrados: true });
-  return armarEstado_(ctx, syncRegistry_(ctx), t);
-}
-
-/** v1.9.1 · Estado a partir de una lectura YA hecha en [t] (consulta de la app o revisión automática). Llamar con el bloqueo. */
-function armarEstado_(ctx, reg, t) {
+  var reg = syncRegistry_(ctx);
   var cfg = getConfig_();
   var horasNueva = Number(cfg.HORAS_NUEVA) || 24;
   var limite = Date.now() - horasNueva * 3600 * 1000;
   var hashes = {};
   var filas = ctx.rows.map(function (r) {
-    var o = filaApp_(reg.byFila[r.fila], r.fila, r.display, r.huella, r.ready, cfg, limite);
-    hashes[o.k] = o.h;
+    var rec = reg.byFila[r.fila];
+    var o = {
+      id: rec ? rec.ID : null,
+      fila: r.fila,
+      huella: r.huella,
+      lista: r.ready,
+      nuevo: !!(rec && rec.NOTIFICADO !== 'BASE' && Number(rec.PRIMERA_VEZ) >= limite),
+      d: rec ? (rec.DETECTADO_LIMA || fechaLima_(Number(rec.PRIMERA_VEZ))) : '',   // hora de detección del sistema
+      b: !!(rec && rec.NOTIFICADO === 'BASE'),                                     // existía en la línea base
+      m: rec && Number(rec.ULTIMO_CAMBIO) > Number(rec.PRIMERA_VEZ) ? fechaLima_(Number(rec.ULTIMO_CAMBIO)) : '', // última modificación detectada
+      v: r.display
+    };
+    o.k = o.id || ('f' + o.fila);
+    hashes[o.k] = md5_(JSON.stringify([o.fila, o.huella, o.lista, o.nuevo, o.d, o.b, o.m, o.v])).slice(0, 16);
     return o;
   });
   var pc = publicConfig_(cfg);
-  // v1.9.0 · La versión del backend ya NO forma parte de «meta»: un despliegue no obliga a los teléfonos a descargar
-  // de nuevo las ~3 300 filas (1,5 MB, 13-35 s). Solo cambia si cambia el formato de las filas (QC.FORMATO_FILAS).
-  var meta = md5_(JSON.stringify([QC.FORMATO_FILAS, modo_(), ctx.headers, ctx.fields, pc, ctx.missingForWrite, ctx.warnings, ctx.sheetName])).slice(0, 12);
+  var meta = md5_(JSON.stringify([QC.VERSION, modo_(), ctx.headers, ctx.fields, pc, ctx.missingForWrite, ctx.warnings, ctx.sheetName])).slice(0, 12);
   var version = meta + '.' + md5_(filas.map(function (o) { return o.k + ':' + hashes[o.k]; }).join('|')).slice(0, 16);
   guardarInstantanea_(version, hashes);
-  var e = { ctx: ctx, cfg: cfg, publicCfg: pc, filas: filas, hashes: hashes, meta: meta, version: version };
-  guardarRapida_(e, t);
-  return e;
-}
-
-/* ---------- v1.9.1 · RESPUESTA INMEDIATA AL ABRIR LA APP ----------
- * Cada lectura completa del Excel (de cualquier teléfono o de la revisión automática) deja su resultado comprimido en
- * caché. Al abrir, la app recibe ese resultado con su hora («preliminar») y enseguida hace la consulta normal, que lee
- * el Excel. Nunca se usa para liberar: esa verificación (fresco) y la propia escritura leen siempre el Excel.
- *   RAP    → { v: versión, t: hora de lectura, c: última comprobación sin cambios, n: trozos, bt: hora del cuerpo, r: resumen }
- *   RAP_P  → filas liberadas DESPUÉS de esa lectura { clave: { t, f: fila } }: una pieza ya liberada no reaparece. */
-function invalidarRapida_() { try { CacheService.getScriptCache().removeAll(['RAP', 'RAP_P']); } catch (e) { /* opcional */ } }
-function leerJsonCache_(k) { var c = CacheService.getScriptCache().get(k); return c ? JSON.parse(c) : null; }
-
-function guardarRapida_(e, t) {
-  try {
-    var cache = CacheService.getScriptCache(), prev = leerJsonCache_('RAP');
-    var p = { v: e.version, t: t, c: t, n: 0, bt: t, r: resumenRapido_(e) };
-    if (prev && prev.v === e.version && t - prev.bt < QC.CACHE_TTL_S * 1000 / 3) { p.n = prev.n; p.bt = prev.bt; }
-    else {
-      var full = respuestaCompleta_(e);
-      delete full.serverTime; delete full.resumen;
-      var b64 = Utilities.base64Encode(Utilities.gzip(Utilities.newBlob(JSON.stringify(full), 'application/json')).getBytes()), obj = {};
-      p.n = Math.ceil(b64.length / QC.CACHE_TROZO);
-      for (var i = 0; i < p.n; i++) obj['rap_' + e.version + '_' + i] = b64.slice(i * QC.CACHE_TROZO, (i + 1) * QC.CACHE_TROZO);
-      cache.putAll(obj, QC.CACHE_TTL_S);
-    }
-    cache.remove('RAP_P');                 // la lectura nueva ya incluye lo liberado hasta ahora
-    cache.put('RAP', JSON.stringify(p), QC.CACHE_TTL_S);
-  } catch (x) { invalidarRapida_(); }      // sin respuesta inmediata: la app usa la consulta normal
-}
-
-/** La revisión automática comprobó que no hubo cambios: la última lectura sigue vigente (su hora de lectura no se altera). */
-function confirmarRapida_(t) {
-  try {
-    var p = leerJsonCache_('RAP');
-    if (p && t > p.c) { p.c = t; CacheService.getScriptCache().put('RAP', JSON.stringify(p), QC.CACHE_TTL_S); }
-  } catch (x) { /* opcional */ }
-}
-
-/** Fila recién liberada (llamar dentro del bloqueo de la liberación). */
-function parcharRapida_(fila) {
-  try {
-    if (!leerJsonCache_('RAP')) return;
-    var m = leerJsonCache_('RAP_P') || {};
-    m[fila.k] = { t: Date.now(), f: fila };
-    if (Object.keys(m).length > QC.RAPIDA_MAX_PARCHES) { invalidarRapida_(); return; }
-    CacheService.getScriptCache().put('RAP_P', JSON.stringify(m), QC.CACHE_TTL_S);
-  } catch (x) { invalidarRapida_(); }
-}
-
-/** Respuesta inmediata o null (sin lectura reciente, caché incompleta…): en ese caso se sigue con la consulta normal. */
-function respuestaRapida_(base, hashesCliente) {
-  try {
-    var p = leerJsonCache_('RAP'), ahora = Date.now();
-    if (!p || ahora - Math.max(p.t, p.c) > QC.RAPIDA_MAX_MS) return null;
-    var par = leerJsonCache_('RAP_P') || {}, ks = Object.keys(par), t = p.t;
-    ks.forEach(function (k) { t = Math.max(t, par[k].t); });
-    var dia = function (ms) { return fechaLima_(ms).slice(0, 10); };
-    var resumen = { liberacionesHoy: (dia(p.t) === dia(ahora) ? p.r.liberacionesHoy : 0) + ks.length, total: p.r.total };
-    var iso = Utilities.formatDate(new Date(t), QC.TZ, "yyyy-MM-dd'T'HH:mm:ss");
-    var cab = { ok: true, version: QC.VERSION, backend: QC.VERSION, preliminar: true, leidoEn: iso, serverTime: iso, modo: modo_(), resumen: resumen };
-    var con = function (o) { Object.keys(o).forEach(function (k) { cab[k] = o[k]; }); return cab; };
-    if (!ks.length && base && base === p.v) return con({ datosVersion: p.v, sinCambios: true });
-
-    var claves = []; for (var i = 0; i < p.n; i++) claves.push('rap_' + p.v + '_' + i);
-    var got = CacheService.getScriptCache().getAll(claves), b64 = '';
-    for (var j = 0; j < claves.length; j++) { if (got[claves[j]] == null) return null; b64 += got[claves[j]]; }
-    var full = JSON.parse(Utilities.ungzip(Utilities.newBlob(Utilities.base64Decode(b64), 'application/x-gzip')).getDataAsString());
-    var meta = String(p.v).split('.')[0], version = p.v;
-    if (ks.length) {
-      full.filas = full.filas.map(function (f) { return par[f.k] ? par[f.k].f : f; });
-      version = meta + '.' + md5_(full.filas.map(function (o) { return o.k + ':' + o.h; }).join('|')).slice(0, 16);
-    }
-    if (base === version) return con({ datosVersion: version, sinCambios: true });
-    var hashes = {}; full.filas.forEach(function (f) { hashes[f.k] = f.h; });
-    if (ks.length) guardarInstantanea_(version, hashes);
-    var prev = base && String(base).split('.')[0] === meta ? (leerInstantanea_(base) || hashesValidos_(hashesCliente)) : null;
-    if (!prev) { delete full.ok; return con(con(full) && { datosVersion: version, completo: true, preliminar: true }); }
-    return con({ datosVersion: version, base: base, completo: false, hoja: full.hoja,
-      cambios: full.filas.filter(function (f) { return prev[f.k] !== f.h; }),
-      eliminados: Object.keys(prev).filter(function (k) { return !(k in hashes); }) });
-  } catch (x) { return null; }
-}
-
-/**
- * v1.9.0 · Fila tal como la ve la app (sincronización y respuesta de liberar usan EXACTAMENTE esta forma).
- * «h» es su huella de contenido (hash rápido en JavaScript; antes, un MD5 de Utilities por cada una de las ~3 300 filas).
- */
-function filaApp_(rec, fila, display, huella, ready, cfg, limite) {
-  if (limite == null) limite = Date.now() - (Number((cfg || {}).HORAS_NUEVA) || 24) * 3600 * 1000;
-  var o = {
-    id: rec ? rec.ID : null,
-    fila: fila,
-    huella: huella,
-    lista: ready,
-    nuevo: !!(rec && rec.NOTIFICADO !== 'BASE' && Number(rec.PRIMERA_VEZ) >= limite),
-    d: rec ? (rec.DETECTADO_LIMA || fechaLima_(Number(rec.PRIMERA_VEZ))) : '',   // hora de detección del sistema
-    b: !!(rec && rec.NOTIFICADO === 'BASE'),                                     // existía en la línea base
-    m: rec && Number(rec.ULTIMO_CAMBIO) > Number(rec.PRIMERA_VEZ) ? fechaLima_(Number(rec.ULTIMO_CAMBIO)) : '', // última modificación detectada
-    v: display
-  };
-  o.k = o.id || ('f' + o.fila);
-  o.h = hashRapido_(JSON.stringify([o.fila, o.huella, o.lista, o.nuevo, o.d, o.b, o.m, o.v]));
-  return o;
-}
-
-/** cyrb53: hash de 53 bits, determinista y ~100 veces más rápido que Utilities.computeDigest por fila. */
-function hashRapido_(str) {
-  var h1 = 0xdeadbeef, h2 = 0x41c6ce57;
-  for (var i = 0, ch; i < str.length; i++) {
-    ch = str.charCodeAt(i);
-    h1 = Math.imul(h1 ^ ch, 2654435761);
-    h2 = Math.imul(h2 ^ ch, 1597334677);
-  }
-  h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^ Math.imul(h2 ^ (h2 >>> 13), 3266489909);
-  h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909);
-  return (4294967296 * (2097151 & h2) + (h1 >>> 0)).toString(36);
-}
-
-function filaAppDesdeDirecta_(dir) {
-  return filaApp_(dir.rec, dir.row.fila, dir.row.display, dir.row.huella, hasAll_(dir.row.display, dir.ctx.fields, READY_FIELDS), getConfig_());
-}
-
-/**
- * v1.9.0 · Para liberar: lee SOLO la fila del registro si su contenido sigue siendo el que vio el inspector
- * (huella de la fila = huella guardada = huella enviada). Devuelve null en cualquier otro caso → reconciliación completa.
- */
-function filaDirectaLiberacion_(id, huella) {
-  if (!id || !huella) return null;
-  var dir = filaDirectaRegistro_(id, true);
-  if (!dir || !dir.row || !dir.rec || dir.rec.ESTADO_REG !== 'ACTIVO' || dir.rec.HUELLA !== huella || dir.row.huella !== huella) return null;
-  // Filas idénticas: solo la reconciliación completa puede garantizar que es la pieza correcta.
-  if (dir.mismaHuella !== 1) return null;
-  return dir;
+  return { ctx: ctx, cfg: cfg, publicCfg: pc, filas: filas, hashes: hashes, meta: meta, version: version };
 }
 
 function resumenRapido_(e) { return { liberacionesHoy: countLiberacionesHoy_(), total: e.filas.length }; }
@@ -484,12 +329,11 @@ function registrarVersionApp_(app, ins, accion) {
     app = String(app).slice(0, 20);
     if (/^diag/i.test(app)) return;                       // herramientas de diagnóstico: no son teléfonos
     ins = String(ins || 'sin-id').replace(/[^A-Za-z0-9-]/g, '').slice(0, 40) || 'sin-id';
-    var cl = __memo.claveNueva ? 'NUEVA' : 'ANTERIOR';
-    if (cache.get('APPV_' + ins) === app + cl) return;
-    cache.put('APPV_' + ins, app + cl, 1800);
+    if (cache.get('APPV_' + ins) === app) return;
+    cache.put('APPV_' + ins, app, 1800);
     var m = {};
     try { m = JSON.parse(prop_('APPS_VISTAS') || '{}') || {}; } catch (e) { m = {}; }
-    m[ins] = [app, nowIso_(), cl];
+    m[ins] = [app, nowIso_()];
     var claves = Object.keys(m);
     while (claves.length > 30) {               // se descarta la instalación vista hace más tiempo
       var vieja = claves[0];
@@ -506,7 +350,7 @@ function resumenVersionesApp_() {
   try { m = JSON.parse(prop_('APPS_VISTAS') || '{}') || {}; } catch (e) { m = {}; }
   return {
     // (la app las ordena por fecha)
-    instalaciones: Object.keys(m).map(function (k) { return { id: k.slice(0, 8), version: m[k][0], ultimaVez: m[k][1], clave: m[k][2] || 'ANTERIOR' }; }),
+    instalaciones: Object.keys(m).map(function (k) { return { id: k.slice(0, 8), version: m[k][0], ultimaVez: m[k][1] }; }),
     ultimaSolicitudAppAntigua: prop_('APP_ANTIGUA_ULTIMA') || '',
     exigirVerificacionCompleta: String(getConfig_().EXIGIR_VERIFICACION_COMPLETA || 'NO')
   };
@@ -525,6 +369,7 @@ function apiDiagnostico_() {
       presupuestoMs: QC.PRESUPUESTO_MS_DIA, disparadorMinutos: prop_('DISPARADOR_MINUTOS') || '',
       disparadores: ScriptApp.getProjectTriggers().filter(function (t) { return t.getHandlerFunction() === 'revisarNuevasSolicitudes'; }).length },
     erroresRecientes: erroresRecientes_(10),
+    respaldo: (function () { var f = filasRespaldos_().filter(function (r) { return r.RESULTADO === 'OK'; }).pop(); return f ? { fecha: f.FECHA, motivo: f.MOTIVO } : null; })(),
     fcmConfigurado: !!prop_('FCM_SERVICE_ACCOUNT'),
     telegram: diagnosticoTelegram_(),
     escaneo: resumenEscaneo_(Date.now()),
@@ -553,59 +398,29 @@ function apiLiberar_(b) {
   if (!b.id || !b.huella) throw qcErr_('ID_FALTANTE', 'Falta el identificador de la solicitud.');
   var observacion = String(b.observacion == null ? '' : b.observacion).trim().slice(0, 500);
 
-  // v1.9.0 · Identificador de operación generado por el TELÉFONO: si la app reintenta (sin red, app cerrada,
-  // doble toque) se reconoce la misma operación y NUNCA se registra dos veces.
-  var idCliente = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(String(b.idOperacion || '')) ? String(b.idOperacion) : null;
-  var tLib0 = Date.now(), tiempos = {};
-
   return withLock_(function () {
-    tiempos.espera = Date.now() - tLib0;
-    if (idCliente) {
-      var ya = operacionHistorial_(idCliente);
-      if (ya) {
-        if (ya.resultado === 'OK' || ya.resultado === 'MODIFICADA_DURANTE_ESCRITURA' || ya.resultado === 'RECUPERADA') {
-          var dYa = filaDirectaRegistro_(ya.id), filaYa = dYa && dYa.row ? filaAppDesdeDirecta_(dYa) : null;
-          return { ok: true, duplicado: true, escrita: true, idOperacion: idCliente, estado: filaYa ? filaYa.v[dYa.ctx.fields.ESTADO] : '',
-            fila: dYa && dYa.row ? dYa.row.fila : null, filaApp: filaYa,
-            message: 'Esta liberación ya estaba registrada (no se repitió).' };
-        }
-        throw qcErr_('OPERACION_INTERRUMPIDA_PENDIENTE', 'La operación ' + idCliente.slice(0, 8) + ' quedó ' + ya.resultado +
-          '. No se escribió nada nuevo. Revise qué quedó escrito y complétela de forma explícita.');
-      }
-    }
-    // ---------- 2. Releer la fila y reconciliar identificadores ----------
-    // v1.9.0 · Atajo: si la fila guardada del registro sigue siendo la misma solicitud (misma huella que vio el
-    // inspector), se lee SOLO esa fila (antes: las ~5 000 filas del Excel + el registro completo, 3-8 s).
-    // Si no coincide (PCP editó, insertó o movió filas), se usa la reconciliación completa de siempre.
-    var tA = Date.now();
-    var dir = filaDirectaLiberacion_(b.id, b.huella), ctx, reg = null, rec, row = null, candidatos;
-    if (dir) { ctx = dir.ctx; rec = dir.rec; row = dir.row; candidatos = [row]; tiempos.lectura = 'una fila'; }
-    else { ctx = loadSource_(); tiempos.lectura = 'completa'; }
-    tiempos.leer = Date.now() - tA;
+    // ---------- 2. Releer la hoja y reconciliar identificadores ----------
+    var ctx = loadSource_();
     if (ctx.missingForWrite.length)
       throw qcErr_('COLUMNA_NO_RECONOCIDA', 'No se reconocen las columnas: ' + ctx.missingForWrite.join(', ') +
         '. No se escribió nada. Revise los encabezados del Excel.');
-    if (!dir) {
-    reg = syncRegistry_(ctx);
-    rec = reg.byId[b.id];
-    if (!rec || rec.ESTADO_REG !== 'ACTIVO') {
-      invalidarCompartida_();
+    var reg = syncRegistry_(ctx);
+    var rec = reg.byId[b.id];
+    if (!rec || rec.ESTADO_REG !== 'ACTIVO')
       throw qcErr_('SOLICITUD_NO_ENCONTRADA', 'La solicitud ya no se encuentra en el Excel. Actualice y revise con PCP.');
-    }
     if (rec.HUELLA !== b.huella) {
-      invalidarCompartida_();   // v1.8.4: la próxima consulta de cualquier teléfono lee la versión corregida
       // v1.6: si la app envió lo que verificó, se informa exactamente qué cambió (solo lectura).
       var difsHuella = b.pcp ? verificarPcpCompleto_(ctx, rec.FILA, b) : null;
       throw qcErr_('SOLICITUD_MODIFICADA', 'PCP modificó esta solicitud' +
         (difsHuella && difsHuella.length ? ': ' + difsHuella.join('; ') + '. No se escribió nada' : '') + '. Actualice la lista antes de registrar.');
     }
-    candidatos = ctx.rows.filter(function (r) { return r.huella === rec.HUELLA; });
+    var candidatos = ctx.rows.filter(function (r) { return r.huella === rec.HUELLA; });
+    var row = null;
     if (candidatos.length === 1) row = candidatos[0];
     else if (candidatos.length > 1 && rec._match === 'HUELLA_FILA') row = reg.rowByFila[rec.FILA];
     if (!row || row.huella !== rec.HUELLA)
       throw qcErr_('IDENTIFICACION_AMBIGUA', 'Existen ' + candidatos.length + ' filas idénticas y su posición cambió. ' +
         'No se escribió nada. Solicite revisión.');
-    }
 
     // ---------- 3. Control de concurrencia (otro inspector pudo registrar antes) ----------
     var F = ctx.fields;
@@ -662,7 +477,6 @@ function apiLiberar_(b) {
     if (difsPcp === null && String(cfg.EXIGIR_VERIFICACION_COMPLETA || '').toUpperCase() === 'SI')
       throw qcErr_('APP_DESACTUALIZADA', 'Esta versión de COMESA QC no envía la verificación completa de los datos de PCP. ' +
         'Actualice la aplicación. No se escribió nada.');
-    if (difsPcp && difsPcp.length) invalidarCompartida_();
     if (difsPcp && difsPcp.length)
       throw qcErr_('SOLICITUD_MODIFICADA', 'PCP modificó esta solicitud: ' + difsPcp.join('; ') +
         '. No se escribió nada. Actualice y revise los datos.');
@@ -678,8 +492,7 @@ function apiLiberar_(b) {
     var plan = ['CANT_LIB', 'CANT_OBS', 'ESTADO', 'FECHA_LIB', 'HORA_LIB', 'LIB_POR'];
     if (observacion !== prevObsNota) plan.push('OBS');
     if (F.PESO_LIB != null) plan.push('PESO_LIB');
-    var idOp = idCliente || Utilities.getUuid();
-    var tE = Date.now();
+    var idOp = Utilities.getUuid();
     var histFila = appendHistorial_([
       txt_(nowIso_()), rec.ID, fila, txt_(row.display[F.OT]), txt_(row.display[F.CODIGO]),
       txt_(F.DESCRIPCION != null ? row.display[F.DESCRIPCION] : ''), cant, lib, obs, txt_(b.fecha), txt_(b.hora),
@@ -739,7 +552,6 @@ function apiLiberar_(b) {
       (alteradas.length ? ' | MODIFICADA DURANTE LA ESCRITURA: ' + alteradas.join(', ') : '') +
       (difsPcp === null ? ' | Verificación completa: no enviada (app anterior a v1.6)' : ' | Verificación completa: OK') +
       (pendientesOp.length ? ' | Completa la operación interrumpida ' + pendientesOp.map(function (p) { return p.idOperacion; }).join(', ') : '');
-    tiempos.escribir = Date.now() - tE;
     try { actualizarHistorial_(histFila, idOp, resultado, detalleFinal); }
     catch (eh) {
       // El Excel YA quedó escrito correctamente; solo falló el cierre del historial. La fila queda EN_CURSO
@@ -754,19 +566,8 @@ function apiLiberar_(b) {
       logAux_('OPERACION_RECUPERADA', 'Operación ' + p.idOperacion + ' completada por ' + idOp + ' · fila ' + fila);
     });
 
-    // v1.9.0 · La fila YA ESCRITA, con el mismo formato que la sincronización: la app la aplica al instante
-    // (la pieza sale de Pendientes sin esperar la siguiente consulta). Es lo que confirmó el servidor, no una suposición.
-    var filaApp = null;
-    try {
-      var dNueva = sh.getRange(fila, 1, 1, ctx.lastCol).getDisplayValues()[0];
-      if (F.OBS != null && dNueva[F.OBS] && tieneLineaEnlace_(dNueva[F.OBS])) dNueva[F.OBS] = obsSinEnlace_(dNueva[F.OBS]);
-      filaApp = filaApp_(rec, fila, dNueva, fingerprint_(dNueva, F), hasAll_(dNueva, F, READY_FIELDS), cfg);
-    } catch (eFa) { filaApp = null; }
-    if (filaApp) parcharRapida_(filaApp);
-    tiempos.total = Date.now() - tLib0;
     return {
       ok: resultado === 'OK', code: resultado === 'OK' ? undefined : 'MODIFICADA_DURANTE_ESCRITURA', escrita: true,
-      filaApp: filaApp, tiempos: tiempos,
       idOperacion: idOp, operacionesCompletadas: pendientesOp.map(function (p) { return p.idOperacion; }),
       message: resultado === 'OK' ? 'Liberación registrada en el Excel (fila ' + fila + ').' :
         'La liberación SE REGISTRÓ en la fila ' + fila + ', pero durante la escritura cambiaron: ' + alteradas.join(', ') +
@@ -993,7 +794,7 @@ function aux_() {
 
 function ensureAuxSheets_(ss) {
   var spec = { REGISTROS: REG_COLS, HISTORIAL: HIST_COLS, CONFIG: ['CLAVE', 'VALOR'], LOG: ['FECHA', 'TIPO', 'DETALLE'],
-    ALIAS: ALIAS_COLS, ESTADISTICA: ESTAD_COLS, FOTOS: FOTOS_COLS };
+    RESPALDOS: RESP_COLS, ALIAS: ALIAS_COLS, ESTADISTICA: ESTAD_COLS, FOTOS: FOTOS_COLS };
   Object.keys(spec).forEach(function (name) {
     var sh = ss.getSheetByName(name);
     if (!sh) { sh = ss.insertSheet(name); sh.getRange(1, 1, 1, spec[name].length).setValues([spec[name]]); sh.setFrozenRows(1); }
@@ -1075,9 +876,8 @@ function syncRegistry_(ctx) {
   var rowsReady = ctx.rows.filter(function (r) { return r.ready; });
   reg.forEach(function (r) { r._prevActivo = r.ESTADO_REG === 'ACTIVO'; });
 
-  var filaDeRec = {};
   function assign(row, rec, how) {
-    used[rec.ID] = true; assigned[row.fila] = rec; rec._match = how; filaDeRec[rec.ID] = row;
+    used[rec.ID] = true; assigned[row.fila] = rec; rec._match = how;
     if (rec.FILA !== row.fila || rec.HUELLA !== row.huella || rec.ESTADO_REG !== 'ACTIVO' || rec.CLAVE !== row.clave) {
       if (rec.HUELLA !== row.huella || rec.CLAVE !== row.clave) rec.ULTIMO_CAMBIO = now;
       rec.FILA = row.fila; rec.HUELLA = row.huella; rec.CLAVE = row.clave; rec.ESTADO_REG = 'ACTIVO'; changed = true;
@@ -1140,33 +940,6 @@ function syncRegistry_(ctx) {
     });
     if (revisar.length) logAux_('DUPLICADO_REVISION', 'Filas idénticas a otra solicitud activa: no se notifican hasta que se diferencien → ' + revisar.join(', '));
   }
-  // v1.9.0 · Cambios REALES de PCP en solicitudes ya conocidas por los inspectores (cantidad, hora, descripción, ítem…):
-  // se guarda exactamente qué cambió (antes → después) para avisarlo una sola vez, ya estable (ver avisarModificaciones_).
-  var camposPcp = Object.keys(F).filter(function (f) { return QC_WRITABLE.indexOf(f) < 0 && f !== 'ESTADO'; }).sort();
-  reg.forEach(function (r) {
-    var row = used[r.ID] ? filaDeRec[r.ID] : null;
-    if (!row) return;
-    var actual = valoresPcp_(row, F, camposPcp), txt = JSON.stringify(actual);
-    if (String(r.PCP_VALORES || '') === txt) return;
-    var previo = null;
-    try { previo = r.PCP_VALORES ? JSON.parse(String(r.PCP_VALORES)) : null; } catch (e) { previo = null; }
-    r.PCP_VALORES = txt; changed = true;
-    if (!previo || baseline || (r.NOTIFICADO !== 'SI' && r.NOTIFICADO !== 'BASE')) return;
-    var mod = {};
-    try { mod = r.MODIF ? JSON.parse(String(r.MODIF)) : {}; } catch (e2) { mod = {}; }
-    var hubo = false;
-    camposPcp.forEach(function (f) {
-      var a = previo[f] == null ? '' : previo[f], b = actual[f] == null ? '' : actual[f];
-      if (a === b) return;
-      hubo = true;
-      if (mod[f]) mod[f][1] = b; else mod[f] = [a, b];
-      if (mod[f][0] === mod[f][1]) delete mod[f];   // PCP volvió al valor original: no hay nada que avisar
-    });
-    if (!hubo) return;
-    r.MODIF = Object.keys(mod).length ? JSON.stringify(mod) : '';
-    r.MODIF_MS = now;
-    if (r.MODIF) setProp_('PEND_NOTIF', '1');
-  });
   reg.forEach(function (r) {
     if (!used[r.ID] && r.ESTADO_REG !== 'NO_ENCONTRADO') { r.ESTADO_REG = 'NO_ENCONTRADO'; changed = true; }
     if (!r.DETECTADO_LIMA && Number(r.PRIMERA_VEZ)) { r.DETECTADO_LIMA = fechaLima_(Number(r.PRIMERA_VEZ)); changed = true; }
@@ -1177,13 +950,6 @@ function syncRegistry_(ctx) {
   Object.keys(assigned).forEach(function (f) { byFila[f] = assigned[f]; });
   ctx.rows.forEach(function (r) { rowByFila[r.fila] = r; });
   return { list: reg, byId: byId, byFila: byFila, rowByFila: rowByFila };
-}
-
-/** v1.9.0 · Valores de PCP de una fila, normalizados (espacios de texto pegado desde PDF) y acotados. */
-function valoresPcp_(row, F, campos) {
-  var o = {};
-  campos.forEach(function (f) { o[f] = String(row.display[F[f]] == null ? '' : row.display[F[f]]).replace(/\s+/g, ' ').trim().slice(0, 120); });
-  return o;
 }
 
 /** Si se cambia de la copia de prueba al original, se reinicia la línea base (sin notificaciones masivas). */
@@ -1483,9 +1249,12 @@ function revisarNuevasSolicitudes() {
     // Tareas remotas de CONFIG: como máximo cada 5 min (antes: cada minuto).
     if (min % QC.TAREAS_CADA_MIN === 0) { try { tareasRemotas_(); } catch (e) { logAux_('TAREA_REMOTA_ERROR', String(e && e.stack || e)); } }
     if (!plan.ejecutar) { r.motivo = plan.motivo; return; }
+    try { respaldoDiarioSiCorresponde_(); } catch (e) { logAux_('RESPALDO_ERROR', String(e && e.stack || e)); }
     r = escanearYNotificar_(t0);
     if (plan.nivel === 'NORMAL' || plan.nivel === 'ELEVADO') {      // no esenciales: se suspenden en nivel crítico
+      try { organizarRespaldosSiCorresponde_(); } catch (e) { logAux_('RESPALDO_ORGANIZACION_ERROR', String(e && e.message || e)); }
       try { recordatorioPendientesSiCorresponde_(Date.now()); } catch (e) { logAux_('RECORDATORIO_ERROR', String(e && e.message || e)); }
+      try { correoSemanalSiCorresponde_(Date.now()); } catch (e) { logAux_('CORREO_RESPALDO_ERROR', String(e && e.message || e)); }
     }
   } catch (e) {
     r = { tipo: 'FALLIDA', motivo: String(e && e.message || e).slice(0, 200) };
@@ -1506,17 +1275,14 @@ function escanearYNotificar_(t0) {
   try { det = detectarCambios_(ahora0); } catch (e) { det = { accion: 'COMPLETO', motivo: 'DETECTOR_ERROR' }; }
   var pend0 = prop_('PEND_NOTIF');
   var necesita = det.accion === 'COMPLETO' || pend0 === '1' || (pend0 === 'DIFERIDO' && hor.enHorario);
-  if (!necesita && det.verificado) confirmarRapida_(ahora0);
   if (!necesita) return { tipo: det.verificado ? 'VERIFICACION' : 'RAPIDA', motivo: det.motivo };
   var lock = LockService.getScriptLock();
   if (!lock.tryLock(20000)) return { tipo: 'OCUPADA', motivo: 'otra ejecución en curso' };   // no es un error
   var salida = { tipo: 'COMPLETA', motivo: pend0 === 'DIFERIDO' && hor.enHorario && det.accion !== 'COMPLETO' ? 'INICIO_HORARIO' : det.motivo };
   try { (function () {
-    var tLec = Date.now();
     var ctx = loadSource_({ soloMostrados: true });
     var reg = syncRegistry_(ctx);
     guardarEstadoDetector_(ctx, Date.now());
-    try { armarEstado_(ctx, reg, tLec); } catch (er) { invalidarRapida_(); }   // v1.9.1: deja lista la próxima apertura de la app
     var ahora = Date.now();
     var F0 = ctx.fields, cfg0 = getConfig_();
     var pendEstados = String(cfg0.ESTADOS_PENDIENTES).split(';').map(norm_);
@@ -1556,12 +1322,8 @@ function escanearYNotificar_(t0) {
       var cambio = Number(r.ULTIMO_CAMBIO) || Number(r.PRIMERA_VEZ) || 0;
       return ahora - cambio >= QC.ESTABLE_MS;  // aún se está escribiendo: se avisa en el próximo escaneo
     });
-    // v1.9.0 · Avisos de solicitudes MODIFICADAS por PCP (qué cambió exactamente; uno por solicitud, sin duplicados).
-    try { avisarModificaciones_(reg, ctx, ahora, hor, sigue); } catch (em) { logAux_('FCM_MODIF_ERROR', String(em && em.message || em)); }
     var quedan = function () {
-      var hay = reg.list.some(function (r) {
-        return r.ESTADO_REG === 'ACTIVO' && (esPendienteNotif_(r.NOTIFICADO) || r.NOTIFICADO === 'ENVIANDO' || !!r.MODIF);
-      });
+      var hay = reg.list.some(function (r) { return r.ESTADO_REG === 'ACTIVO' && (esPendienteNotif_(r.NOTIFICADO) || r.NOTIFICADO === 'ENVIANDO'); });
       // Fuera de horario las pendientes de aviso no necesitan escaneo completo hasta el inicio del horario.
       setProp_('PEND_NOTIF', hay ? (hor.enHorario ? '1' : 'DIFERIDO') : '0');
       resumenNotificaciones_(reg.list);
@@ -1606,57 +1368,6 @@ function escanearYNotificar_(t0) {
     quedan();
   })(); } finally { lock.releaseLock(); }
   return salida;
-}
-
-/**
- * v1.9.0 · Avisa las modificaciones de PCP ya estables (sin cambios durante QC.ESTABLE_MS) de solicitudes que SIGUEN
- * pendientes. Una notificación por solicitud (desde 6, una agrupada). La etiqueta (tag) incluye el contenido del cambio:
- * Android reemplaza un reenvío idéntico en vez de duplicarlo. Si el envío falla se reintenta como máximo 3 veces.
- */
-function avisarModificaciones_(reg, ctx, ahora, hor, sigue) {
-  var cambio = false;
-  var listas = reg.list.filter(function (r) {
-    if (r.ESTADO_REG !== 'ACTIVO' || !r.MODIF) return false;
-    if (!sigue(r)) { r.MODIF = ''; cambio = true; return false; }   // ya liberada u observada: el cambio no requiere aviso
-    return ahora - (Number(r.MODIF_MS) || 0) >= QC.ESTABLE_MS;
-  });
-  if (!listas.length || !hor.enHorario || !prop_('FCM_SERVICE_ACCOUNT')) { if (cambio) saveRegistry_(reg.list); return; }
-  var etiqueta = function (f) {
-    var c = ctx.fields[f] != null ? ctx.headers[ctx.fields[f]] : null;
-    return c && c.nombre ? String(c.nombre).toUpperCase() : f;
-  };
-  var detalle = function (r) {
-    var mod = {};
-    try { mod = JSON.parse(String(r.MODIF)); } catch (e) { mod = {}; }
-    return Object.keys(mod).map(function (f) {
-      return etiqueta(f) + ': ' + (mod[f][0] === '' ? '(vacío)' : mod[f][0]) + ' → ' + (mod[f][1] === '' ? '(vacío)' : mod[f][1]);
-    });
-  };
-  var enviar = function (grupo) {
-    var res;
-    if (grupo.length === 1) {
-      var r = grupo[0], row = reg.rowByFila[r.FILA], F = ctx.fields;
-      var v = function (f) { return row && F[f] != null ? String(row.display[F[f]] || '').trim() : ''; };
-      var lineas = detalle(r);
-      res = sendFcm_('SOLICITUD MODIFICADA POR PCP', ['COD: ' + (v('CODIGO') || r.CODIGO) + '   OT: ' + (v('OT') || r.OT)].concat(lineas).join('\n'),
-        { tipo: 'modificada', id: String(r.ID), fila: String(r.FILA), ot: v('OT'), codigo: v('CODIGO'), cambios: lineas.join(' | ').slice(0, 900) },
-        'mod_' + r.ID + '_' + hashRapido_(String(r.MODIF)));
-    } else {
-      res = sendFcm_(grupo.length + ' SOLICITUDES MODIFICADAS POR PCP',
-        grupo.slice(0, 6).map(function (r) { return 'OT ' + r.OT + ' · ' + r.CODIGO + ': ' + detalle(r).join('; '); }).join('\n').slice(0, 900),
-        { tipo: 'lote', ids: grupo.map(function (r) { return r.ID; }).join(','), motivo: 'modificadas' },
-        'mod_lote_' + Utilities.formatDate(new Date(ahora), QC.TZ, 'yyyyMMdd_HHmm'));
-    }
-    var resumen = grupo.map(function (r) { return r.OT + '/' + r.CODIGO + ' {' + detalle(r).join('; ') + '}'; }).join(', ');
-    grupo.forEach(function (r) {
-      var intentos = Number(String(r.MODIF_MS).split('#')[1] || 0);
-      if (res.ok || intentos >= 2) r.MODIF = '';
-      else r.MODIF_MS = String(Number(String(r.MODIF_MS).split('#')[0]) || ahora) + '#' + (intentos + 1);
-    });
-    logAux_(res.ok ? 'FCM_MODIF_OK' : 'FCM_MODIF_ERROR', resumen + (res.ok ? '' : ' | ' + res.detalle));
-  };
-  if (listas.length > QC.MAX_NOTIF_INDIVIDUALES) enviar(listas); else listas.forEach(function (r) { enviar([r]); });
-  saveRegistry_(reg.list);
 }
 
 /* ---------- Contenido de notificaciones: hora del Excel (A/B) vs. hora de detección del sistema ---------- */
@@ -1923,15 +1634,40 @@ function tareasRemotas_() {
     logAux_('VERIFICACION_PRODUCCION', JSON.stringify(v));
     setConfig_('VERIFICAR_PRODUCCION', 'HECHO ' + nowIso_() + ' → ' + v.resultado);
   }
-  // v1.9.0 · Sin copias de seguridad automáticas: la preparación/activación de producción solo verifica (lectura).
+  if (si('RESPALDAR_AHORA')) {
+    setConfig_('RESPALDAR_AHORA', 'EN CURSO ' + nowIso_());
+    var b = respaldarOriginal_('MANUAL', { pruebaRestauracion: true });
+    setConfig_('RESPALDAR_AHORA', (b.ok ? 'HECHO ' : 'FALLÓ ') + nowIso_() + ' → ' + b.resultado + ' ' + (b.url || ''));
+  }
+  if (si('ORGANIZAR_RESPALDOS')) {
+    // v1.4.0: ordena los respaldos existentes en la carpeta dedicada (mover, nunca borrar) y aplica retención.
+    setConfig_('ORGANIZAR_RESPALDOS', 'EN CURSO ' + nowIso_());
+    deleteProp_('RESPALDOS_ORG_INTENTO');
+    var res = 'OK';
+    try { organizarRespaldosSiCorresponde_(); aplicarRetencion_(Date.now()); }
+    catch (eo) { res = 'FALLÓ: ' + String(eo.message || eo).slice(0, 160); }
+    setConfig_('ORGANIZAR_RESPALDOS', 'HECHO ' + nowIso_() + ' → ' + (prop_('RESPALDOS_ORGANIZADOS') === QC.VERSION ? 'carpeta organizada' : res));
+  }
   if (si('PREPARAR_PRODUCCION')) {
+    // Procedimiento previo SIN activar: respaldo PRE_PRODUCCION + restauración + verificación. Nunca cambia MODO.
     setConfig_('PREPARAR_PRODUCCION', 'EN CURSO ' + nowIso_());
-    var modoAntes = modo_(), pv = verificarProduccion();
-    logAux_('PREPARACION_PRODUCCION', JSON.stringify({ verificacion: pv.resultado, modoAntes: modoAntes, modoDespues: modo_() }));
-    setConfig_('PREPARAR_PRODUCCION', 'HECHO ' + nowIso_() + ' → verificación ' + pv.resultado + ', MODO ' + modo_() + ' (sin cambios)');
+    var modoAntes = modo_();
+    var pr = respaldarOriginal_('PRE_PRODUCCION', { pruebaRestauracion: true });
+    var pv = verificarProduccion();
+    logAux_('PREPARACION_PRODUCCION', JSON.stringify({ respaldo: pr.resultado, archivoId: pr.archivoId, restauracion: pr.restauracion,
+      verificacion: pv.resultado, modoAntes: modoAntes, modoDespues: modo_() }));
+    setConfig_('PREPARAR_PRODUCCION', 'HECHO ' + nowIso_() + ' → respaldo ' + pr.resultado + ', verificación ' + pv.resultado +
+      ', MODO ' + modo_() + ' (sin cambios)');
   }
   if (si('ACTIVAR_PRODUCCION')) {
     setConfig_('ACTIVAR_PRODUCCION', 'EN CURSO ' + nowIso_());
+    // Regla: sin copia de seguridad íntegra y restaurable del original, NO se activa producción.
+    var r = respaldarOriginal_('PRE_PRODUCCION', { pruebaRestauracion: true });
+    if (!r.ok) {
+      logAux_('PRODUCCION_RECHAZADA', 'Respaldo previo fallido: ' + JSON.stringify(r));
+      setConfig_('ACTIVAR_PRODUCCION', 'RECHAZADO ' + nowIso_() + ' → respaldo previo fallido (ver LOG y RESPALDOS)');
+      return;
+    }
     var w = verificarProduccion();
     if (w.resultado !== 'LISTO PARA PRODUCCION') {
       logAux_('PRODUCCION_RECHAZADA', JSON.stringify(w));
@@ -1939,9 +1675,185 @@ function tareasRemotas_() {
       return;
     }
     withLock_(function () { setProp_('MODO', 'PRODUCCION'); });
-    logAux_('PRODUCCION_ACTIVADA', 'MODO=PRODUCCION. Verificación: ' + JSON.stringify(w));
-    setConfig_('ACTIVAR_PRODUCCION', 'HECHO ' + nowIso_() + ' → MODO PRODUCCION');
+    logAux_('PRODUCCION_ACTIVADA', 'MODO=PRODUCCION. Respaldo previo: ' + r.url + ' | verificación: ' + JSON.stringify(w));
+    setConfig_('ACTIVAR_PRODUCCION', 'HECHO ' + nowIso_() + ' → MODO PRODUCCION (respaldo ' + r.archivoId + ')');
   }
+}
+
+/* =================================================================
+ * COPIAS DE SEGURIDAD DEL SHEET ORIGINAL (solo LECTURA del original)
+ * -----------------------------------------------------------------
+ * - Copia cada hoja del original a un Google Sheets NUEVO (Sheet.copyTo: valores, fórmulas,
+ *   formatos y validaciones), con la misma configuración regional y zona horaria.
+ * - Verifica integridad: reabre la copia por ID y compara una huella MD5 de cada celda
+ *   (fórmula si la tiene; si no, valor mostrado) y las dimensiones, contra el original.
+ * - Prueba de restauración (opcional): restaura la copia en OTRO Sheets nuevo y vuelve a comparar.
+ *   Nunca se restaura sobre el original.
+ * - Incluye una copia del HISTORIAL de liberaciones de la app (historial independiente).
+ * - Registra cada respaldo en la hoja RESPALDOS de la base auxiliar. v1.4.0: carpeta dedicada y retención
+ *   de 30 días (solo respaldos/pruebas de COMESA QC más antiguos van a la papelera; nunca el último íntegro).
+ * ================================================================= */
+
+var RESPALDO_PREFIJO = 'COMESA QC - RESPALDO Calidad Solicitud de Liberacion ';
+
+/** Huella de una hoja: dimensiones + MD5 de cada celda (fórmula o valor mostrado). */
+function huellaHoja_(sh) {
+  var lr = sh.getLastRow(), lc = sh.getLastColumn();
+  if (lr < 1 || lc < 1) return { filas: Math.max(lr, 0), columnas: Math.max(lc, 0), md5: md5_('vacia') };
+  var rg = sh.getRange(1, 1, lr, lc);
+  var d = rg.getDisplayValues(), f = rg.getFormulas();
+  var partes = [];
+  for (var i = 0; i < lr; i++) {
+    var fila = [];
+    for (var j = 0; j < lc; j++) fila.push(f[i][j] ? 'F:' + f[i][j] : 'V:' + d[i][j]);
+    partes.push(fila.join('\u0001'));
+  }
+  return { filas: lr, columnas: lc, md5: md5_(partes.join('\u0002')) };
+}
+
+/** Huella de lo que se VE: dimensiones + MD5 de los valores mostrados de todas las celdas. */
+function huellaValores_(sh) {
+  var lr = sh.getLastRow(), lc = sh.getLastColumn();
+  if (lr < 1 || lc < 1) return { filas: Math.max(lr, 0), columnas: Math.max(lc, 0), md5: md5_('vacia') };
+  var d = sh.getRange(1, 1, lr, lc).getDisplayValues();
+  return { filas: lr, columnas: lc, md5: md5_(d.map(function (r) { return r.join('\u0001'); }).join('\u0002')) };
+}
+
+function mismaHuella_(a, b) { return a.filas === b.filas && a.columnas === b.columnas && a.md5 === b.md5; }
+
+function respaldarOriginal_(motivo, opts) {
+  if (entornoPruebas_()) return { ok: false, resultado: 'NO_PERMITIDO', motivo: 'ENTORNO_PRUEBAS', detalle: ['El entorno de pruebas no accede al Excel original.'] };
+  opts = opts || {};
+  var t0 = Date.now();
+  var out = { ok: false, motivo: motivo, resultado: 'FALLIDO', archivoId: '', url: '', hojas: [], legible: false, restauracion: 'NO SOLICITADA', detalle: [] };
+  try {
+    var src = SpreadsheetApp.openById(QC.SHEET_ID_ORIGINAL);           // solo lectura
+    var sello = Utilities.formatDate(new Date(Date.now()), QC.TZ, 'yyyy-MM-dd HHmm');
+    var dst = SpreadsheetApp.create(RESPALDO_PREFIJO + sello + ' (' + motivo + ')');
+    out.archivoId = dst.getId(); out.url = dst.getUrl();
+    try { moverA_(out.archivoId, carpetaRespaldos_()); }           // v1.4.0: carpeta dedicada (si falla, queda en Mi unidad)
+    catch (em) { out.detalle.push('No se movió a la carpeta de respaldos: ' + (em.message || em)); }
+    dst.setSpreadsheetLocale(src.getSpreadsheetLocale());
+    dst.setSpreadsheetTimeZone(src.getSpreadsheetTimeZone());
+    var info = dst.getSheets()[0];
+    info.setName('INFO_RESPALDO');
+
+    var huellas = {};
+    src.getSheets().forEach(function (sh) {
+      var nombre = sh.getName();
+      var antes = huellaHoja_(sh);
+      var antesVal = huellaValores_(sh);
+      var copia = sh.copyTo(dst);                                      // copyTo lee el original, escribe en la copia
+      copia.setName(nombre);
+      // Capa VALORES: lo que se VE en cada celda, como texto. Preserva resultados que una copia no
+      // recalcula igual (p. ej. funciones =AI(...) o externas). Se escribe en el RESPALDO, nunca en el original.
+      var lr = sh.getLastRow(), lc = sh.getLastColumn();
+      var cv = copia.copyTo(dst);
+      cv.setName(nombre + ' (VALORES)');
+      if (lr > 0 && lc > 0) {
+        var rgv = cv.getRange(1, 1, lr, lc);
+        rgv.setNumberFormat('@');
+        rgv.setValues(sh.getRange(1, 1, lr, lc).getDisplayValues());
+      }
+      huellas[nombre] = { antes: antes, antesVal: antesVal, hoja: sh };
+    });
+    var hist = auxSheet_('HISTORIAL');                                  // historial independiente de la app
+    var ch = hist.copyTo(dst);
+    ch.setName('HISTORIAL_APP');
+    SpreadsheetApp.flush();
+
+    // Legibilidad e integridad: reabrir la copia por ID y comparar con el original
+    var re = SpreadsheetApp.openById(out.archivoId);
+    var todoOk = true, filas = 0;
+    Object.keys(huellas).forEach(function (nombre) {
+      var c = re.getSheetByName(nombre);
+      var hc = c ? huellaHoja_(c) : null;
+      var ok = !!hc && mismaHuella_(hc, huellas[nombre].antes);
+      if (!ok && hc) {                                                  // PCP pudo editar durante la copia: comparar con el estado actual
+        var ahora = huellaHoja_(huellas[nombre].hoja);
+        ok = mismaHuella_(hc, ahora);
+        if (ok) out.detalle.push(nombre + ': el original cambió durante la copia; la copia coincide con su estado actual');
+      }
+      if (!ok) { todoOk = false; out.detalle.push(nombre + ': la huella de la copia NO coincide con el original'); }
+      // Capa VALORES: debe reproducir exactamente lo que se ve en el original
+      var cvv = re.getSheetByName(nombre + ' (VALORES)');
+      var hv = cvv ? huellaValores_(cvv) : null;
+      var okv = !!hv && mismaHuella_(hv, huellas[nombre].antesVal);
+      if (!okv && hv) {
+        okv = mismaHuella_(hv, huellaValores_(huellas[nombre].hoja));
+        if (okv) out.detalle.push(nombre + ' (VALORES): el original cambió durante la copia; coincide con su estado actual');
+      }
+      if (!okv) { todoOk = false; out.detalle.push(nombre + ' (VALORES): los valores mostrados NO coinciden con el original'); }
+      out.hojas.push({ hoja: nombre, filas: hc ? hc.filas : 0, columnas: hc ? hc.columnas : 0, md5: hc ? hc.md5 : '',
+        md5Valores: hv ? hv.md5 : '', integra: ok && okv });
+      filas += hc ? hc.filas : 0;
+    });
+    out.legible = todoOk && out.hojas.length === src.getSheets().length;
+    if (!out.legible) out.detalle.push('Copia incompleta o ilegible');
+
+    // Prueba de restauración en un Sheets NUEVO (nunca sobre el original)
+    if (opts.pruebaRestauracion && out.legible) {
+      var rest = SpreadsheetApp.create('COMESA QC - PRUEBA DE RESTAURACION ' + sello + ' (puede archivarse)');
+      rest.setSpreadsheetLocale(re.getSpreadsheetLocale());
+      rest.setSpreadsheetTimeZone(re.getSpreadsheetTimeZone());
+      var rok = true;
+      out.hojas.forEach(function (h) {
+        var r = re.getSheetByName(h.hoja).copyTo(rest);
+        r.setName(h.hoja);
+        if (huellaHoja_(r).md5 !== h.md5) rok = false;
+      });
+      out.restauracion = rok ? 'OK ' + rest.getId() : 'FALLÓ ' + rest.getId();
+      try { moverA_(rest.getId(), subcarpetaPruebas_()); } catch (em2) { out.detalle.push('Prueba no movida: ' + (em2.message || em2)); }
+      if (!rok) out.detalle.push('La restauración de prueba no reproduce la copia');
+    }
+
+    info.getRange(1, 1, 9, 2).setValues([
+      ['Respaldo de', src.getName() + ' (' + QC.SHEET_ID_ORIGINAL + ')'],
+      ['Fecha (Lima)', sello],
+      ['Motivo', motivo],
+      ['Hojas', out.hojas.map(function (h) { return h.hoja + ' ' + h.filas + 'x' + h.columnas; }).join(', ')],
+      ['Huellas MD5', out.hojas.map(function (h) { return h.hoja + ' fórmulas=' + h.md5 + ' valores=' + h.md5Valores; }).join(', ')],
+      ['Íntegro y legible', out.legible ? 'SI' : 'NO'],
+      ['Prueba de restauración', out.restauracion],
+      ['Incluye', 'Cada hoja del original (fórmulas, formatos, validaciones) + "<hoja> (VALORES)" con lo que se ve en cada celda + HISTORIAL_APP'],
+      ['Restaurar', 'Abrir este archivo → clic derecho en la pestaña → Copiar en → hoja de cálculo destino. No editar este respaldo.']
+    ]);
+    out.ok = out.legible && (!opts.pruebaRestauracion || out.restauracion.indexOf('OK') === 0);
+    out.resultado = out.ok ? 'OK' : 'FALLIDO';
+    out.filas = filas;
+  } catch (e) {
+    out.detalle.push(String(e && e.message || e));
+  }
+  out.segundos = Math.round((Date.now() - t0) / 1000);
+  try {
+    var rs = auxSheet_('RESPALDOS');
+    var rg = rs.getRange(rs.getLastRow() + 1, 1, 1, RESP_COLS.length);
+    rg.setNumberFormat('@');
+    rg.setValues([[nowIso_(), motivo, out.resultado, out.archivoId, out.url, out.hojas.length, String(out.filas || 0),
+      out.hojas.map(function (h) { return h.hoja + ' F=' + h.md5 + ' V=' + h.md5Valores; }).join(' '), out.legible ? 'SI' : 'NO', out.restauracion,
+      String(out.segundos), out.detalle.join(' | ')].map(String)]);
+  } catch (e2) { out.detalle.push('No se pudo registrar en RESPALDOS: ' + e2); out.ok = false; }
+  logAux_(out.ok ? 'RESPALDO_OK' : 'RESPALDO_FALLIDO', JSON.stringify(out));
+  if (out.ok) setProp_('ULTIMO_RESPALDO_OK', String(Date.now()));
+  else alertaSistema_('RESPALDO FALLIDO (' + motivo + ')', 'El respaldo del Excel original no pudo completarse o verificarse: ' +
+    (out.detalle.join(' | ') || 'ver LOG').slice(0, 300), 'respaldo');
+  return out;
+}
+
+/** Respaldo diario automático: una vez por día (Lima) a partir de las 22:00; reintenta cada 30 min si falla. */
+function respaldoDiarioSiCorresponde_() {
+  if (entornoPruebas_()) return;      // el entorno de pruebas nunca lee ni respalda el Excel original
+  var ahora = new Date(Date.now());
+  var hoy = Utilities.formatDate(ahora, QC.TZ, 'yyyy-MM-dd');
+  var hora = Number(Utilities.formatDate(ahora, QC.TZ, 'H'));
+  if (hora < 22) return;
+  var ultOk = Number(prop_('ULTIMO_RESPALDO_OK') || 0);
+  if (ultOk && Utilities.formatDate(new Date(ultOk), QC.TZ, 'yyyy-MM-dd') === hoy) return;
+  var ultIntento = Number(prop_('ULTIMO_RESPALDO_INTENTO') || 0);
+  if (Date.now() - ultIntento < 30 * 60 * 1000) return;
+  setProp_('ULTIMO_RESPALDO_INTENTO', String(Date.now()));
+  var r = respaldarOriginal_('DIARIO', { pruebaRestauracion: false });
+  if (r.ok) { try { aplicarRetencion_(Date.now()); } catch (e) { logAux_('RESPALDO_RETENCION_ERROR', String(e && e.message || e)); } }
 }
 
 /** Actualiza el valor de una clave EXISTENTE en CONFIG (base auxiliar). */
@@ -1975,38 +1887,12 @@ function withLock_(fn) {
 function mascaraClave_(k) { k = String(k || ''); return k ? k.slice(0, 4) + '…(' + k.length + ' caracteres)' : '(sin clave)'; }
 
 function checkKey_(k) {
-  var v = clavesValidas_();
-  if (!v.length) throw qcErr_('NO_INSTALADO', 'Backend no instalado: ejecute instalar().');
-  if (!k || v.indexOf(String(k)) < 0) throw qcErr_('CLAVE_INVALIDA', 'Clave de aplicación inválida.');
-  __memo.claveNueva = String(k) === prop_('APP_KEY_NUEVA');
+  var key = prop_('APP_KEY');
+  if (!key) throw qcErr_('NO_INSTALADO', 'Backend no instalado: ejecute instalar().');
+  var nva = prop_('APP_KEY_NUEVA');   // reversión: los teléfonos con la clave nueva siguen funcionando
+  if (nva && String(k || '') === nva) return;
+  if (String(k || '') !== key) throw qcErr_('CLAVE_INVALIDA', 'Clave de aplicación inválida.');
 }
-
-/* v1.9.1 · CAMBIO DE CLAVE SIN CORTAR EL SERVICIO
- *  1. prepararClaveNueva(): crea APP_KEY_NUEVA. Desde ese momento se aceptan la actual y la nueva.
- *  2. Se compila la app con la clave nueva y se instala en todos los teléfonos (Diagnóstico indica cuál usa cada uno).
- *  3. revocarClaveAnterior(): la anterior deja de funcionar. Antes, volver a publicar la página de evidencias con la nueva.
- *  Si hiciera falta: restaurarClaveAnterior() la acepta otra vez. La anterior nunca se borra. */
-function clavesValidas_() {
-  var ant = prop_('APP_KEY'), nva = prop_('APP_KEY_NUEVA'), v = [];
-  if (nva) v.push(nva);
-  if (ant && !(nva && prop_('APP_KEY_ANTERIOR') === 'REVOCADA')) v.push(ant);
-  return v;
-}
-function prepararClaveNueva() {
-  if (!prop_('APP_KEY')) throw qcErr_('NO_INSTALADO', 'Backend no instalado: ejecute instalar().');
-  if (!prop_('APP_KEY_NUEVA')) setProp_('APP_KEY_NUEVA', (Utilities.getUuid() + Utilities.getUuid()).replace(/-/g, ''));
-  Logger.log('APP_KEY_NUEVA lista: %s. Cópiela desde Configuración del proyecto → Propiedades del script.', mascaraClave_(prop_('APP_KEY_NUEVA')));
-}
-function revocarClaveAnterior() {
-  if (!prop_('APP_KEY_NUEVA')) throw qcErr_('SIN_CLAVE_NUEVA', 'Primero ejecute prepararClaveNueva() e instale la app nueva.');
-  var desde = Utilities.formatDate(new Date(Date.now() - 7 * 86400000), QC.TZ, "yyyy-MM-dd'T'HH:mm:ss");
-  var usan = resumenVersionesApp_().instalaciones.filter(function (x) { return x.clave !== 'NUEVA' && String(x.ultimaVez) >= desde; });
-  if (usan.length) throw qcErr_('CLAVE_EN_USO', 'No se revocó: ' + usan.length + ' teléfono(s) usaron la clave anterior en los últimos 7 días (' +
-    usan.map(function (x) { return x.id + ' v' + x.version; }).join(', ') + ').');
-  setProp_('APP_KEY_ANTERIOR', 'REVOCADA');
-  logAux_('CLAVE_REVOCADA', 'La clave anterior de la app dejó de aceptarse.');
-}
-function restaurarClaveAnterior() { deleteProp_('APP_KEY_ANTERIOR'); logAux_('CLAVE_RESTAURADA', 'La clave anterior de la app se acepta otra vez.'); }
 
 function modo_() { return prop_('ENTORNO') !== 'PRUEBAS' && prop_('MODO') === 'PRODUCCION' ? 'PRODUCCION' : 'PRUEBA'; }
 function entornoPruebas_() { return prop_('ENTORNO') === 'PRUEBAS'; }
@@ -2414,6 +2300,274 @@ function calcularDashboard_(data, f, nowMs) {
   };
 }
 
+/* =================================================================
+ * v1.4.0 · CENTRO DE SEGURIDAD Y RESPALDOS
+ * -----------------------------------------------------------------
+ * Drive REST v3 con el token del propio proyecto (alcance drive.file: solo archivos creados por
+ * COMESA QC). Nunca toca el Excel original. Mover = cambiar de carpeta (no borra). Retención: solo
+ * respaldos y pruebas de restauración de COMESA QC con más de 30 días van a la PAPELERA
+ * (recuperable 30 días). El último respaldo íntegro jamás se elimina. No existe restauración
+ * automática: restaurar es un procedimiento manual, autorizado y verificado.
+ * ================================================================= */
+
+var RESP_CARPETA = 'COMESA QC – Respaldos';
+var RESP_SUBCARPETA = 'Pruebas de restauración';
+var RESP_RETENCION_DIAS = 30;
+var PRUEBA_PREFIJO = 'COMESA QC - PRUEBA DE RESTAURACION ';
+var MIME_CARPETA = 'application/vnd.google-apps.folder';
+
+function driveApi_(method, path, query, body) {
+  var qs = query ? '?' + Object.keys(query).map(function (k) { return k + '=' + encodeURIComponent(query[k]); }).join('&') : '';
+  var o = { method: method, headers: { Authorization: 'Bearer ' + ScriptApp.getOAuthToken() }, muteHttpExceptions: true };
+  if (body) { o.contentType = 'application/json'; o.payload = JSON.stringify(body); }
+  var r = UrlFetchApp.fetch('https://www.googleapis.com/drive/v3/' + path + qs, o);
+  var c = r.getResponseCode(), t = r.getContentText();
+  if (c >= 300) throw qcErr_('DRIVE_' + c, 'Drive ' + method.toUpperCase() + ' ' + path.split('?')[0] + ' → HTTP ' + c + ': ' + String(t).slice(0, 200));
+  return t ? JSON.parse(t) : {};
+}
+
+function crearCarpeta_(nombre, padre) {
+  var b = { name: nombre, mimeType: MIME_CARPETA,
+    description: 'Respaldos automáticos de COMESA QUALITY CONTROL. No editar. Restaurar solo mediante procedimiento autorizado.' };
+  if (padre) b.parents = [padre];
+  return driveApi_('post', 'files', { fields: 'id' }, b).id;
+}
+
+/** Carpeta dedicada (se crea una sola vez). */
+function carpetaRespaldos_() {
+  var id = prop_('CARPETA_RESPALDOS');
+  if (id) {
+    try { var f = driveApi_('get', 'files/' + id, { fields: 'id,trashed' }); if (!f.trashed) return id; } catch (e) { /* se recrea */ }
+  }
+  id = crearCarpeta_(RESP_CARPETA, null);
+  setProp_('CARPETA_RESPALDOS', id);
+  setProp_('CARPETA_PRUEBAS', crearCarpeta_(RESP_SUBCARPETA, id));
+  logAux_('RESPALDO_CARPETA', 'Carpeta dedicada creada: https://drive.google.com/drive/folders/' + id);
+  return id;
+}
+
+function subcarpetaPruebas_() {
+  var raiz = carpetaRespaldos_(), id = prop_('CARPETA_PRUEBAS');
+  if (id) { try { if (!driveApi_('get', 'files/' + id, { fields: 'trashed' }).trashed) return id; } catch (e) { /* se recrea */ } }
+  id = crearCarpeta_(RESP_SUBCARPETA, raiz); setProp_('CARPETA_PRUEBAS', id); return id;
+}
+
+/** Mueve (no copia ni borra) un archivo de COMESA QC a la carpeta indicada. */
+function moverA_(fileId, carpeta) {
+  var f = driveApi_('get', 'files/' + fileId, { fields: 'parents,trashed' });
+  if (f.trashed) return false;
+  var padres = f.parents || [];
+  if (padres.length === 1 && padres[0] === carpeta) return false;
+  var q = { addParents: carpeta, fields: 'id' };
+  var quitar = padres.filter(function (x) { return x !== carpeta; });
+  if (quitar.length) q.removeParents = quitar.join(',');
+  driveApi_('patch', 'files/' + fileId, q, {});
+  return true;
+}
+
+function filasRespaldos_() {
+  var rs = auxSheet_('RESPALDOS');
+  if (rs.getLastRow() < 2) return [];
+  return rs.getRange(2, 1, rs.getLastRow() - 1, RESP_COLS.length).getDisplayValues().map(function (r) {
+    var o = {}; RESP_COLS.forEach(function (k, i) { o[k] = r[i]; }); return o;
+  });
+}
+function idPrueba_(rest) { var m = String(rest || '').match(/^(?:OK|FALLÓ) (\S+)/); return m ? m[1] : ''; }
+
+/** Una vez: ordena los respaldos existentes (raíz de Mi unidad) dentro de la carpeta dedicada. */
+function organizarRespaldosSiCorresponde_() {
+  if (prop_('RESPALDOS_ORGANIZADOS') === QC.VERSION) return;
+  if (Date.now() - Number(prop_('RESPALDOS_ORG_INTENTO') || 0) < 6 * 3600000) return;   // si falla, reintenta cada 6 h (sin LOG cada minuto)
+  setProp_('RESPALDOS_ORG_INTENTO', String(Date.now()));
+  var raiz = carpetaRespaldos_(), sub = subcarpetaPruebas_(), movidos = 0, errores = [];
+  filasRespaldos_().forEach(function (r) {
+    [[r.ARCHIVO_ID, raiz], [idPrueba_(r.RESTAURACION), sub]].forEach(function (x) {
+      if (!x[0]) return;
+      try { if (moverA_(x[0], x[1])) movidos++; } catch (e) { errores.push(x[0] + ': ' + e.message); }
+    });
+  });
+  logAux_(errores.length ? 'RESPALDO_ORGANIZACION_PARCIAL' : 'RESPALDO_ORGANIZACION',
+    movidos + ' archivo(s) movido(s) a «' + RESP_CARPETA + '» (no se eliminó ninguno)' + (errores.length ? ' | ' + errores.join(' | ') : ''));
+  if (!errores.length) setProp_('RESPALDOS_ORGANIZADOS', QC.VERSION);
+}
+
+/** Retención: conserva todo lo de los últimos 30 días; lo anterior va a la papelera (nunca el último íntegro). */
+function aplicarRetencion_(nowMs) {
+  var limite = nowMs - RESP_RETENCION_DIAS * 86400000;
+  var ok = filasRespaldos_().filter(function (r) { return r.RESULTADO === 'OK'; });
+  var proteger = ok.length ? ok[ok.length - 1].ARCHIVO_ID : '';
+  var enviados = [];
+  [carpetaRespaldos_(), subcarpetaPruebas_()].forEach(function (carpeta) {
+    var tok = '';
+    do {
+      var q = { q: "'" + carpeta + "' in parents and trashed=false", fields: 'nextPageToken,files(id,name,createdTime,mimeType)', pageSize: 200 };
+      if (tok) q.pageToken = tok;
+      var r = driveApi_('get', 'files', q);
+      (r.files || []).forEach(function (f) {
+        if (f.mimeType === MIME_CARPETA || f.id === proteger) return;
+        if (f.name.indexOf(RESPALDO_PREFIJO) !== 0 && f.name.indexOf(PRUEBA_PREFIJO) !== 0) return;  // solo archivos de COMESA QC
+        if (Date.parse(f.createdTime) >= limite) return;
+        driveApi_('patch', 'files/' + f.id, { fields: 'id' }, { trashed: true });
+        enviados.push(f.name);
+      });
+      tok = r.nextPageToken || '';
+    } while (tok);
+  });
+  if (enviados.length) logAux_('RESPALDO_RETENCION', enviados.length + ' archivo(s) con más de ' + RESP_RETENCION_DIAS +
+    ' días enviados a la papelera (recuperables 30 días): ' + enviados.join(', '));
+  return enviados.length;
+}
+
+function tamanoArchivo_(id) {
+  try { var f = driveApi_('get', 'files/' + id, { fields: 'quotaBytesUsed,size' }); return Number(f.size || f.quotaBytesUsed || 0) || null; }
+  catch (e) { return null; }
+}
+
+function apiRespaldos_() {
+  var filas = filasRespaldos_();
+  var ok = filas.filter(function (r) { return r.RESULTADO === 'OK'; });
+  var ult = filas[filas.length - 1] || null, ultOk = ok[ok.length - 1] || null;
+  var conPrueba = filas.filter(function (r) { return /^(OK|FALLÓ) /.test(r.RESTAURACION); });
+  var ultPrueba = conPrueba[conPrueba.length - 1] || null;
+  var out = {
+    ok: true, version: QC.VERSION, generado: nowIso_(),
+    carpeta: null, propietario: '', disponibles: null, errores: [],
+    ultimo: ult && { fecha: ult.FECHA, motivo: ult.MOTIVO, resultado: ult.RESULTADO, url: ult.URL, legible: ult.LEGIBLE,
+      filas: ult.FILAS, huella: ult.HUELLA_MD5, detalle: ult.DETALLE },
+    ultimoOk: ultOk && { fecha: ultOk.FECHA, motivo: ultOk.MOTIVO, url: ultOk.URL, archivoId: ultOk.ARCHIVO_ID, filas: ultOk.FILAS,
+      huella: ultOk.HUELLA_MD5, tamanoBytes: tamanoArchivo_(ultOk.ARCHIVO_ID) },
+    ultimaPruebaRestauracion: ultPrueba && { fecha: ultPrueba.FECHA, resultado: ultPrueba.RESTAURACION.indexOf('OK') === 0 ? 'OK' : 'FALLÓ',
+      archivoId: idPrueba_(ultPrueba.RESTAURACION) },
+    ultimaVerificacion: JSON.parse(prop_('RESPALDO_ULT_VERIF') || 'null'),
+    registrados: filas.length, registradosOk: ok.length,
+    historial: filas.slice(-15).reverse().map(function (r) {
+      return { fecha: r.FECHA, motivo: r.MOTIVO, resultado: r.RESULTADO, url: r.URL, legible: r.LEGIBLE,
+        restauracion: r.RESTAURACION.split(' ')[0] || '', segundos: r.SEGUNDOS };
+    }),
+    politica: {
+      diario: 'Automático todos los días desde las 22:00 (Lima); reintenta cada 30 min si falla.',
+      retencionDias: RESP_RETENCION_DIAS,
+      retencion: 'Se conservan todos los respaldos de los últimos ' + RESP_RETENCION_DIAS + ' días. Los más antiguos van a la papelera de Drive (recuperables 30 días más). El último respaldo íntegro nunca se elimina.',
+      integridad: 'Huella MD5 de cada celda (fórmulas) y de los valores mostrados; se compara con el original al crear y al verificar.',
+      original: 'El respaldo es un archivo NUEVO; el Excel original solo se lee. No existe restauración automática.',
+      restauracion: 'Procedimiento manual, autorizado y verificado: abrir el respaldo → pestaña → «Copiar en» → hoja destino nueva; verificar huellas antes de usarla.'
+    },
+    correoSemanal: estadoCorreo_(),
+    original: { id: QC.SHEET_ID_ORIGINAL, modo: modo_() }
+  };
+  try {
+    var id = carpetaRespaldos_();
+    var c = driveApi_('get', 'files/' + id, { fields: 'id,name,owners(emailAddress,displayName),webViewLink' });
+    var own = (c.owners || [])[0] || {};
+    out.propietario = own.emailAddress || '';
+    out.carpeta = { id: id, nombre: c.name, url: c.webViewLink || ('https://drive.google.com/drive/folders/' + id),
+      ubicacion: 'Google Drive › Mi unidad' + (own.emailAddress ? ' (' + own.emailAddress + ')' : '') + ' › ' + c.name,
+      organizada: prop_('RESPALDOS_ORGANIZADOS') === QC.VERSION };
+    var n = 0, tok = '';
+    do {
+      var q = { q: "'" + id + "' in parents and trashed=false and mimeType!='" + MIME_CARPETA + "'", fields: 'nextPageToken,files(id)', pageSize: 200 };
+      if (tok) q.pageToken = tok;
+      var r = driveApi_('get', 'files', q); n += (r.files || []).length; tok = r.nextPageToken || '';
+    } while (tok);
+    out.disponibles = n;
+  } catch (e) {
+    var msg = String(e.message || e);
+    var apiOff = /has not been used|is disabled|accessNotConfigured|SERVICE_DISABLED/i.test(msg);
+    out.errores.push(apiOff ? 'La API de Google Drive no está habilitada en el proyecto de Apps Script: no se puede consultar ni ordenar la carpeta.' : msg);
+    out.apiDriveDeshabilitada = apiOff;
+    if (prop_('RESPALDOS_ORGANIZADOS') !== QC.VERSION) {
+      out.ubicacionSinApi = 'Raíz de «Mi unidad» de la cuenta propietaria del backend (verificado en la auditoría del 20/11/2026; ' +
+        'los respaldos aún no se han movido a la carpeta dedicada).';
+    }
+  }
+  try {
+    var o = SpreadsheetApp.openById(QC.SHEET_ID_ORIGINAL);
+    out.original.nombre = o.getName(); out.original.conectado = true;
+  } catch (e2) { out.original.conectado = false; out.errores.push('Excel original: ' + e2.message); }
+  out.independiente = out.correoSemanal.estado === 'OK';
+  out.advertenciaIndependencia = out.independiente ? '' :
+    'Los respaldos están en la MISMA cuenta de Google que el backend (una sola cuenta). La copia independiente semanal por correo aún no está activa: ' + out.correoSemanal.detalle;
+  return out;
+}
+
+/** Verifica (solo lectura) que el último respaldo íntegro siga coincidiendo con sus huellas registradas. */
+function apiVerificarRespaldo_() {
+  var ok = filasRespaldos_().filter(function (r) { return r.RESULTADO === 'OK'; });
+  var r = ok[ok.length - 1];
+  var res = { fecha: nowIso_(), respaldo: r ? r.FECHA : '', archivoId: r ? r.ARCHIVO_ID : '', hojas: [], resultado: 'SIN RESPALDOS' };
+  if (r) {
+    try {
+      var ss = SpreadsheetApp.openById(r.ARCHIVO_ID);
+      var todo = true;
+      var rx = /(.+?) F=([0-9a-f]{32})(?: V=([0-9a-f]{32}))?(?: |$)/g, m;
+      while ((m = rx.exec(String(r.HUELLA_MD5))) !== null) {
+        var sh = ss.getSheetByName(m[1]), sv = ss.getSheetByName(m[1] + ' (VALORES)');
+        var hf = sh ? huellaHoja_(sh).md5 : '', hv = sv ? huellaValores_(sv).md5 : '';
+        var okF = hf === m[2], okV = !m[3] || hv === m[3];
+        if (!okF || !okV) todo = false;
+        res.hojas.push({ hoja: m[1], formulas: okF ? 'COINCIDE' : 'NO COINCIDE', valores: m[3] ? (okV ? 'COINCIDE' : 'NO COINCIDE') : 'NO REGISTRADO' });
+      }
+      res.resultado = res.hojas.length && todo ? 'VERIFICADO' : 'NO COINCIDE';
+    } catch (e) { res.resultado = 'ERROR'; res.detalle = String(e.message || e); }
+  }
+  setProp_('RESPALDO_ULT_VERIF', JSON.stringify(res));
+  logAux_(res.resultado === 'VERIFICADO' ? 'RESPALDO_VERIFICADO' : 'RESPALDO_VERIFICACION_FALLIDA', JSON.stringify(res));
+  if (res.resultado !== 'VERIFICADO') alertaSistema_('VERIFICACIÓN DE RESPALDO: ' + res.resultado,
+    'El último respaldo (' + res.respaldo + ') no pasó la verificación de integridad. Revise Seguridad y copias de respaldo.', 'verif');
+  return { ok: true, verificacion: res };
+}
+
+/* ---------- Copia independiente semanal por correo (requiere autorizar el envío de correo) ---------- */
+
+function estadoCorreo_() {
+  var cfg = getConfig_();
+  var dest = String(cfg.RESPALDO_CORREO || '').trim();
+  var e = JSON.parse(prop_('CORREO_ESTADO') || 'null');
+  if (!dest) return { estado: 'NO CONFIGURADO', destino: '', detalle: 'falta indicar el correo destino (CONFIG → RESPALDO_CORREO).' };
+  var enmasc = dest.replace(/^(.{2}).*(@.*)$/, '$1***$2');
+  if (!e) return { estado: 'PENDIENTE', destino: enmasc, detalle: 'se enviará el próximo lunes desde las 07:00.' };
+  return { estado: e.ok ? 'OK' : 'ERROR', destino: enmasc, ultimo: e.fecha, sha256: e.sha256 || '',
+    detalle: e.ok ? 'último envío ' + e.fecha : (e.detalle || 'error') };
+}
+
+function correoSemanalSiCorresponde_(nowMs) {
+  if (entornoPruebas_()) return;
+  var d = new Date(nowMs);
+  // v1.5.0: primero el día y la hora (sin abrir CONFIG); antes se leía CONFIG cada minuto.
+  if (Utilities.formatDate(d, QC.TZ, 'u') !== '1' || Number(Utilities.formatDate(d, QC.TZ, 'H')) < 7) return;
+  if (prop_('CORREO_SEMANA') === Utilities.formatDate(d, QC.TZ, 'yyyy-MM-dd')) return;
+  var cfg = getConfig_();
+  var dest = String(cfg.RESPALDO_CORREO || '').trim();
+  if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(dest)) return;
+  var semana = Utilities.formatDate(d, QC.TZ, 'yyyy-MM-dd');
+  if (prop_('CORREO_SEMANA') === semana) return;
+  if (nowMs - Number(prop_('CORREO_INTENTO') || 0) < 6 * 3600000) return;   // como máximo un intento cada 6 h
+  setProp_('CORREO_INTENTO', String(nowMs));
+  var ok = filasRespaldos_().filter(function (r) { return r.RESULTADO === 'OK'; });
+  var r = ok[ok.length - 1];
+  var est = { fecha: nowIso_(), ok: false };
+  try {
+    if (!r) throw new Error('no hay respaldo íntegro para enviar');
+    var resp = UrlFetchApp.fetch('https://www.googleapis.com/drive/v3/files/' + r.ARCHIVO_ID +
+      '/export?mimeType=' + encodeURIComponent('application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'),
+      { headers: { Authorization: 'Bearer ' + ScriptApp.getOAuthToken() }, muteHttpExceptions: true });
+    if (resp.getResponseCode() !== 200) throw new Error('exportación HTTP ' + resp.getResponseCode());
+    var blob = resp.getBlob().setName('COMESA_QC_Respaldo_' + r.FECHA.slice(0, 10) + '.xlsx');
+    var sha = Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, blob.getBytes())
+      .map(function (b) { var h = (b & 0xff).toString(16); return h.length === 1 ? '0' + h : h; }).join('');
+    MailApp.sendEmail({ to: dest, subject: 'COMESA QC · Copia independiente semanal del Excel de PCP (' + r.FECHA.slice(0, 10) + ')',
+      body: 'Copia semanal independiente generada automáticamente por COMESA QUALITY CONTROL.\n\nRespaldo: ' + r.FECHA + ' (' + r.MOTIVO +
+        ')\nHuellas: ' + r.HUELLA_MD5 + '\nSHA-256 del adjunto: ' + sha + '\n\nNo responda este correo.', attachments: [blob] });
+    est.ok = true; est.sha256 = sha; setProp_('CORREO_SEMANA', semana);
+    logAux_('CORREO_RESPALDO_OK', 'Copia semanal enviada a ' + dest + ' · SHA-256 ' + sha);
+  } catch (e) {
+    est.detalle = /permiso|permission|authoriz|autoriz/i.test(String(e)) ?
+      'falta autorizar el envío de correo en el proyecto Apps Script (procedimiento en el informe).' : String(e.message || e);
+    logAux_('CORREO_RESPALDO_ERROR', est.detalle);
+  }
+  setProp_('CORREO_ESTADO', JSON.stringify(est));
+}
+
 /* ---------- Alertas del sistema y recordatorios (un aviso por evento; nunca masivos) ---------- */
 
 function alertaSistema_(titulo, cuerpo, clave) {
@@ -2762,8 +2916,7 @@ function escribirObs_(ctx, fila, texto, recId, res) {
   if (FIELD_ALIASES.OBS.indexOf(hdr) < 0) throw qcErr_('COLUMNA_CAMBIO', 'El encabezado de la columna OBS cambió durante la operación. No se escribió.');
   var rg = ctx.sheet.getRange(fila, col + 1);
   if (rg.getFormula()) { res.omitidos.push('OBS (tiene fórmula, no se sobrescribe)'); return; }
-  if (!enl.urls.length) return writeQcCell_(ctx, 'OBS', fila, texto, res);   // todas las fotos eliminadas: sin enlace
-  aplicarEnlaceCelda_(rg, texto, enl.urls, enl.nums);
+  aplicarEnlaceCelda_(rg, texto, enl.urls);
   res.escritos.push('OBS');
 }
 
@@ -2798,9 +2951,8 @@ function obsSinEnlace_(s) {
 }
 function tieneLineaEnlace_(s) { return EVID_LINEA_RE.test(String(s == null ? '' : s)); }
 /** v1.8.2 · Formato de la celda con enlace: texto original + «📷 Foto» azul subrayado; centrado vertical, a la izquierda. */
-function aplicarEnlaceCelda_(rg, texto, urls, nums) {
-  // v1.8.4 · Sin URLs (todas las fotos eliminadas en Telegram): queda solo la observación original, sin «📷 Foto».
-  rg.setRichTextValue(urls && urls.length ? obsConEnlace_(texto, urls, nums) : SpreadsheetApp.newRichTextValue().setText(obsSinEnlace_(texto)).build());
+function aplicarEnlaceCelda_(rg, texto, urls) {
+  rg.setRichTextValue(obsConEnlace_(texto, urls));
   rg.setVerticalAlignment('middle');
   rg.setHorizontalAlignment('left');
 }
@@ -2811,25 +2963,14 @@ function aplicarEnlaceCelda_(rg, texto, urls, nums) {
  */
 function enlaceRegistro_(url, token, foto) { return url + (url.indexOf('?') >= 0 ? '&' : '?') + 't=' + token + (foto ? '&f=' + foto : ''); }
 /** Enlaces del registro: uno por foto de OBSERVACIÓN (en el orden de la página), o uno solo si hay una foto. */
-/** v1.8.4 · Foto que lleva enlace en la columna U: toda foto de OBSERVACIÓN y las de LIBERACIÓN subidas con el interruptor
- *  «Adjuntar enlace fotográfico al Excel al liberar» activado (ENLACE_EXCEL ≠ NO_APLICA). */
-function fotoEnlazable_(f) { return f.TIPO === 'OBSERVACION' || (f.TIPO === 'LIBERACION' && !!f.ENLACE_EXCEL && f.ENLACE_EXCEL !== 'NO_APLICA'); }
-/** Mismo orden que la página de evidencias (observaciones primero, luego por fecha y orden): «📷 Foto k» abre la foto k. */
-function ordenFotosPagina_(a, c) {
-  return a.TIPO === c.TIPO ? (a.FECHA === c.FECHA ? Number(a.ORDEN) - Number(c.ORDEN) : (a.FECHA < c.FECHA ? -1 : 1)) : (a.TIPO === 'OBSERVACION' ? -1 : 1);
-}
 function enlacesRegistro_(url, recId) {
   var token = tokenDeRegistro_(recId);
-  var todas = leerFotos_().filas.filter(function (f) { return f.ID_REGISTRO === String(recId); }).sort(ordenFotosPagina_);
-  // v1.8.4 · Solo fotos DISPONIBLES: las eliminadas en Telegram no se enlazan (la numeración sigue la de la página).
-  var pos = [], hubo = false;
-  todas.forEach(function (f, i) { if (fotoEnlazable_(f)) { hubo = true; if (f.ESTADO === 'DISPONIBLE' || !f.ESTADO) pos.push(i + 1); } });
-  if (!token || !hubo) return null;
+  var n = leerFotos_().filas.filter(function (f) { return f.ID_REGISTRO === String(recId) && f.TIPO === 'OBSERVACION'; }).length;
+  if (!token || !n) return null;
   var urls = [];
-  if (pos.length === 1 && pos[0] === 1) urls.push(enlaceRegistro_(url, token));   // una sola foto enlazada y es la 1.ª: enlace simple
-  else pos.forEach(function (k) { urls.push(enlaceRegistro_(url, token, k)); });
-  return { token: token, urls: urls, nums: pos,
-    obs: todas.some(function (f) { return f.TIPO === 'OBSERVACION'; }), lib: todas.some(function (f) { return f.TIPO === 'LIBERACION' && fotoEnlazable_(f); }) };
+  if (n === 1) urls.push(enlaceRegistro_(url, token));
+  else for (var k = 1; k <= n; k++) urls.push(enlaceRegistro_(url, token, k));
+  return { token: token, urls: urls };
 }
 var TOKEN_ENLACE_RE = /^[0-9a-f]{64}$/;
 function nuevoTokenEnlace_() {
@@ -2843,20 +2984,14 @@ function tokenDeRegistro_(recId) {
   return f ? f.TOKEN_ENLACE : '';
 }
 /** Texto original + línea «📷 Foto» (1 foto) o «📷 Foto 1  📷 Foto 2 …» (varias), cada una con su enlace, azul y subrayada. */
-function textoEnlaces_(texto, n, nums) {
+function textoEnlaces_(texto, n) {
   var base = obsSinEnlace_(texto), partes = [];
-  // v1.8.4: el número es la posición de la foto en la página («📷 Foto 3» abre la 3.ª aunque la 2.ª se haya eliminado).
-  for (var k = 1; k <= n; k++) {
-    var num = nums && nums[k - 1] ? nums[k - 1] : k;
-    partes.push(n === 1 && num === 1 ? EVID_TEXTO : EVID_TEXTO + ' ' + num);
-  }
-  // v1.8.4: el enlace va en la MISMA línea que la observación (antes en una línea nueva, que quedaba oculta o desplazada
-  // hacia abajo en filas de altura fija). La observación original se conserva tal cual.
-  return { base: base, partes: partes, full: (base ? base + '  ' : '') + partes.join('  ') };
+  for (var k = 1; k <= n; k++) partes.push(n === 1 ? EVID_TEXTO : EVID_TEXTO + ' ' + k);
+  return { base: base, partes: partes, full: (base ? base + '\n' : '') + partes.join('  ') };
 }
-function obsConEnlace_(texto, urls, nums) {
+function obsConEnlace_(texto, urls) {
   urls = Array.isArray(urls) ? urls : [urls];
-  var t = textoEnlaces_(texto, urls.length, nums), pos = t.full.length - t.partes.join('  ').length;
+  var t = textoEnlaces_(texto, urls.length), pos = t.full.length - t.partes.join('  ').length;
   var estilo = SpreadsheetApp.newTextStyle().setForegroundColor('#1155CC').setUnderline(true).build();
   var b = SpreadsheetApp.newRichTextValue().setText(t.full);
   t.partes.forEach(function (p, k) { b = b.setLinkUrl(pos, pos + p.length, urls[k]).setTextStyle(pos, pos + p.length, estilo); pos += p.length + 2; });
@@ -3068,15 +3203,12 @@ function operacionHistorial_(idOp) {
 
 /** Datos ACTUALES del registro en el Excel (ubicación, proceso, observación…), localizado por su ID interno. */
 function datosRegistro_(recId) {
-  var dir = filaDirectaRegistro_(recId);   // v1.8.4: una fila en vez de todo el Excel (más rápido al subir fotos)
-  if (!dir) return null;
-  var rec = dir.rec, ctx, row;
-  if (dir.row) { ctx = dir.ctx; row = dir.row; }
-  else {
-    ctx = loadSource_({ soloMostrados: true });
-    var cands = ctx.rows.filter(function (r) { return r.huella === rec.HUELLA; });
-    row = cands.length === 1 ? cands[0] : cands.filter(function (r) { return r.fila === Number(rec.FILA); })[0];
-  }
+  var reg = loadRegistry_(), rec = null;
+  reg.forEach(function (r) { if (String(r.ID) === String(recId)) rec = r; });
+  if (!rec) return null;
+  var ctx = loadSource_({ soloMostrados: true });
+  var cands = ctx.rows.filter(function (r) { return r.huella === rec.HUELLA; });
+  var row = cands.length === 1 ? cands[0] : cands.filter(function (r) { return r.fila === Number(rec.FILA); })[0];
   if (!row) return { activo: false };
   var F = ctx.fields, v = function (f) { return F[f] == null ? '' : String(row.display[F[f]] == null ? '' : row.display[F[f]]).trim(); };
   return { activo: rec.ESTADO_REG === 'ACTIVO', fila: row.fila, codigo: v('CODIGO'), ot: v('OT'), proceso: v('PROCESO'),
@@ -3139,11 +3271,9 @@ function apiSubirEvidencias_(b) {
     try { env = tgEnviarFotos_(tipo, blobs, texto); }
     catch (e) { deleteProp_(claveEnv); logAux_('EVIDENCIA_ERROR', tipo + ' · operación ' + idOp.slice(0, 8) + ' · ' + tgSanear_(e.message)); throw e; }
     var ahora = nowIso_(), token = tokenDeRegistro_(op.id) || nuevoTokenEnlace_();
-    // v1.8.4 · Interruptor de Ajustes «Adjuntar enlace fotográfico al Excel al liberar» (lo envía la app con cada lote).
-    var enlaceLib = tipo === 'LIBERACION' && (b.enlaceExcel === true || b.enlaceExcel === 'true');
     filas = env.mensajes.map(function (m, i) {
       return [Utilities.getUuid(), op.id, idOp, tipo, op.codigo, op.ot, ubic, datos.proceso || '', tipo === 'OBSERVACION' ? op.observacion : '',
-        ahora, op.inspector, env.chat, m.message_id, m.file_id, m.mini, i + 1, 'DISPONIBLE', tipo === 'OBSERVACION' || enlaceLib ? 'PENDIENTE' : 'NO_APLICA',
+        ahora, op.inspector, env.chat, m.message_id, m.file_id, m.mini, i + 1, 'DISPONIBLE', tipo === 'OBSERVACION' ? 'PENDIENTE' : 'NO_APLICA',
         'Telegram: ' + env.mensajes.length + ' foto(s), ' + env.intentos + ' intento(s)', token, subidoPor];
     });
     // Enviadas: si el índice fallara, un reintento escribe el índice con estos datos y NO vuelve a enviar.
@@ -3158,7 +3288,7 @@ function apiSubirEvidencias_(b) {
   logAux_('EVIDENCIA_ENVIADA', tipo + ' · COD ' + op.codigo + ' · OT ' + op.ot + ' · ' + filas.length + ' foto(s) · chat ' + filas[0][11] +
     ' · operación ' + idOp.slice(0, 8));
   var out = respuestaEvidencia_(tipo, fotosDeOperacion_(idOp, tipo), false);
-  if (tipo === 'OBSERVACION' || (filas[0] && (filas[0][17] || filas[0].ENLACE_EXCEL) === 'PENDIENTE')) {
+  if (tipo === 'OBSERVACION') {
     try { out.enlaceExcel = escribirEnlaceEvidencia_(op.id); }
     catch (el) { out.enlaceExcel = 'PENDIENTE'; logAux_('ERROR', 'Enlace de evidencia (se reintentará): ' + String(el && el.message || el)); }
   }
@@ -3168,7 +3298,7 @@ function apiSubirEvidencias_(b) {
 function respuestaEvidencia_(tipo, filas, duplicado) {
   return { ok: true, duplicado: duplicado, tipo: tipo, enviadas: filas.length, chatId: filas.length ? filas[0].CHAT_ID || filas[0][11] : '',
     mensajes: filas.map(function (f) { return Number(f.MESSAGE_ID || f[12]); }),
-    enlaceExcel: (filas[0] && (filas[0].ENLACE_EXCEL || filas[0][17])) || (tipo === 'OBSERVACION' ? 'PENDIENTE' : 'NO_APLICA') };
+    enlaceExcel: tipo === 'OBSERVACION' ? (filas[0] && (filas[0].ENLACE_EXCEL || filas[0][17])) || 'PENDIENTE' : 'NO_APLICA' };
 }
 
 /* ----------------------------- Hipervínculo en la columna OBSERVACIÓN ----------------------------- */
@@ -3181,22 +3311,13 @@ function respuestaEvidencia_(tipo, filas, duplicado) {
 function escribirEnlaceEvidencia_(recId) {
   var url = prop_('EVIDENCIAS_URL');
   if (!url) return 'PENDIENTE';
-  var esDelRegistro = function (f) { return f.ID_REGISTRO === String(recId) && fotoEnlazable_(f); };
+  var esDelRegistro = function (f) { return f.ID_REGISTRO === String(recId) && f.TIPO === 'OBSERVACION'; };
   return withLock_(function () {
-    // v1.8.4 · Atajo: se lee SOLO la fila guardada del registro (antes, todo el Excel). Si la fila no coincide
-    // (PCP ordenó o movió filas), se usa la búsqueda completa de siempre.
-    var dir = filaDirectaRegistro_(recId), ctx, row, F;
-    if (dir && dir.rec && dir.rec.ESTADO_REG !== 'ACTIVO') { marcarFotos_(esDelRegistro, 'ENLACE_EXCEL', 'REGISTRO_NO_ENCONTRADO'); return 'REGISTRO_NO_ENCONTRADO'; }
-    if (dir && dir.row) { ctx = dir.ctx; row = dir.row; }
-    else {
-      ctx = loadSource_();
-      var reg = syncRegistry_(ctx), rec = reg.byId[recId];
-      if (!rec || rec.ESTADO_REG !== 'ACTIVO') { marcarFotos_(esDelRegistro, 'ENLACE_EXCEL', 'REGISTRO_NO_ENCONTRADO'); return 'REGISTRO_NO_ENCONTRADO'; }
-      var cands = ctx.rows.filter(function (r) { return r.huella === rec.HUELLA; });
-      row = cands.length === 1 ? cands[0] : (rec._match === 'HUELLA_FILA' ? reg.rowByFila[rec.FILA] : null);
-      if (!row || row.huella !== rec.HUELLA) return 'PENDIENTE';                 // ambiguo: se reintenta más tarde
-    }
-    F = ctx.fields;
+    var ctx = loadSource_(), reg = syncRegistry_(ctx), rec = reg.byId[recId], F = ctx.fields;
+    if (!rec || rec.ESTADO_REG !== 'ACTIVO') { marcarFotos_(esDelRegistro, 'ENLACE_EXCEL', 'REGISTRO_NO_ENCONTRADO'); return 'REGISTRO_NO_ENCONTRADO'; }
+    var cands = ctx.rows.filter(function (r) { return r.huella === rec.HUELLA; });
+    var row = cands.length === 1 ? cands[0] : (rec._match === 'HUELLA_FILA' ? reg.rowByFila[rec.FILA] : null);
+    if (!row || row.huella !== rec.HUELLA) return 'PENDIENTE';                 // ambiguo: se reintenta más tarde
     if (F.OBS == null) return 'PENDIENTE';
     var hdr = norm_(ctx.sheet.getRange(ctx.headerRow, F.OBS + 1).getDisplayValue());
     if (FIELD_ALIASES.OBS.indexOf(hdr) < 0) return 'PENDIENTE';
@@ -3205,30 +3326,19 @@ function escribirEnlaceEvidencia_(recId) {
     var enl = enlacesRegistro_(url, recId);
     if (!enl) return 'PENDIENTE';
     var rt = rg.getRichTextValue(), texto = rt ? rt.getText() : rg.getDisplayValue();
-    // v1.8.3/1.8.4: no se escribe el enlace si la fila ya no tiene lo que lo justifica: observación vigente (texto u
-    // CANT_OBS > 0) para fotos de observación, o CANT_LIB > 0 para fotos de liberación. La celda queda intacta.
-    var num = function (f) { var t = F[f] == null ? '' : String(row.display[F[f]] == null ? '' : row.display[F[f]]).trim(); return t ? toNum_(t) : 0; };
-    var obsVigente = !!obsSinEnlace_(texto) || num('CANT_OBS') > 0, libVigente = num('CANT_LIB') > 0;
-    if (!((enl.obs && obsVigente) || (enl.lib && libVigente))) {
+    // v1.8.3: si PCP/Calidad ya retiró la observación de la fila (CANT_OBS vacía o 0 y sin texto en OBS),
+    // NO se vuelve a escribir el enlace: la celda se deja tal cual y la foto queda marcada OMITIDO.
+    var cantObsTxt = F.CANT_OBS == null ? '' : String(row.display[F.CANT_OBS] == null ? '' : row.display[F.CANT_OBS]).trim();
+    if (!obsSinEnlace_(texto) && (!cantObsTxt || !(toNum_(cantObsTxt) > 0))) {
       marcarFotos_(esDelRegistro, 'ENLACE_EXCEL', 'OMITIDO');
-      logAux_('ENLACE_OMITIDO', 'Fila ' + row.fila + ' sin observación ni liberación vigente · registro ' + recId + ' · no se escribe el enlace');
+      logAux_('ENLACE_OMITIDO', 'Fila ' + row.fila + ' sin observación vigente (CANT_OBS/OBS vacías) · registro ' + recId + ' · no se escribe el enlace');
       return 'OMITIDO';
     }
-    if (!enl.urls.length) {
-      // v1.8.4 · Todas las fotos enlazadas fueron eliminadas en Telegram: se quita SOLO la línea «📷 Foto», la
-      // observación original queda intacta (mismo formato de alineación).
-      if (tieneLineaEnlace_(texto)) {
-        aplicarEnlaceCelda_(rg, texto, []);
-        logAux_('ENLACE_RETIRADO', 'Fila ' + row.fila + ' · registro ' + recId + ' · todas sus fotos fueron eliminadas en Telegram');
-      }
-      marcarFotos_(esDelRegistro, 'ENLACE_EXCEL', 'SIN_FOTOS_DISPONIBLES');
-      return 'SIN_FOTOS_DISPONIBLES';
-    }
-    var esperado = textoEnlaces_(texto, enl.urls.length, enl.nums).full;
+    var esperado = textoEnlaces_(texto, enl.urls.length).full;
     var actuales = rt ? (rt.getRuns() || []).map(function (run) { return run.getLinkUrl(); }).filter(String) : [];
     var yaEsta = texto === esperado && actuales.join('|') === enl.urls.join('|');
     if (!yaEsta) {
-      aplicarEnlaceCelda_(rg, texto, enl.urls, enl.nums);
+      aplicarEnlaceCelda_(rg, texto, enl.urls);
       logAux_('ENLACE_EVIDENCIA', 'Fila ' + row.fila + ' · OT ' + txt_(row.display[F.OT]) + ' · COD ' + txt_(row.display[F.CODIGO]) + ' · registro ' + recId);
     }
     marcarFotos_(esDelRegistro, 'ENLACE_EXCEL', 'ESCRITO');
@@ -3236,44 +3346,17 @@ function escribirEnlaceEvidencia_(recId) {
   });
 }
 
-/**
- * v1.8.4 · Lee únicamente la fila guardada de un registro (FILA de REGISTROS) y comprueba su huella.
- * Devuelve { rec, ctx, row } si la fila sigue siendo la del registro; { rec } si no coincide (hay que buscar en todo
- * el Excel); null si el registro no existe. Evita leer las ~5 000 filas en cada subida de fotos.
- */
-function filaDirectaRegistro_(recId, conValores) {
-  var rec = null, regs = loadRegistry_();
-  regs.forEach(function (r) { if (String(r.ID) === String(recId)) rec = r; });
-  if (!rec) return null;
-  // v1.9.0 · Cuántos registros activos comparten la huella (filas idénticas → la ruta rápida no aplica).
-  var mismaHuella = regs.filter(function (r) { return r.ESTADO_REG === 'ACTIVO' && r.HUELLA === rec.HUELLA; }).length;
-  var fila = Number(rec.FILA);
-  var id = prop_('SHEET_ID') || (modo_() === 'PRODUCCION' ? QC.SHEET_ID_ORIGINAL : QC.SHEET_ID_PRUEBA);
-  var ss = SpreadsheetApp.openById(id), found = findSheet_(ss), sh = found.sheet, hd = found.header;
-  if (!(fila > hd.row) || fila > sh.getLastRow()) return { rec: rec };
-  var lastCol = sh.getLastColumn(), rg = sh.getRange(fila, 1, 1, lastCol);
-  var d = rg.getDisplayValues()[0], F = hd.fields, vals = conValores ? rg.getValues()[0] : d;
-  if (F.OBS != null && d[F.OBS] && tieneLineaEnlace_(d[F.OBS])) d[F.OBS] = obsSinEnlace_(d[F.OBS]);
-  if (fingerprint_(d, F) !== rec.HUELLA) return { rec: rec };
-  return { rec: rec, mismaHuella: mismaHuella, ctx: { ss: ss, sheet: sh, sheetName: sh.getName(), headerRow: hd.row, lastRow: sh.getLastRow(), lastCol: lastCol, fields: F,
-      headers: hd.headers, warnings: hd.warnings, missingForWrite: QC_REQUIRED_FOR_WRITE.filter(function (f) { return F[f] == null; }), rows: [] },
-    row: { fila: fila, display: d, values: vals, huella: rec.HUELLA, ready: hasAll_(d, F, READY_FIELDS),
-      clave: normField_(d, F, 'OT') + '|' + normField_(d, F, 'CODIGO') } };
-}
-
 /* ----------------------------- API: galería (app) ----------------------------- */
 
 /** evidencias {tipo?, q? (código u OT), desde?, hasta? (AAAA-MM-DD), ubicacion?, pagina?, tam?} → agrupado por operación. */
 function apiEvidencias_(p) {
-  var tipo = String(p.tipo || '').toUpperCase(), q = norm_(p.q || ''), ub = norm_(p.ubicacion || ''), insp = norm_(p.inspector || '');
+  var tipo = String(p.tipo || '').toUpperCase(), q = norm_(p.q || ''), ub = norm_(p.ubicacion || '');
   var desde = String(p.desde || ''), hasta = String(p.hasta || '');
   var grupos = {}, orden = [];
   leerFotos_().filas.forEach(function (f) {
     if (tipo && f.TIPO !== tipo) return;
     if (q && norm_(f.CODIGO).indexOf(q) < 0 && norm_(f.OT).indexOf(q) < 0) return;
     if (ub && norm_(f.UBICACION).indexOf(ub) < 0) return;
-    // v1.8.4 · Inspector: el responsable del registro o quien adjuntó las fotos.
-    if (insp && norm_(f.INSPECTOR).indexOf(insp) < 0 && norm_(f.SUBIDO_POR || '').indexOf(insp) < 0) return;
     var dia = f.FECHA.slice(0, 10);
     if ((desde && dia < desde) || (hasta && dia > hasta)) return;
     var k = f.ID_OPERACION + '|' + f.TIPO;
@@ -3295,17 +3378,12 @@ function apiFotoEvidencia_(p) {
   var id = String(p.idFoto || ''), mini = String(p.tam || '') === 'mini';
   var f = leerFotos_().filas.filter(function (x) { return x.ID_FOTO === id; })[0];
   if (!f || (p.idRegistro && f.ID_REGISTRO !== String(p.idRegistro))) throw qcErr_('FOTO_NO_ENCONTRADA', 'Fotografía no encontrada.');
-  // v1.8.4 · Una foto marcada ELIMINADA / NO_DISPONIBLE no se vuelve a pedir a Telegram ni se sirve desde la caché.
-  if (f.ESTADO === 'ELIMINADA') throw qcErr_('FOTO_ELIMINADA', 'Esta fotografía fue eliminada del grupo de Telegram.');
-  if (f.ESTADO === 'NO_DISPONIBLE') throw qcErr_('FOTO_NO_DISPONIBLE', 'La fotografía ya no se puede recuperar desde Telegram.');
-  // Comprobación al consultar (como máximo una vez cada VERIF_FOTO_S por foto): Telegram no avisa al bot de los borrados.
-  if (verificarFotoSiToca_(f) === 'ELIMINADA') throw qcErr_('FOTO_ELIMINADA', 'Esta fotografía fue eliminada del grupo de Telegram.');
   var ck = 'FOTO_' + (mini ? 'M_' : 'G_') + id, cache = null;
   try { cache = CacheService.getScriptCache().get(ck); } catch (e) { /* opcional */ }
   if (cache) return { ok: true, idFoto: id, mime: 'image/jpeg', b64: cache, cache: true };
   var d = tgDescargar_(mini ? (f.FILE_ID_MINI || f.FILE_ID) : f.FILE_ID);
   if (!d.ok) {
-    if (d.codigo === 400 || d.codigo === 404) marcarFotoNoDisponible_(f, 'NO_DISPONIBLE', 'getFile/descarga ' + d.codigo);
+    if (d.codigo === 400 || d.codigo === 404) marcarFotos_(function (x) { return x.ID_FOTO === id; }, 'ESTADO', 'NO_DISPONIBLE');
     throw qcErr_('FOTO_NO_DISPONIBLE', 'La fotografía no está disponible en Telegram (' + d.codigo + ').');
   }
   var b64 = Utilities.base64Encode(d.bytes);
@@ -3313,79 +3391,11 @@ function apiFotoEvidencia_(p) {
   return { ok: true, idFoto: id, mime: 'image/jpeg', b64: b64, bytes: d.bytes.length };
 }
 
-/* ----------------------------- v1.8.4 · Fotografías eliminadas en Telegram ----------------------------- */
-/*
- * La Bot API NO notifica al bot cuando un administrador borra un mensaje de un grupo (solo existe
- * «deleted_business_messages» para cuentas de empresa conectadas). Por eso la sincronización NO es instantánea:
- *   · al consultar una foto (app o página web) se comprueba si su mensaje sigue existiendo (máx. 1 vez cada 15 min);
- *   · una revisión periódica comprueba un lote de fotos cada hora, en rotación.
- * Comprobación sin efectos visibles: editMessageReplyMarkup sin teclado sobre el mensaje del propio bot. Si el mensaje
- * existe, Telegram responde «message is not modified» (o lo acepta sin cambios); si fue borrado, responde
- * «message to edit not found». SOLO esa respuesta marca ELIMINADA; cualquier otra deja el estado como estaba.
- * Nunca se borran filas del índice FOTOS ni registros del Excel; las demás fotos del registro no cambian.
- */
-var VERIF_FOTO_S = 900, VERIF_LOTE = 20, VERIF_CADA_MS = 3600000;
-var TG_MSG_BORRADO_RE = /message to edit not found|MESSAGE_ID_INVALID|message not found/i;
-
-/** 'DISPONIBLE' | 'ELIMINADA' | 'DESCONOCIDO' (sin conclusión: no se cambia nada). */
-function comprobarMensajeFoto_(f) {
-  if (!f.CHAT_ID || !f.MESSAGE_ID || !prop_('TELEGRAM_BOT_TOKEN')) return 'DESCONOCIDO';
-  var r = tgLlamar_('editMessageReplyMarkup', { chat_id: String(f.CHAT_ID), message_id: String(f.MESSAGE_ID) });
-  if (!r) return 'DESCONOCIDO';
-  if (r.ok) return 'DISPONIBLE';
-  if (r.parameters && r.parameters.migrate_to_chat_id) return 'DESCONOCIDO';     // grupo migrado: no se concluye
-  var desc = String(r.description || '');
-  if (r.error_code === 400 && TG_MSG_BORRADO_RE.test(desc)) return 'ELIMINADA';
-  if (r.error_code === 400 && /not modified|can't be edited|there is no reply markup/i.test(desc)) return 'DISPONIBLE';
-  return 'DESCONOCIDO';
-}
-
-/** Comprueba la foto si no se comprobó en los últimos VERIF_FOTO_S segundos. Marca ELIMINADA si corresponde. */
-function verificarFotoSiToca_(f) {
-  var k = 'VERIF_' + f.ID_FOTO, c = null;
-  try { c = CacheService.getScriptCache(); if (c.get(k)) return 'DISPONIBLE'; } catch (e) { c = null; }
-  var res = comprobarMensajeFoto_(f);
-  if (res === 'ELIMINADA') marcarFotoNoDisponible_(f, 'ELIMINADA', 'mensaje ' + f.MESSAGE_ID + ' borrado del grupo');
-  else if (res === 'DISPONIBLE' && c) { try { c.put(k, '1', VERIF_FOTO_S); } catch (e2) { /* opcional */ } }
-  return res;
-}
-
-/**
- * Marca UNA foto como ELIMINADA o NO_DISPONIBLE (solo su fila del índice), borra su copia en caché y, si tenía enlace
- * en la columna U, pide reescribir el enlace del registro sin esa foto (las demás fotos se conservan).
- */
-function marcarFotoNoDisponible_(f, estado, motivo) {
-  if (f.ESTADO === estado) return;
-  marcarFotos_(function (x) { return x.ID_FOTO === f.ID_FOTO; }, 'ESTADO', estado);
-  try { CacheService.getScriptCache().removeAll(['FOTO_M_' + f.ID_FOTO, 'FOTO_G_' + f.ID_FOTO, 'VERIF_' + f.ID_FOTO]); } catch (e) { /* opcional */ }
-  if (fotoEnlazable_(f) && f.ENLACE_EXCEL === 'ESCRITO')
-    marcarFotos_(function (x) { return x.ID_REGISTRO === f.ID_REGISTRO && fotoEnlazable_(x) && x.ENLACE_EXCEL === 'ESCRITO'; }, 'ENLACE_EXCEL', 'PENDIENTE');
-  logAux_('EVIDENCIA_' + estado, f.TIPO + ' · COD ' + f.CODIGO + ' · OT ' + f.OT + ' · foto ' + f.ORDEN + ' · ' + motivo + ' · registro ' + f.ID_REGISTRO);
-}
-
-/** Revisión periódica: hasta VERIF_LOTE fotos DISPONIBLES por hora, en rotación (cursor en Propiedades). */
-function revisarFotosEliminadas_() {
-  var ult = Number(prop_('EVID_VERIF_ULT') || 0);
-  if (Date.now() - ult < VERIF_CADA_MS) return null;
-  setProp_('EVID_VERIF_ULT', String(Date.now()));
-  var disp = leerFotos_().filas.filter(function (f) { return f.ESTADO === 'DISPONIBLE'; });
-  if (!disp.length) return { revisadas: 0, eliminadas: 0 };
-  var cursor = Number(prop_('EVID_VERIF_CURSOR') || 0) % disp.length, n = 0, elim = 0;
-  for (var i = 0; i < Math.min(VERIF_LOTE, disp.length); i++) {
-    var f = disp[(cursor + i) % disp.length], r = comprobarMensajeFoto_(f);
-    n++;
-    if (r === 'ELIMINADA') { marcarFotoNoDisponible_(f, 'ELIMINADA', 'revisión periódica'); elim++; }
-  }
-  setProp_('EVID_VERIF_CURSOR', String((cursor + n) % disp.length));
-  if (elim) logAux_('REVISION_EVIDENCIAS', n + ' foto(s) revisada(s); ' + elim + ' eliminada(s) en Telegram');
-  return { revisadas: n, eliminadas: elim };
-}
-
 /* ----------------------------- Servicio de la página web de evidencias ----------------------------- */
 
 /** Clave de servicio de la página (HMAC-SHA256 de una sal con APP_KEY): no revela APP_KEY y no sirve para escribir. */
-function claveServicioWeb_(k) {
-  k = k || clavesValidas_()[0];
+function claveServicioWeb_() {
+  var k = prop_('APP_KEY');
   if (!k) throw qcErr_('NO_INSTALADO', 'Backend no instalado.');
   return Utilities.computeHmacSha256Signature(SERVICIO_WEB_SAL, k).map(function (b) { return ('0' + (b & 255).toString(16)).slice(-2); }).join('');
 }
@@ -3417,7 +3427,7 @@ function fotosDeToken_(t) {
  * acceso del visitante se decide SOLO por el token del enlace: sin búsquedas, sin listados, sin acceso por ID.
  */
 function rutaWebEvidencias_(b) {
-  if (!clavesValidas_().some(function (k) { return String(b.svc || '') === claveServicioWeb_(k); })) throw qcErr_('CLAVE_INVALIDA', 'Clave de servicio inválida.');
+  if (String(b.svc || '') !== claveServicioWeb_()) throw qcErr_('CLAVE_INVALIDA', 'Clave de servicio inválida.');
   if (b.action === 'webRegistrarUrl') {
     var url = String(b.url || '');
     if (!/^https:\/\/script\.google\.com\/(a\/macros\/[^\/]+|macros)\/s\/[A-Za-z0-9_-]+\/exec$/.test(url)) throw qcErr_('URL_INVALIDA', 'URL de la página inválida.');
@@ -3436,7 +3446,7 @@ function rutaWebEvidencias_(b) {
     if (!fotos.some(function (f) { return f.ID_FOTO === idFoto; })) throw qcErr_('FOTO_NO_ENCONTRADA', 'Fotografía no encontrada.');
     return apiFotoEvidencia_({ idFoto: idFoto, tam: b.tam, idRegistro: fotos[0].ID_REGISTRO });
   }
-  fotos.sort(ordenFotosPagina_);
+  fotos.sort(function (a, c) { return a.TIPO === c.TIPO ? (a.FECHA === c.FECHA ? Number(a.ORDEN) - Number(c.ORDEN) : (a.FECHA < c.FECHA ? -1 : 1)) : (a.TIPO === 'OBSERVACION' ? -1 : 1); });
   var datos = datosRegistro_(fotos[0].ID_REGISTRO) || {};
   var f0 = fotos.filter(function (f) { return f.TIPO === 'OBSERVACION'; })[0] || fotos[0];
   // Sin el ID interno del registro ni datos de otros registros: solo lo que se muestra en la página.
@@ -3465,10 +3475,9 @@ function tareasEvidencias_(cfg, si) {
     try { logAux_('MIGRACION_ENLACES', migrarEnlaces182_()); setProp_('MIGRA_ENLACES_182', 'OK'); }
     catch (em) { logAux_('ERROR', 'Migración de enlaces 1.8.2: ' + String(em && em.message || em)); }
   }
-  try { revisarFotosEliminadas_(); } catch (er) { logAux_('ERROR', 'Revisión de fotos eliminadas: ' + String(er && er.message || er)); }
   if (prop_('EVIDENCIAS_URL')) {
     var pend = {};
-    leerFotos_().filas.forEach(function (f) { if (fotoEnlazable_(f) && f.ENLACE_EXCEL === 'PENDIENTE') pend[f.ID_REGISTRO] = true; });
+    leerFotos_().filas.forEach(function (f) { if (f.TIPO === 'OBSERVACION' && f.ENLACE_EXCEL === 'PENDIENTE') pend[f.ID_REGISTRO] = true; });
     Object.keys(pend).slice(0, 5).forEach(function (id) {
       try { escribirEnlaceEvidencia_(id); } catch (e) { logAux_('ERROR', 'Enlace de evidencia ' + id + ': ' + String(e && e.message || e)); }
     });
