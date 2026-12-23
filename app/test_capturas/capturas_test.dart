@@ -280,6 +280,22 @@ void main() {
     await capturar(t, '16_v170_ventana_pendientes_actualizando');
   });
 
+  testWidgets('v1.9.1 · Ventana de pendientes con letra grande, datos preliminares del servidor', (t) async {
+    await preparar(t, confirmado: false);
+    appState.sync
+      ..sincronizando = true
+      ..preliminarEn = '2026-12-23T08:38:05';
+    addTearDown(() => appState.sync
+      ..sincronizando = false
+      ..preliminarEn = null);
+    t.platformDispatcher.textScaleFactorTestValue = 1.3;
+    addTearDown(t.platformDispatcher.clearTextScaleFactorTestValue);
+    await t.pumpWidget(app(Scaffold(body: ResumenPendientesDialog(onVerPendientes: () {}))));
+    expect(find.byType(LinearProgressIndicator), findsNothing);
+    expect(find.textContaining('Datos del servidor de las 08:38'), findsOneWidget);
+    await capturar(t, '16b_v191_ventana_pendientes_preliminar');
+  });
+
   testWidgets('v1.7 · Liberaciones con filtro de áreas (OT · COD)', (t) async {
     await preparar(t, confirmado: true);
     await t.pumpWidget(app(SolicitudesScreen(titulo: 'Liberaciones', inicial: Filtro(), enTab: true)));
@@ -333,6 +349,15 @@ void main() {
         theme: buildTheme(Brightness.dark).copyWith(textTheme: buildTheme(Brightness.dark).textTheme.apply(fontFamily: 'Roboto')),
         home: home,
       );
+
+  testWidgets('v1.9.1 · Inicio (tema oscuro) y acceso a pendientes', (t) async {
+    await preparar(t, confirmado: false);
+    var ido = 0;
+    await t.pumpWidget(appOscuro(DashboardScreen(onIrSolicitudes: () {}, onIrPendientes: () => ido++)));
+    await capturar(t, '44_v191_inicio_oscuro');
+    await t.tap(find.byKey(const ValueKey('inicio_pendientes')));
+    expect(ido, 1);
+  });
 
   testWidgets('v1.8.4 · Pendientes compacto (tema claro)', (t) async {
     await preparar(t, confirmado: true, tamano: const Size(824, 1600), ppp: 2.0);

@@ -17,6 +17,10 @@ on:
         description: 'Actualizar también el despliegue del Web App (misma URL)'
         type: boolean
         default: true
+      commit_produccion:
+        description: 'Commit cuyo backend/Code.gs está HOY en producción (obligatorio si el repositorio es público)'
+        type: string
+        default: ''
 
 concurrency:
   group: desplegar-backend
@@ -33,6 +37,8 @@ jobs:
         shell: bash
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Validar secretos
         env:
@@ -83,7 +89,23 @@ jobs:
           echo "### Respaldo del código Apps Script previo al despliegue" >> "$GITHUB_STEP_SUMMARY"
           sed 's/^/    /' SHA256SUMS.txt >> "$GITHUB_STEP_SUMMARY"
 
+      # Repositorio público: el respaldo NO se sube (lo podría descargar cualquiera). En su lugar se exige que el código en
+      # producción sea idéntico a un commit de este repositorio: ese commit es el respaldo. Si no coincide, no se publica nada.
+      - name: Comprobar que producción está respaldada en git
+        if: ${{ github.event.repository.private != true }}
+        env:
+          COMMIT_PRODUCCION: ${{ inputs.commit_produccion }}
+        run: |
+          [[ "$COMMIT_PRODUCCION" =~ ^[0-9a-f]{7,40}$ ]] || { echo "::error::Indique commit_produccion (el código que hoy está en producción)"; exit 1; }
+          actual=""; for f in respaldo/Code.js respaldo/Code.gs; do [ -f "$f" ] && actual="$f"; done
+          [ -n "$actual" ] || { echo "::error::No se encontró Code en el proyecto de Apps Script"; exit 1; }
+          git show "$COMMIT_PRODUCCION:backend/Code.gs" > /tmp/esperado.gs
+          norm() { tr -d '\r' < "$1" | sed -e '$a\'; }
+          if cmp -s <(norm "$actual") <(norm /tmp/esperado.gs); then echo "Producción = $COMMIT_PRODUCCION: respaldo garantizado en git."
+          else echo "::error::El código en producción NO coincide con $COMMIT_PRODUCCION. No se publica nada."; exit 1; fi
+
       - uses: actions/upload-artifact@v4
+        if: ${{ github.event.repository.private == true }}
         with:
           name: respaldo-apps-script-${{ github.run_number }}
           path: respaldo/
@@ -101,7 +123,7 @@ jobs:
         if: ${{ inputs.actualizar_webapp }}
         run: |
           cd gas
-          clasp deployments | tee ../deployments.log
+          clasp deployments > ../deployments.log
           grep -q "$DEPLOYMENT_ID" ../deployments.log || { echo "::error::El despliegue de BACKEND_URL no existe en este proyecto."; exit 1; }
           clasp deploy --deploymentId "$DEPLOYMENT_ID" --description "COMESA QC ${GITHUB_SHA::7} (GitHub Actions #${GITHUB_RUN_NUMBER})"
 
@@ -109,6 +131,7 @@ jobs:
         env:
           BACKEND_URL: ${{ secrets.BACKEND_URL }}
           APP_KEY: ${{ secrets.APP_KEY }}
+          OCULTAR_DATOS: ${{ github.event.repository.private != true }}
         run: python3 backend/tools/diagnostico_backend.py
 
       - name: Borrar credenciales temporales

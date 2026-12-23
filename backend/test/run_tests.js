@@ -239,7 +239,10 @@ function makeContext(opts) {
       computeHmacSha256Signature: (v, k) => toBytes(crypto.createHmac('sha256', k).update(v, 'utf8').digest()),
       base64Decode: s => { if (!/^[A-Za-z0-9+/=\s]*$/.test(s)) throw new Error('base64 inválido'); return toBytes(Buffer.from(s, 'base64')); },
       base64Encode: v => Buffer.from(v.map(x => x & 255)).toString('base64'),
-      newBlob: (bytes, mime, name) => ({ bytes, mime, name, getBytes: () => bytes, getName: () => name }),
+      newBlob: (bytes, mime, name) => { if (typeof bytes === 'string') bytes = toBytes(Buffer.from(bytes, 'utf8'));
+        return { bytes, mime, name, getBytes: () => bytes, getName: () => name, getDataAsString: () => Buffer.from(bytes.map(x => x & 255)).toString('utf8') }; },
+      gzip: b => ctx.Utilities.newBlob(toBytes(require('zlib').gzipSync(Buffer.from(b.getBytes().map(x => x & 255)))), 'application/x-gzip'),
+      ungzip: b => { if (b.mime !== 'application/x-gzip') throw new Error('ungzip exige application/x-gzip'); return ctx.Utilities.newBlob(toBytes(require('zlib').gunzipSync(Buffer.from(b.getBytes().map(x => x & 255)))), 'text/plain'); },
       sleep: () => {}
     },
     UrlFetchApp: {
@@ -2170,5 +2173,94 @@ console.log('\n[27] v1.9.0 · Avisos de cambios reales del Excel (cantidad, hora
   ok(FCM_SENT.length === m0, 'PCP volvió al valor original → ningún aviso');
   ok(origWrites().length === 0, 'Solo lectura del Excel de PCP');
 }
+console.log('\n[v1.9.1-A] Respuesta inmediata al abrir la app');
+{
+  const N = makeContext(); N.instalar(); PROPS.MODO = 'PRODUCCION';
+  const CD = vm.runInContext('Date', N); let T = Date.parse('2026-12-23T13:00:00Z'); CD.now = () => T;
+  const sinK = o => { const x = JSON.parse(JSON.stringify(o)); ['serverTime', 'leidoEn', 'preliminar', 'completo', 'msLectura', 'resumen'].forEach(k => delete x[k]); return JSON.stringify(x, Object.keys(x).sort()); };
+  CACHE = {};
+  const r0 = post(N, { action: 'cambios', base: '', rapido: '1' });
+  ok(r0.ok && !r0.preliminar && r0.filas.length > 1000, 'Sin lectura previa: responde la consulta normal (completa, ' + r0.filas.length + ' filas)');
+  const v0 = r0.datosVersion; T += 3 * 60000;
+  const locks = N.LockService.getScriptLock; N.LockService.getScriptLock = () => { throw new Error('usó el bloqueo'); };
+  ABIERTOS.length = 0;
+  const r1 = post(N, { action: 'cambios', base: v0, rapido: '1' });
+  ok(r1.ok && r1.preliminar === true && r1.sinCambios === true && r1.datosVersion === v0, 'Teléfono al día: «sin cambios» preliminar');
+  ok(r1.leidoEn === '2026-12-23T08:00:00', 'Informa la hora REAL de lectura del Excel (' + r1.leidoEn + '), no la de la respuesta');
+  const r2 = post(N, { action: 'cambios', base: '', rapido: '1' });
+  ok(r2.preliminar && r2.filas.length === r0.filas.length && JSON.stringify(r2.filas) === JSON.stringify(r0.filas) && JSON.stringify(r2.campos) === JSON.stringify(r0.campos) && JSON.stringify(r2.config) === JSON.stringify(r0.config),
+    'Teléfono sin datos: mismas filas, campos y configuración que la consulta normal');
+  const abiertos = ABIERTOS.length;
+  ok(abiertos === 0, 'No abre ningún Google Sheets ni espera el bloqueo (hojas abiertas: ' + abiertos + ')');
+  N.LockService.getScriptLock = locks;
+  const chunks = Object.keys(CACHE).filter(k => /^rap_/.test(k));
+  console.log('    · tamaño comprimido: ' + Math.round(chunks.reduce((a, k) => a + CACHE[k].length, 0) / 1024) + ' KB en ' + chunks.length + ' trozos (JSON: ' + Math.round(JSON.stringify(r0).length / 1024) + ' KB)');
+
+  const fr = post(N, { action: 'cambios', base: v0, rapido: '1', fresco: '1' });
+  ok(!fr.preliminar && ABIERTOS.length > 0, 'La verificación antes de liberar (fresco) NUNCA usa la respuesta inmediata');
+  ok(!post(N, { action: 'cambios', base: v0 }).preliminar, 'Las apps anteriores (sin «rapido») reciben lo mismo de siempre');
+
+  // PCP modifica una fila: la inmediata es de antes; la normal lo ve; la siguiente inmediata ya lo incluye.
+  const sh = sheet2026(), pend = r0.filas.find(f => f.id && f.lista && f.v[r0.campos.ESTADO] !== 'Liberado' && !f.v[r0.campos.CANT_LIB]) || r0.filas.find(f => f.id);
+  const cD = sh.cell(pend.fila, r0.campos.DESCRIPCION + 1); cD.v = cD.s = 'PIEZA CORREGIDA POR PCP';
+  T += 60000; CACHE = Object.fromEntries(Object.entries(CACHE).filter(([k]) => k !== 'EST_ULT'));
+  const n1 = post(N, { action: 'cambios', base: v0 });
+  ok(n1.cambios && n1.cambios.length === 1 && n1.cambios[0].k === pend.k, 'La consulta normal detecta la modificación de PCP');
+  const r3 = post(N, { action: 'cambios', base: v0, rapido: '1' });
+  ok(r3.preliminar && r3.datosVersion === n1.datosVersion && JSON.stringify(r3.cambios) === JSON.stringify(n1.cambios), 'Después, otro teléfono recibe ese mismo cambio de inmediato (solo 1 fila)');
+
+  // Liberación: la pieza no reaparece como pendiente en la respuesta inmediata.
+  T = Date.parse('2026-12-23T14:00:00Z'); CACHE = {};
+  const d = post(N, { action: 'cambios', base: '' });
+  const fila = d.filas.find(f => f.id && f.lista && f.fila > 2600 && !String(f.v[d.campos.CANT_LIB] || '').trim() && !String(f.v[d.campos.CANT_OBS] || '').trim() && Number(f.v[d.campos.CANT]) >= 1);
+  const lib = post(N, Object.assign(liberarBody(d, fila, 1, 0), { fecha: '2026-12-22', hora: '10:00' }));
+  ok(lib.ok && lib.filaApp, 'Liberación registrada' + (lib.ok ? '' : ': ' + lib.code + ' ' + lib.message));
+  T += 1000;
+  const r4 = post(N, { action: 'cambios', base: d.datosVersion, rapido: '1' });
+  const c4 = (r4.cambios || []).find(f => f.k === fila.k);
+  ok(r4.preliminar && c4 && c4.h === lib.filaApp.h && c4.v[d.campos.CANT_LIB] === '1', 'Recién liberada: la respuesta inmediata ya la trae liberada');
+  CACHE = Object.fromEntries(Object.entries(CACHE).filter(([k]) => k !== 'EST_ULT'));
+  const n4 = post(N, { action: 'cambios', base: r4.datosVersion });
+  ok(n4.sinCambios === true && n4.datosVersion === r4.datosVersion, 'La consulta normal posterior confirma exactamente la misma versión (sin cambios)');
+
+  // Caducidad y caché incompleta
+  T += 21 * 60000; ok(!post(N, { action: 'cambios', base: v0, rapido: '1' }).preliminar, 'Lectura de más de 20 min: no se usa, se lee el Excel');
+  const k0 = Object.keys(CACHE).find(k => /^rap_.*_0$/.test(k)); Object.keys(CACHE).filter(k => /^rap_/.test(k)).forEach(k => delete CACHE[k]);
+  ok(k0 && !post(N, { action: 'cambios', base: '', rapido: '1' }).preliminar, 'Caché incompleta: consulta normal, sin error');
+  CACHE.RAP = '{roto'; ok(post(N, { action: 'cambios', base: '', rapido: '1' }).ok, 'Caché dañada: consulta normal, sin error');
+
+  // La revisión automática deja lista la próxima apertura
+  CACHE = {}; T += 60000; delete PROPS.DET_ESTADO; PROPS.PEND_NOTIF = '1'; N.revisarNuevasSolicitudes();
+  const r5 = post(N, { action: 'cambios', base: '', rapido: '1' });
+  ok(r5.preliminar && r5.filas.length > 1000, 'Tras la revisión automática, la primera apertura del día ya es inmediata');
+
+  // Escritura parcial o error al liberar → se descarta
+  const err = post(N, Object.assign(liberarBody(d, fila, 1, 0), { huella: 'otra' }));
+  ok(!err.ok && !CACHE.RAP, 'Error al liberar (' + err.code + '): se descarta la respuesta inmediata');
+  ok(!get(N, { action: 'cambios', key: 'mala', rapido: '1' }).ok, 'Sin clave válida no hay respuesta inmediata');
+}
+
+console.log('\n[v1.9.1-B] Cambio de APP_KEY sin cortar el servicio');
+{
+  const N = makeContext(); N.instalar(); PROPS.MODO = 'PRODUCCION';
+  const vieja = PROPS.APP_KEY, ping = (k, x) => get(N, Object.assign({ action: 'ping', key: k }, x));
+  ok(ping(vieja).ok && ping('').code === 'CLAVE_INVALIDA' && ping('null').code === 'CLAVE_INVALIDA', 'Antes: solo la clave actual');
+  N.prepararClaveNueva(); const nueva = PROPS.APP_KEY_NUEVA;
+  N.prepararClaveNueva();
+  ok(nueva.length === 64 && nueva !== vieja && PROPS.APP_KEY_NUEVA === nueva && PROPS.APP_KEY === vieja, 'Crea la nueva una sola vez y conserva la anterior');
+  ok(ping(vieja).ok && ping(nueva).ok && !ping('x').ok, 'Transición: se aceptan las dos y ninguna otra');
+  get(N, { action: 'cambios', key: vieja, app: '1.8.4', ins: 'telA' }); get(N, { action: 'cambios', key: nueva, app: '1.9.1', ins: 'telB' });
+  const inst = N.resumenVersionesApp_().instalaciones;
+  ok(inst.find(x => x.id === 'telA').clave === 'ANTERIOR' && inst.find(x => x.id === 'telB').clave === 'NUEVA', 'Diagnóstico indica qué clave usa cada teléfono');
+  let e = null; try { N.revocarClaveAnterior(); } catch (x) { e = x; }
+  ok(e && e.qcCode === 'CLAVE_EN_USO' && ping(vieja).ok, 'No permite revocar mientras un teléfono use la anterior');
+  get(N, { action: 'cambios', key: nueva, app: '1.9.1', ins: 'telA' });
+  const svcV = N.claveServicioWeb_(vieja), svcN = N.claveServicioWeb_(nueva), web = svc => JSON.parse(N.doPost({ postData: { contents: JSON.stringify({ action: 'webRegistro', svc, t: 'x' }) } }).s).code;
+  ok(web(svcV) !== 'CLAVE_INVALIDA' && web(svcN) !== 'CLAVE_INVALIDA' && web('mala') === 'CLAVE_INVALIDA', 'Página de evidencias: funciona con ambas durante la transición');
+  N.revocarClaveAnterior();
+  ok(ping(vieja).code === 'CLAVE_INVALIDA' && ping(nueva).ok && web(svcV) === 'CLAVE_INVALIDA' && PROPS.APP_KEY === vieja, 'Revocada: la anterior ya no sirve (tampoco en evidencias) y no se borra');
+  N.restaurarClaveAnterior(); ok(ping(vieja).ok && ping(nueva).ok, 'Reversible: se puede restaurar');
+}
+
 console.log(`\nRESULTADO: ${pass} pruebas OK, ${fail} fallidas`);
 process.exit(fail ? 1 : 0);

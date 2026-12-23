@@ -7,17 +7,27 @@ on:
       repeticiones:
         description: 'Repeticiones por operación'
         default: '5'
-  push:
-    branches: [v1.9.0-optimizacion]
-    paths: ['backend/tools/medir_rendimiento.py', '.github/workflows/medir-rendimiento.yml']
+      prueba:
+        description: 'apertura = abrir la app (lo que espera el inspector); completa = todas las operaciones'
+        type: choice
+        options: ['apertura', 'completa']
+        default: 'apertura'
+
+permissions:
+  contents: read
 
 jobs:
   medir:
     runs-on: ubuntu-latest
+    env:
+      BACKEND_URL: ${{ secrets.BACKEND_URL }}
+      APP_KEY: ${{ secrets.APP_KEY }}
+      N: ${{ inputs.repeticiones }}
     steps:
       - uses: actions/checkout@v4
-      - name: Medir (solo lectura)
-        env:
-          BACKEND_URL: ${{ secrets.BACKEND_URL }}
-          APP_KEY: ${{ secrets.APP_KEY }}
-        run: python3 backend/tools/medir_rendimiento.py "${{ inputs.repeticiones || '5' }}"
+      - name: Medir apertura de la app (solo lectura)
+        if: inputs.prueba != 'completa'
+        run: python3 backend/tools/medir_apertura.py "$N"
+      - name: Medir todas las operaciones (solo lectura)
+        if: inputs.prueba == 'completa'
+        run: python3 backend/tools/medir_rendimiento.py "$N"

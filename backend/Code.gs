@@ -16,7 +16,7 @@
  */
 
 var QC = {
-  VERSION: '1.9.0',
+  VERSION: '1.9.1',
   TZ: 'America/Lima',
   TOPIC: 'nuevas_solicitudes',
   CANAL_ANDROID: 'nuevas_solicitudes',
@@ -46,6 +46,8 @@ var QC = {
   VERIF_COMPLETA_MS: 15 * 60 * 1000,    // verificación completa de columnas clave (ediciones o movimientos en medio)
   ARRANQUE_MS_EST: 400,                 // arranque del script que Google cuenta y el contador interno no ve
   CACHE_COMPARTIDA_S: 45,
+  RAPIDA_MAX_MS: 20 * 60 * 1000,        // v1.9.1: antigüedad máxima de la respuesta inmediata al abrir la app
+  RAPIDA_MAX_PARCHES: 60,
   FORMATO_FILAS: 2,                    // v1.9.0: sube SOLO si cambia la forma de las filas que recibe la app
   TAREAS_CADA_MIN: 5,                   // tareas remotas de CONFIG (antes: cada minuto)
   DISPARADOR_CADA_MIN: 60,              // verificación del disparador único (antes: cada minuto)               // respuesta «sin cambios» compartida entre teléfonos
@@ -142,7 +144,12 @@ function rutaLectura_(p) {
     switch (p.action || 'ping') {
       case 'ping': return { ok: true, version: QC.VERSION, modo: modo_(), serverTime: nowIso_() };
       case 'data': return apiData_();
-      case 'cambios': return apiCambios_(String(p.base || ''), p.fresco === '1' || p.fresco === true, p.hashes);
+      case 'cambios': {
+        // v1.9.1 · Al abrir la app («rapido»): última lectura del servidor, sin bloqueo ni Excel. La app confirma después.
+        var fresco = p.fresco === '1' || p.fresco === true;
+        var rap = !fresco && p.rapido === '1' ? respuestaRapida_(String(p.base || ''), p.hashes) : null;
+        return rap || apiCambios_(String(p.base || ''), fresco, p.hashes);
+      }
       case 'historial': return apiHistorial_(Number(p.limit) || 300);
       case 'diagnostico': return apiDiagnostico_();
       case 'dashboard': return apiDashboard_(p);                 // v1.4.0: solo lectura
@@ -167,7 +174,10 @@ function doPost(e) {
     if (body.action === 'subirEvidencias') return apiSubirEvidencias_(body);   // v1.8: fuera del bloqueo de liberaciones
     invalidarCompartida_();             // una escritura cambia los datos: ningún teléfono recibe «sin cambios» viejo
     switch (body.action) {
-      case 'liberar': try { return apiLiberar_(body); } finally { invalidarCompartida_(); }
+      case 'liberar':
+        try { var rl = apiLiberar_(body); if (rl && rl.escrita !== false && !rl.filaApp) invalidarRapida_(); return rl; }
+        catch (el) { invalidarRapida_(); throw el; }      // pudo quedar una escritura parcial: la próxima apertura lee el Excel
+        finally { invalidarCompartida_(); }
       case 'setInspectores': return apiSetInspectores_(body);
       default: throw qcErr_('ACCION_DESCONOCIDA', 'Acción no soportada: ' + body.action);
     }
@@ -249,8 +259,13 @@ function hashesValidos_(h) {
 
 /** Lee el Excel, reconcilia IDs y arma las filas que ve la app, con su huella por fila y la versión global. */
 function estadoActual_() {
+  var t = Date.now();
   var ctx = loadSource_({ soloMostrados: true });
-  var reg = syncRegistry_(ctx);
+  return armarEstado_(ctx, syncRegistry_(ctx), t);
+}
+
+/** v1.9.1 · Estado a partir de una lectura YA hecha en [t] (consulta de la app o revisión automática). Llamar con el bloqueo. */
+function armarEstado_(ctx, reg, t) {
   var cfg = getConfig_();
   var horasNueva = Number(cfg.HORAS_NUEVA) || 24;
   var limite = Date.now() - horasNueva * 3600 * 1000;
@@ -266,7 +281,89 @@ function estadoActual_() {
   var meta = md5_(JSON.stringify([QC.FORMATO_FILAS, modo_(), ctx.headers, ctx.fields, pc, ctx.missingForWrite, ctx.warnings, ctx.sheetName])).slice(0, 12);
   var version = meta + '.' + md5_(filas.map(function (o) { return o.k + ':' + hashes[o.k]; }).join('|')).slice(0, 16);
   guardarInstantanea_(version, hashes);
-  return { ctx: ctx, cfg: cfg, publicCfg: pc, filas: filas, hashes: hashes, meta: meta, version: version };
+  var e = { ctx: ctx, cfg: cfg, publicCfg: pc, filas: filas, hashes: hashes, meta: meta, version: version };
+  guardarRapida_(e, t);
+  return e;
+}
+
+/* ---------- v1.9.1 · RESPUESTA INMEDIATA AL ABRIR LA APP ----------
+ * Cada lectura completa del Excel (de cualquier teléfono o de la revisión automática) deja su resultado comprimido en
+ * caché. Al abrir, la app recibe ese resultado con su hora («preliminar») y enseguida hace la consulta normal, que lee
+ * el Excel. Nunca se usa para liberar: esa verificación (fresco) y la propia escritura leen siempre el Excel.
+ *   RAP    → { v: versión, t: hora de lectura, c: última comprobación sin cambios, n: trozos, bt: hora del cuerpo, r: resumen }
+ *   RAP_P  → filas liberadas DESPUÉS de esa lectura { clave: { t, f: fila } }: una pieza ya liberada no reaparece. */
+function invalidarRapida_() { try { CacheService.getScriptCache().removeAll(['RAP', 'RAP_P']); } catch (e) { /* opcional */ } }
+function leerJsonCache_(k) { var c = CacheService.getScriptCache().get(k); return c ? JSON.parse(c) : null; }
+
+function guardarRapida_(e, t) {
+  try {
+    var cache = CacheService.getScriptCache(), prev = leerJsonCache_('RAP');
+    var p = { v: e.version, t: t, c: t, n: 0, bt: t, r: resumenRapido_(e) };
+    if (prev && prev.v === e.version && t - prev.bt < QC.CACHE_TTL_S * 1000 / 3) { p.n = prev.n; p.bt = prev.bt; }
+    else {
+      var full = respuestaCompleta_(e);
+      delete full.serverTime; delete full.resumen;
+      var b64 = Utilities.base64Encode(Utilities.gzip(Utilities.newBlob(JSON.stringify(full), 'application/json')).getBytes()), obj = {};
+      p.n = Math.ceil(b64.length / QC.CACHE_TROZO);
+      for (var i = 0; i < p.n; i++) obj['rap_' + e.version + '_' + i] = b64.slice(i * QC.CACHE_TROZO, (i + 1) * QC.CACHE_TROZO);
+      cache.putAll(obj, QC.CACHE_TTL_S);
+    }
+    cache.remove('RAP_P');                 // la lectura nueva ya incluye lo liberado hasta ahora
+    cache.put('RAP', JSON.stringify(p), QC.CACHE_TTL_S);
+  } catch (x) { invalidarRapida_(); }      // sin respuesta inmediata: la app usa la consulta normal
+}
+
+/** La revisión automática comprobó que no hubo cambios: la última lectura sigue vigente (su hora de lectura no se altera). */
+function confirmarRapida_(t) {
+  try {
+    var p = leerJsonCache_('RAP');
+    if (p && t > p.c) { p.c = t; CacheService.getScriptCache().put('RAP', JSON.stringify(p), QC.CACHE_TTL_S); }
+  } catch (x) { /* opcional */ }
+}
+
+/** Fila recién liberada (llamar dentro del bloqueo de la liberación). */
+function parcharRapida_(fila) {
+  try {
+    if (!leerJsonCache_('RAP')) return;
+    var m = leerJsonCache_('RAP_P') || {};
+    m[fila.k] = { t: Date.now(), f: fila };
+    if (Object.keys(m).length > QC.RAPIDA_MAX_PARCHES) { invalidarRapida_(); return; }
+    CacheService.getScriptCache().put('RAP_P', JSON.stringify(m), QC.CACHE_TTL_S);
+  } catch (x) { invalidarRapida_(); }
+}
+
+/** Respuesta inmediata o null (sin lectura reciente, caché incompleta…): en ese caso se sigue con la consulta normal. */
+function respuestaRapida_(base, hashesCliente) {
+  try {
+    var p = leerJsonCache_('RAP'), ahora = Date.now();
+    if (!p || ahora - Math.max(p.t, p.c) > QC.RAPIDA_MAX_MS) return null;
+    var par = leerJsonCache_('RAP_P') || {}, ks = Object.keys(par), t = p.t;
+    ks.forEach(function (k) { t = Math.max(t, par[k].t); });
+    var dia = function (ms) { return fechaLima_(ms).slice(0, 10); };
+    var resumen = { liberacionesHoy: (dia(p.t) === dia(ahora) ? p.r.liberacionesHoy : 0) + ks.length, total: p.r.total };
+    var iso = Utilities.formatDate(new Date(t), QC.TZ, "yyyy-MM-dd'T'HH:mm:ss");
+    var cab = { ok: true, version: QC.VERSION, backend: QC.VERSION, preliminar: true, leidoEn: iso, serverTime: iso, modo: modo_(), resumen: resumen };
+    var con = function (o) { Object.keys(o).forEach(function (k) { cab[k] = o[k]; }); return cab; };
+    if (!ks.length && base && base === p.v) return con({ datosVersion: p.v, sinCambios: true });
+
+    var claves = []; for (var i = 0; i < p.n; i++) claves.push('rap_' + p.v + '_' + i);
+    var got = CacheService.getScriptCache().getAll(claves), b64 = '';
+    for (var j = 0; j < claves.length; j++) { if (got[claves[j]] == null) return null; b64 += got[claves[j]]; }
+    var full = JSON.parse(Utilities.ungzip(Utilities.newBlob(Utilities.base64Decode(b64), 'application/x-gzip')).getDataAsString());
+    var meta = String(p.v).split('.')[0], version = p.v;
+    if (ks.length) {
+      full.filas = full.filas.map(function (f) { return par[f.k] ? par[f.k].f : f; });
+      version = meta + '.' + md5_(full.filas.map(function (o) { return o.k + ':' + o.h; }).join('|')).slice(0, 16);
+    }
+    if (base === version) return con({ datosVersion: version, sinCambios: true });
+    var hashes = {}; full.filas.forEach(function (f) { hashes[f.k] = f.h; });
+    if (ks.length) guardarInstantanea_(version, hashes);
+    var prev = base && String(base).split('.')[0] === meta ? (leerInstantanea_(base) || hashesValidos_(hashesCliente)) : null;
+    if (!prev) { delete full.ok; return con(con(full) && { datosVersion: version, completo: true, preliminar: true }); }
+    return con({ datosVersion: version, base: base, completo: false, hoja: full.hoja,
+      cambios: full.filas.filter(function (f) { return prev[f.k] !== f.h; }),
+      eliminados: Object.keys(prev).filter(function (k) { return !(k in hashes); }) });
+  } catch (x) { return null; }
 }
 
 /**
@@ -387,11 +484,12 @@ function registrarVersionApp_(app, ins, accion) {
     app = String(app).slice(0, 20);
     if (/^diag/i.test(app)) return;                       // herramientas de diagnóstico: no son teléfonos
     ins = String(ins || 'sin-id').replace(/[^A-Za-z0-9-]/g, '').slice(0, 40) || 'sin-id';
-    if (cache.get('APPV_' + ins) === app) return;
-    cache.put('APPV_' + ins, app, 1800);
+    var cl = __memo.claveNueva ? 'NUEVA' : 'ANTERIOR';
+    if (cache.get('APPV_' + ins) === app + cl) return;
+    cache.put('APPV_' + ins, app + cl, 1800);
     var m = {};
     try { m = JSON.parse(prop_('APPS_VISTAS') || '{}') || {}; } catch (e) { m = {}; }
-    m[ins] = [app, nowIso_()];
+    m[ins] = [app, nowIso_(), cl];
     var claves = Object.keys(m);
     while (claves.length > 30) {               // se descarta la instalación vista hace más tiempo
       var vieja = claves[0];
@@ -408,7 +506,7 @@ function resumenVersionesApp_() {
   try { m = JSON.parse(prop_('APPS_VISTAS') || '{}') || {}; } catch (e) { m = {}; }
   return {
     // (la app las ordena por fecha)
-    instalaciones: Object.keys(m).map(function (k) { return { id: k.slice(0, 8), version: m[k][0], ultimaVez: m[k][1] }; }),
+    instalaciones: Object.keys(m).map(function (k) { return { id: k.slice(0, 8), version: m[k][0], ultimaVez: m[k][1], clave: m[k][2] || 'ANTERIOR' }; }),
     ultimaSolicitudAppAntigua: prop_('APP_ANTIGUA_ULTIMA') || '',
     exigirVerificacionCompleta: String(getConfig_().EXIGIR_VERIFICACION_COMPLETA || 'NO')
   };
@@ -664,6 +762,7 @@ function apiLiberar_(b) {
       if (F.OBS != null && dNueva[F.OBS] && tieneLineaEnlace_(dNueva[F.OBS])) dNueva[F.OBS] = obsSinEnlace_(dNueva[F.OBS]);
       filaApp = filaApp_(rec, fila, dNueva, fingerprint_(dNueva, F), hasAll_(dNueva, F, READY_FIELDS), cfg);
     } catch (eFa) { filaApp = null; }
+    if (filaApp) parcharRapida_(filaApp);
     tiempos.total = Date.now() - tLib0;
     return {
       ok: resultado === 'OK', code: resultado === 'OK' ? undefined : 'MODIFICADA_DURANTE_ESCRITURA', escrita: true,
@@ -1407,14 +1506,17 @@ function escanearYNotificar_(t0) {
   try { det = detectarCambios_(ahora0); } catch (e) { det = { accion: 'COMPLETO', motivo: 'DETECTOR_ERROR' }; }
   var pend0 = prop_('PEND_NOTIF');
   var necesita = det.accion === 'COMPLETO' || pend0 === '1' || (pend0 === 'DIFERIDO' && hor.enHorario);
+  if (!necesita && det.verificado) confirmarRapida_(ahora0);
   if (!necesita) return { tipo: det.verificado ? 'VERIFICACION' : 'RAPIDA', motivo: det.motivo };
   var lock = LockService.getScriptLock();
   if (!lock.tryLock(20000)) return { tipo: 'OCUPADA', motivo: 'otra ejecución en curso' };   // no es un error
   var salida = { tipo: 'COMPLETA', motivo: pend0 === 'DIFERIDO' && hor.enHorario && det.accion !== 'COMPLETO' ? 'INICIO_HORARIO' : det.motivo };
   try { (function () {
+    var tLec = Date.now();
     var ctx = loadSource_({ soloMostrados: true });
     var reg = syncRegistry_(ctx);
     guardarEstadoDetector_(ctx, Date.now());
+    try { armarEstado_(ctx, reg, tLec); } catch (er) { invalidarRapida_(); }   // v1.9.1: deja lista la próxima apertura de la app
     var ahora = Date.now();
     var F0 = ctx.fields, cfg0 = getConfig_();
     var pendEstados = String(cfg0.ESTADOS_PENDIENTES).split(';').map(norm_);
@@ -1873,10 +1975,38 @@ function withLock_(fn) {
 function mascaraClave_(k) { k = String(k || ''); return k ? k.slice(0, 4) + '…(' + k.length + ' caracteres)' : '(sin clave)'; }
 
 function checkKey_(k) {
-  var key = prop_('APP_KEY');
-  if (!key) throw qcErr_('NO_INSTALADO', 'Backend no instalado: ejecute instalar().');
-  if (String(k || '') !== key) throw qcErr_('CLAVE_INVALIDA', 'Clave de aplicación inválida.');
+  var v = clavesValidas_();
+  if (!v.length) throw qcErr_('NO_INSTALADO', 'Backend no instalado: ejecute instalar().');
+  if (!k || v.indexOf(String(k)) < 0) throw qcErr_('CLAVE_INVALIDA', 'Clave de aplicación inválida.');
+  __memo.claveNueva = String(k) === prop_('APP_KEY_NUEVA');
 }
+
+/* v1.9.1 · CAMBIO DE CLAVE SIN CORTAR EL SERVICIO
+ *  1. prepararClaveNueva(): crea APP_KEY_NUEVA. Desde ese momento se aceptan la actual y la nueva.
+ *  2. Se compila la app con la clave nueva y se instala en todos los teléfonos (Diagnóstico indica cuál usa cada uno).
+ *  3. revocarClaveAnterior(): la anterior deja de funcionar. Antes, volver a publicar la página de evidencias con la nueva.
+ *  Si hiciera falta: restaurarClaveAnterior() la acepta otra vez. La anterior nunca se borra. */
+function clavesValidas_() {
+  var ant = prop_('APP_KEY'), nva = prop_('APP_KEY_NUEVA'), v = [];
+  if (nva) v.push(nva);
+  if (ant && !(nva && prop_('APP_KEY_ANTERIOR') === 'REVOCADA')) v.push(ant);
+  return v;
+}
+function prepararClaveNueva() {
+  if (!prop_('APP_KEY')) throw qcErr_('NO_INSTALADO', 'Backend no instalado: ejecute instalar().');
+  if (!prop_('APP_KEY_NUEVA')) setProp_('APP_KEY_NUEVA', (Utilities.getUuid() + Utilities.getUuid()).replace(/-/g, ''));
+  Logger.log('APP_KEY_NUEVA lista: %s. Cópiela desde Configuración del proyecto → Propiedades del script.', mascaraClave_(prop_('APP_KEY_NUEVA')));
+}
+function revocarClaveAnterior() {
+  if (!prop_('APP_KEY_NUEVA')) throw qcErr_('SIN_CLAVE_NUEVA', 'Primero ejecute prepararClaveNueva() e instale la app nueva.');
+  var desde = Utilities.formatDate(new Date(Date.now() - 7 * 86400000), QC.TZ, "yyyy-MM-dd'T'HH:mm:ss");
+  var usan = resumenVersionesApp_().instalaciones.filter(function (x) { return x.clave !== 'NUEVA' && String(x.ultimaVez) >= desde; });
+  if (usan.length) throw qcErr_('CLAVE_EN_USO', 'No se revocó: ' + usan.length + ' teléfono(s) usaron la clave anterior en los últimos 7 días (' +
+    usan.map(function (x) { return x.id + ' v' + x.version; }).join(', ') + ').');
+  setProp_('APP_KEY_ANTERIOR', 'REVOCADA');
+  logAux_('CLAVE_REVOCADA', 'La clave anterior de la app dejó de aceptarse.');
+}
+function restaurarClaveAnterior() { deleteProp_('APP_KEY_ANTERIOR'); logAux_('CLAVE_RESTAURADA', 'La clave anterior de la app se acepta otra vez.'); }
 
 function modo_() { return prop_('ENTORNO') !== 'PRUEBAS' && prop_('MODO') === 'PRODUCCION' ? 'PRODUCCION' : 'PRUEBA'; }
 function entornoPruebas_() { return prop_('ENTORNO') === 'PRUEBAS'; }
@@ -3254,8 +3384,8 @@ function revisarFotosEliminadas_() {
 /* ----------------------------- Servicio de la página web de evidencias ----------------------------- */
 
 /** Clave de servicio de la página (HMAC-SHA256 de una sal con APP_KEY): no revela APP_KEY y no sirve para escribir. */
-function claveServicioWeb_() {
-  var k = prop_('APP_KEY');
+function claveServicioWeb_(k) {
+  k = k || clavesValidas_()[0];
   if (!k) throw qcErr_('NO_INSTALADO', 'Backend no instalado.');
   return Utilities.computeHmacSha256Signature(SERVICIO_WEB_SAL, k).map(function (b) { return ('0' + (b & 255).toString(16)).slice(-2); }).join('');
 }
@@ -3287,7 +3417,7 @@ function fotosDeToken_(t) {
  * acceso del visitante se decide SOLO por el token del enlace: sin búsquedas, sin listados, sin acceso por ID.
  */
 function rutaWebEvidencias_(b) {
-  if (String(b.svc || '') !== claveServicioWeb_()) throw qcErr_('CLAVE_INVALIDA', 'Clave de servicio inválida.');
+  if (!clavesValidas_().some(function (k) { return String(b.svc || '') === claveServicioWeb_(k); })) throw qcErr_('CLAVE_INVALIDA', 'Clave de servicio inválida.');
   if (b.action === 'webRegistrarUrl') {
     var url = String(b.url || '');
     if (!/^https:\/\/script\.google\.com\/(a\/macros\/[^\/]+|macros)\/s\/[A-Za-z0-9_-]+\/exec$/.test(url)) throw qcErr_('URL_INVALIDA', 'URL de la página inválida.');
