@@ -509,6 +509,9 @@ class ColaLiberaciones extends ChangeNotifier {
   }
 
   Future<bool> _enviarUna(String id, bool forzar, {bool servidorAlcanzable = true}) async {
+    // La versión se lee ANTES de tomar la operación: entre tomarla y modificarla no puede haber esperas, porque otro envío
+    // de la misma pasada relee el almacenamiento y reemplaza los objetos en memoria (el cambio se perdería).
+    final idem = await backendIdempotente();
     await cargar();
     final i = _todas.indexWhere((x) => x.idOperacion == id);
     if (i < 0) return false;
@@ -518,7 +521,6 @@ class ColaLiberaciones extends ChangeNotifier {
     // El reintento por tiempo no se salta con «forzar» cuando solo se está verificando: leer el HISTORIAL no escribe nada.
     if (!forzar && o.proximoIntento != null && o.proximoIntento!.isAfter(ahora())) return false;
     if (_registrosEnvio.contains(o.idRegistro)) return false;
-    final idem = await backendIdempotente();
     // v1.9.1 · Con un backend que no reconoce el ID, no se envía si ni el `ping` respondió: sin red el envío no puede llegar
     // y, si fallara, crearía una duda innecesaria (esperar a conciliar). La operación sigue «en cola», sin intento registrado.
     if (!servidorAlcanzable && !idem && o.estado == EstadoOp.pendiente) {
@@ -552,13 +554,15 @@ class ColaLiberaciones extends ChangeNotifier {
   }
 
   Future<bool> _enviarUnaSinVerificar(String id) async {
+    // La versión se lee ANTES de tomar la operación: entre tomarla y modificarla no puede haber esperas, porque otro envío
+    // de la misma pasada relee el almacenamiento y reemplaza los objetos en memoria (el cambio se perdería).
+    final idem = await backendIdempotente();
     await cargar();
     final i = _todas.indexWhere((x) => x.idOperacion == id);
     if (i < 0) return false;
     final o = _todas[i];
     if (!(o.estado == EstadoOp.pendiente || o.estado == EstadoOp.confirmando || o.estado == EstadoOp.enviando)) return false;
     if (_registrosEnvio.contains(o.idRegistro)) return false;
-    final idem = await backendIdempotente();
     final marca = '${identityHashCode(this)}-${_secuencia++}';
     o
       ..estado = EstadoOp.enviando
