@@ -21,7 +21,6 @@
 //     EXPLÍCITAMENTE desde el formulario (flujo de recuperación v1.6, sin cambios). No se puede descartar.
 //
 // Las fotos se guardan con la operación y pasan a la cola de evidencias SOLO cuando el servidor confirmó.
-import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
@@ -534,6 +533,8 @@ class ColaLiberaciones extends ChangeNotifier {
         ..dudosa = true
         ..dudosaSinId = o.dudosaSinId || !idem
         ..ultimoEnvio = o.enviandoDesde ?? o.ultimoEnvio ?? o.primerEnvio;
+      // Se fecha el cambio: si otro envío de la misma pasada relee el almacenamiento, la duda no se pierde al fusionar.
+      _toca(o);
     }
     // ¿Hay que verificar antes de reenviar? Sí si hubo duda y (el backend no reconoce el ID ahora, o la duda nació sin ID).
     if ((o.dudosa && (!idem || o.dudosaSinId)) || (enVerificacion && (!idem || o.rechazoDudoso))) {

@@ -6,7 +6,7 @@
 // El servidor simulado de este archivo reproduce las reglas REALES de escritura de `backend/Code.gs`:
 //  · 1.8.3: NO reconoce el idOperacion del teléfono (usa un UUID propio), se protege con `previo` (CONFLICTO) y bloquea con
 //    OPERACION_INTERRUMPIDA_PENDIENTE; HISTORIAL guarda REGISTRADO_EN, ID, INSPECTOR, FECHA, HORA, CANT_*, RESULTADO, DETALLE
-//    («Operación <uuid> · …»). Esos campos se verificaron contra el Code.gs real en `backend/test/conciliacion_contrato.js`.
+//    («Operación <uuid> · …»). Esos campos se verificaron contra el Code.gs real en `backend/test/contrato_conciliacion.js`.
 //  · 1.9.0: además reconoce el idOperacion y responde «duplicado».
 import 'dart:async';
 
@@ -466,6 +466,28 @@ void main() {
       expect(despues.operaciones.single.estado, EstadoOp.confirmada);
       expect(b.llamadas, 2);
       expect(b.hist.length, 1);
+    });
+
+    test('dos envíos cortados a la vez y el HISTORIAL no responde: ambos conservan la duda (no se pierde al releer el almacenamiento)', () async {
+      final r = Reloj(), b = Backend(idempotente: false, reloj: r.ahora);
+      final alm = Almacen();
+      final antes = colaCon(b, alm, r);
+      for (final reg in ['R1', 'R2']) {
+        await antes.encolar(nuevaOp(b, reg)
+          ..estado = EstadoOp.enviando
+          ..enviandoDesde = r.ahora()
+          ..primerEnvio = r.ahora());
+      }
+      r.avanzar(const Duration(minutes: 3));
+      final despues = colaLiberaciones_reiniciada(b, alm, r)..leerHistorial = ((n) async => throw TimeoutException('sin red'));
+      await despues.procesar();
+      await despues.cargar();
+      expect(despues.operaciones.length, 2);
+      for (final o in despues.operaciones) {
+        expect(o.estado, EstadoOp.confirmando);
+        expect(o.dudosaSinId, isTrue);
+      }
+      expect(b.llamadas, 0, reason: 'nada se reenvía sin verificar');
     });
   });
 
