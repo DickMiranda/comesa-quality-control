@@ -442,7 +442,7 @@ void main() {
       await Future<void>.delayed(const Duration(milliseconds: 100));
       expect(alm.json, contains(EstadoOp.enviando));
       r.avanzar(const Duration(minutes: 3));
-      final despues = colaLiberaciones_reiniciada(b, alm, r);
+      final despues = colaReiniciada(b, alm, r);
       await despues.procesar();
       expect(despues.operaciones.single.estado, EstadoOp.confirmada);
       expect(b.llamadas, 1, reason: 'no se reenvió');
@@ -457,7 +457,7 @@ void main() {
       unawaited(antes.procesar());
       await Future<void>.delayed(const Duration(milliseconds: 100));
       r.avanzar(const Duration(minutes: 3));
-      final despues = colaLiberaciones_reiniciada(b, alm, r);
+      final despues = colaReiniciada(b, alm, r);
       await despues.procesar();
       expect(despues.operaciones.single.estado, EstadoOp.confirmando);
       expect(b.llamadas, 1);
@@ -479,7 +479,7 @@ void main() {
           ..primerEnvio = r.ahora());
       }
       r.avanzar(const Duration(minutes: 3));
-      final despues = colaLiberaciones_reiniciada(b, alm, r)..leerHistorial = ((n) async => throw TimeoutException('sin red'));
+      final despues = colaReiniciada(b, alm, r)..leerHistorial = ((n) async => throw TimeoutException('sin red'));
       await despues.procesar();
       await despues.cargar();
       expect(despues.operaciones.length, 2);
@@ -592,4 +592,4 @@ void main() {
 }
 
 /// Cola «recién arrancada» tras reiniciar el teléfono: instancia nueva, mismo almacenamiento.
-ColaLiberaciones colaLiberaciones_reiniciada(Backend b, Almacen alm, Reloj r) => colaCon(b, alm, r);
+ColaLiberaciones colaReiniciada(Backend b, Almacen alm, Reloj r) => colaCon(b, alm, r);

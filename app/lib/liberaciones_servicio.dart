@@ -7,7 +7,7 @@ import 'evidencias.dart';
 
 /// v1.9.1 · Lee la versión del backend y su reloj con `ping` y los guarda (los comparten la app y la tarea de Android).
 Future<void> refrescarBackendDesdePing(ApiClient api) async {
-  final j = await api.ping().timeout(const Duration(seconds: 20));
+  final (j, _) = await api.ping().timeout(const Duration(seconds: 20));
   final off = offsetDesdePing('${j['serverTime'] ?? ''}', DateTime.now().toUtc());
   await guardarVersionBackend('${j['version'] ?? ''}', offsetReloj: off);
 }
@@ -19,8 +19,8 @@ ColaLiberaciones crearColaLiberaciones(Future<ApiClient> Function() cliente) =>
     ColaLiberaciones.dispositivo((cuerpo) async => (await cliente()).enviarLiberacion(cuerpo))
       ..backendIdempotente = backendIdempotenteGuardado
       ..offsetReloj = leerOffsetReloj
-      ..refrescarBackend = () async => refrescarBackendDesdePing(await cliente())
-      ..leerHistorial = (n) async => [for (final h in await (await cliente()).getHistorial(limit: n)) h.m];
+      ..refrescarBackend = (() async => refrescarBackendDesdePing(await cliente()))
+      ..leerHistorial = ((n) async => [for (final h in await (await cliente()).getHistorial(limit: n)) h.m]);
 
 /// Lotes de fotos de una operación CONFIRMADA (uno por tipo; nunca se mezclan liberación y observación).
 List<LoteEvidencia> lotesDeOperacion(OperacionLiberacion o) {
