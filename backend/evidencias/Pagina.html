@@ -41,6 +41,18 @@
   .contador { margin-left: auto; font-weight: 600; color: var(--azul2); font-size: 14px; }
   .visor { position: relative; flex: 1; background: #0E1726; border-radius: 8px; display: flex; align-items: center; justify-content: center; min-height: 440px; overflow: hidden; }
   .visor img { max-width: 100%; max-height: 64vh; object-fit: contain; cursor: zoom-in; display: block; }
+  /* v1.8.4 · Zoom: transformación (traslación + escala) sobre la imagen original, sin redimensionarla ni deformarla */
+  .zoomable { touch-action: pan-y; user-select: none; -webkit-user-select: none; }
+  .zoomable.ampliado { touch-action: none; }
+  .zoomable img { transform-origin: 0 0; -webkit-user-drag: none; }
+  .zoomable.ampliado img { cursor: grab; }
+  .zoomable.arrastrando img { cursor: grabbing; }
+  .zoomable.animar img { transition: transform .18s ease-out; }
+  .ctl-zoom { position: absolute; left: 50%; bottom: 12px; transform: translateX(-50%); display: flex; gap: 6px; align-items: center; z-index: 2;
+    background: rgba(11,37,69,.78); border-radius: 18px; padding: 4px 8px; color: #fff; font-size: 12.5px; }
+  .ctl-zoom button { border: none; background: rgba(255,255,255,.92); color: var(--azul); border-radius: 50%; width: 28px; height: 28px; cursor: pointer; font-weight: 700; font-size: 15px; line-height: 1; }
+  .ctl-zoom button.texto { width: auto; border-radius: 14px; padding: 0 10px; font-size: 12.5px; }
+  .ctl-zoom .nivel { min-width: 44px; text-align: center; font-weight: 600; }
   .flecha { position: absolute; top: 50%; transform: translateY(-50%); width: 46px; height: 46px; border-radius: 50%; border: none;
     background: rgba(255,255,255,.88); color: var(--azul); font-size: 24px; cursor: pointer; box-shadow: 0 2px 6px rgba(0,0,0,.3); }
   .flecha:disabled { opacity: .3; cursor: default; }
@@ -50,6 +62,10 @@
   .mini { flex: 0 0 auto; width: 104px; height: 78px; border-radius: 6px; border: 3px solid transparent; background: #E4E9F0 center/cover no-repeat;
     cursor: pointer; position: relative; }
   .mini.activa { border-color: var(--verde); }
+  /* v1.8.4 · Foto eliminada en Telegram: sin miniatura antigua, con aviso */
+  .mini.no-disp { background: repeating-linear-gradient(45deg, #EEF1F5, #EEF1F5 8px, #E2E7EE 8px, #E2E7EE 16px); display: flex; align-items: center;
+    justify-content: center; color: var(--rojo); font-size: 11px; font-weight: 700; text-align: center; line-height: 1.2; }
+  .aviso-foto { color: #ffd7d7; } .aviso-foto b { color: #fff; display: block; font-size: 16px; margin-bottom: 6px; }
   .mini span { position: absolute; bottom: 3px; right: 5px; background: rgba(11,37,69,.8); color: #fff; font-size: 11px; padding: 0 5px; border-radius: 4px; }
   .acciones { display: flex; gap: 10px; margin-top: 12px; }
   .acciones button { border: 1px solid var(--borde); background: #fff; color: var(--azul); border-radius: 6px; padding: 8px 14px; cursor: pointer; font-weight: 600; }
@@ -62,11 +78,11 @@
   .aviso { max-width: 640px; margin: 60px auto; padding: 28px 32px; text-align: center; }
   .aviso h3 { color: var(--azul); margin-top: 0; }
   .aviso p { color: var(--suave); line-height: 1.55; }
-  #ampliada { position: fixed; inset: 0; background: rgba(5,10,20,.94); display: none; z-index: 10; overflow: auto; }
-  #ampliada.abierta { display: block; }
-  #ampliada img { display: block; margin: 0 auto; max-width: 96vw; max-height: 94vh; cursor: zoom-in; padding-top: 2vh; }
-  #ampliada.zoom img { max-width: none; max-height: none; width: 200%; cursor: zoom-out; }
-  #ampliada .cerrar { position: fixed; top: 14px; right: 18px; background: #fff; border: none; border-radius: 6px; padding: 8px 16px; font-weight: 700; cursor: pointer; color: var(--azul); }
+  #ampliada { position: fixed; inset: 0; background: rgba(5,10,20,.94); display: none; z-index: 10; overflow: hidden; align-items: center; justify-content: center; }
+  #ampliada.abierta { display: flex; }
+  #ampliada img { display: block; max-width: 96vw; max-height: 90vh; cursor: zoom-in; }
+  #ampliada .flecha { z-index: 3; }
+  #ampliada .cerrar { z-index: 3; position: fixed; top: 14px; right: 18px; background: #fff; border: none; border-radius: 6px; padding: 8px 16px; font-weight: 700; cursor: pointer; color: var(--azul); }
   #ampliada .ayuda { position: fixed; bottom: 12px; left: 0; right: 0; text-align: center; color: #b8c4d4; font-size: 12.5px; }
   footer { text-align: center; color: var(--suave); font-size: 12px; padding: 0 0 20px; }
 </style>
@@ -83,8 +99,10 @@
     <section class="panel fotos"><div class="visor"><span class="girar"></span></div></section>
   </main>
 </div>
-<div id="ampliada" onclick="alternarZoom(event)"><button class="cerrar" onclick="cerrarAmpliada(event)">✕ Cerrar (Esc)</button><img id="imgAmpliada" alt="">
-  <div class="ayuda">Clic: acercar / alejar · ← → cambiar de fotografía · Esc: cerrar</div></div>
+<div id="ampliada" class="zoomable"><button class="cerrar" onclick="cerrarAmpliada(event)">✕ Cerrar (Esc)</button>
+  <button class="flecha izq" id="antA" onclick="mover(-1)">‹</button><img id="imgAmpliada" alt=""><button class="flecha der" id="sigA" onclick="mover(1)">›</button>
+  <div class="ctl-zoom" id="ctlA" style="bottom:40px"><button onclick="ZA.paso(-1)" title="Alejar (−)">−</button><span class="nivel" id="nivelA">100%</span><button onclick="ZA.paso(1)" title="Acercar (+)">+</button><button class="texto" onclick="ZA.reset(true)" title="Restablecer (0)">⟲ Restablecer</button></div>
+  <div class="ayuda">Rueda del ratón o pellizco: acercar / alejar · Arrastrar: mover · Doble clic: alternar · ← → cambiar de fotografía · Esc: cerrar</div></div>
 <footer>Las fotografías se recuperan de forma segura desde el repositorio de evidencias de Control de Calidad. Uso interno de COMESA.</footer>
 
 <script>
@@ -98,6 +116,21 @@
     $('contenido').innerHTML = '<div class="panel aviso"><h3>' + esc(titulo) + '</h3><p>' + texto + '</p></div>';
   }
   function cerrar() { try { window.top.close(); } catch (e) {} setTimeout(function () { aviso('Puede cerrar esta pestaña', 'Use Ctrl + W o el botón de cerrar de la pestaña del navegador.'); }, 300); }
+
+  function disponible(i) { var e = FOTOS[i] && FOTOS[i].estado; return !e || e === 'DISPONIBLE'; }
+  function avisoNoDisponible(i) {
+    var elim = FOTOS[i] && FOTOS[i].estado === 'ELIMINADA';
+    return '<div class="mensaje-visor aviso-foto"><b>⚠ Evidencia no disponible</b>' +
+      (elim ? 'Esta fotografía fue eliminada del grupo de Telegram.' : 'Esta fotografía ya no se puede recuperar desde Telegram.') +
+      '<br><small>Las demás fotografías del registro se conservan.</small></div>';
+  }
+  function marcarNoDisponible(i, code) {
+    if (!FOTOS[i]) return;
+    FOTOS[i].estado = code === 'FOTO_ELIMINADA' ? 'ELIMINADA' : 'NO_DISPONIBLE';
+    delete GRANDES[i]; delete MINIS[i];
+    var el = $('mini' + i);
+    if (el) { el.className = 'mini no-disp' + (i === ACTUAL ? ' activa' : ''); el.style.backgroundImage = ''; el.innerHTML = 'No<br>disponible<span>' + (i + 1) + '</span>'; }
+  }
 
   function fallo(err) { aviso('No se pudo cargar la evidencia', esc(err && err.message ? err.message : err) + '<br>Actualice la página para reintentar.'); }
 
@@ -136,19 +169,28 @@
       '</section>' +
       '<section class="panel fotos">' +
         '<div class="barra-foto"><span class="tipo" id="tipo"></span><span id="fechaFoto" style="font-size:13px;color:var(--suave)"></span><span class="contador" id="contador"></span><span class="acciones" style="margin:0"><button onclick="ampliar()">🔍 Ampliar</button></span></div>' +
-        '<div class="visor" id="visor"><button class="flecha izq" id="ant" onclick="mover(-1)">‹</button><div id="marco"></div><button class="flecha der" id="sig" onclick="mover(1)">›</button></div>' +
+        '<div class="visor zoomable" id="visor"><button class="flecha izq" id="ant" onclick="mover(-1)">‹</button><div id="marco"></div><button class="flecha der" id="sig" onclick="mover(1)">›</button>' +
+          '<div class="ctl-zoom" id="ctlV"><button onclick="ZV.paso(-1)" title="Alejar">−</button><span class="nivel" id="nivelV">100%</span><button onclick="ZV.paso(1)" title="Acercar">+</button><button class="texto" onclick="ZV.reset(true)" title="Restablecer y centrar">⟲ Restablecer</button></div></div>' +
         '<div class="miniaturas" id="miniaturas"></div>' +
       '</section></main>';
     var mh = '';
-    FOTOS.forEach(function (f, i) { mh += '<div class="mini" id="mini' + i + '" onclick="ver(' + i + ')" title="Fotografía ' + (i + 1) + '"><span>' + (i + 1) + '</span></div>'; });
+    FOTOS.forEach(function (f, i) {
+      mh += disponible(i)
+        ? '<div class="mini" id="mini' + i + '" onclick="ver(' + i + ')" title="Fotografía ' + (i + 1) + '"><span>' + (i + 1) + '</span></div>'
+        : '<div class="mini no-disp" id="mini' + i + '" onclick="ver(' + i + ')" title="Fotografía ' + (i + 1) + ' no disponible">No<br>disponible<span>' + (i + 1) + '</span></div>';
+    });
+    var nd = FOTOS.filter(function (f, i) { return !disponible(i); }).length;
+    if (nd) $('miniaturas').insertAdjacentHTML('beforebegin', '<div class="nota" style="color:var(--rojo);margin:8px 2px 0">⚠ ' + nd + ' de ' + FOTOS.length +
+      ' fotografía(s) ya no están disponibles (eliminadas en Telegram).</div>');
     $('miniaturas').innerHTML = mh;
+    ZV = crearZoom($('visor'), function () { return $('marco').querySelector('img'); }, $('nivelV'), function () { ampliar(); });
     ver(F0 > 0 && F0 <= FOTOS.length ? F0 - 1 : 0);
     cargarMiniaturas();
   }
 
   // Miniaturas bajo demanda, de a dos en paralelo (no se descargan todas las imágenes grandes).
   function cargarMiniaturas() {
-    var cola = FOTOS.map(function (f, i) { return i; }), activos = 0;
+    var cola = FOTOS.map(function (f, i) { return i; }).filter(disponible), activos = 0;
     function siguiente() {
       while (activos < 2 && cola.length) {
         var i = cola.shift(); activos++;
@@ -156,6 +198,7 @@
           google.script.run.withSuccessHandler(function (res) {
             activos--;
             if (res && res.ok) { MINIS[i] = 'data:' + res.mime + ';base64,' + res.b64; var el = $('mini' + i); if (el) el.style.backgroundImage = 'url(' + MINIS[i] + ')'; }
+            else if (res && (res.code === 'FOTO_ELIMINADA' || res.code === 'FOTO_NO_DISPONIBLE')) { marcarNoDisponible(i, res.code); if (i === ACTUAL) ver(i); }
             siguiente();
           }).withFailureHandler(function () { activos--; siguiente(); }).obtenerFoto(T, FOTOS[i].id, 'mini');
         })(i);
@@ -173,33 +216,146 @@
     $('tipo').className = 'tipo ' + f.tipo;
     $('fechaFoto').textContent = (f.fecha || '').replace('T', ' · ').slice(0, 18);
     $('ant').disabled = ACTUAL === 0; $('sig').disabled = ACTUAL === FOTOS.length - 1;
-    FOTOS.forEach(function (x, j) { var el = $('mini' + j); if (el) el.className = 'mini' + (j === ACTUAL ? ' activa' : ''); });
+    FOTOS.forEach(function (x, j) { var el = $('mini' + j); if (el) el.className = 'mini' + (disponible(j) ? '' : ' no-disp') + (j === ACTUAL ? ' activa' : ''); });
+    if (ZV) ZV.reset(false);
+    if (!disponible(ACTUAL)) { $('marco').innerHTML = avisoNoDisponible(ACTUAL); return; }
     if (GRANDES[ACTUAL]) { mostrarGrande(ACTUAL); return; }
     $('marco').innerHTML = MINIS[ACTUAL] ? '<img src="' + MINIS[ACTUAL] + '" style="filter:blur(2px);opacity:.7">' : '<span class="girar"></span>';
     var pedida = ACTUAL;
     google.script.run.withSuccessHandler(function (res) {
       if (res && res.ok) { GRANDES[pedida] = 'data:' + res.mime + ';base64,' + res.b64; if (pedida === ACTUAL) mostrarGrande(pedida); }
+      else if (res && (res.code === 'FOTO_ELIMINADA' || res.code === 'FOTO_NO_DISPONIBLE')) { marcarNoDisponible(pedida, res.code); if (pedida === ACTUAL) $('marco').innerHTML = avisoNoDisponible(pedida); }
       else if (pedida === ACTUAL) $('marco').innerHTML = '<div class="mensaje-visor">⚠ Esta fotografía no está disponible.<br><small>' + esc(res && res.message || '') + '</small></div>';
     }).withFailureHandler(function (e) {
       if (pedida === ACTUAL) $('marco').innerHTML = '<div class="mensaje-visor">⚠ No se pudo recuperar la fotografía.<br><small>' + esc(e && e.message || e) + '</small></div>';
     }).obtenerFoto(T, f.id, 'grande');
   }
-  function mostrarGrande(i) { $('marco').innerHTML = '<img src="' + GRANDES[i] + '" alt="Fotografía ' + (i + 1) + '" onclick="ampliar()">'; }
+  function mostrarGrande(i) { if (ZV) ZV.reset(false); $('marco').innerHTML = '<img src="' + GRANDES[i] + '" alt="Fotografía ' + (i + 1) + '">'; }
   function mover(d) { ver(ACTUAL + d); if ($('ampliada').classList.contains('abierta')) ampliar(); }
 
   function ampliar() {
-    var src = GRANDES[ACTUAL] || MINIS[ACTUAL];
-    if (!src) return;
+    var src = disponible(ACTUAL) ? (GRANDES[ACTUAL] || MINIS[ACTUAL]) : null;
+    if (!src) { cerrarAmpliada(); return; }
+    ZA.reset(false);
     $('imgAmpliada').src = src;
-    $('ampliada').className = 'abierta';
+    $('ampliada').classList.add('abierta');
+    $('antA').disabled = ACTUAL === 0; $('sigA').disabled = ACTUAL === FOTOS.length - 1;
   }
-  function alternarZoom(e) { if (e.target.id === 'imgAmpliada') $('ampliada').classList.toggle('zoom'); }
-  function cerrarAmpliada(e) { if (e) e.stopPropagation(); $('ampliada').className = ''; }
+  function cerrarAmpliada(e) { if (e) e.stopPropagation(); ZA.reset(false); $('ampliada').classList.remove('abierta'); }
   document.addEventListener('keydown', function (e) {
+    var Z = $('ampliada').classList.contains('abierta') ? ZA : ZV;
     if (e.key === 'Escape') cerrarAmpliada();
     else if (e.key === 'ArrowLeft') mover(-1);
     else if (e.key === 'ArrowRight') mover(1);
+    else if (Z && (e.key === '+' || e.key === '=')) Z.paso(1);
+    else if (Z && (e.key === '-' || e.key === '_')) Z.paso(-1);
+    else if (Z && e.key === '0') Z.reset(true);
   });
+
+  /* ============ v1.8.4 · Zoom del visor (rueda, arrastre, doble clic, pellizco) ============
+   * La imagen conserva su tamaño de presentación; solo se le aplica translate(x,y) scale(s) con origen en su esquina
+   * superior izquierda, así las proporciones nunca cambian. El punto bajo el cursor (o el centro del pellizco)
+   * permanece fijo al acercar/alejar. La imagen ampliada no puede salir del visor (se acota el desplazamiento). */
+  var ZOOM_MIN = 1, ZOOM_DOBLE = 2.5, ZOOM_PASO = 1.25;
+  function crearZoom(cont, getImg, nivelEl, alClic) {
+    var s = 1, tx = 0, ty = 0, punteros = {}, gesto = null, movido = false, tClic = null;
+    function img() { return getImg(); }
+    function maxZoom(i) {   // hasta 1,5× la resolución original de la foto (mín. 4×, máx. 10×)
+      var r = i && i.naturalWidth && i.offsetWidth ? i.naturalWidth / i.offsetWidth : 1;
+      return Math.min(10, Math.max(4, r * 1.5));
+    }
+    function caja(i) {   // posición de la imagen sin transformar, relativa al visor
+      var L = 0, T = 0, n = i;
+      while (n && n !== cont) { L += n.offsetLeft; T += n.offsetTop; n = n.offsetParent; }
+      return { L: L, T: T, W: i.offsetWidth, H: i.offsetHeight };
+    }
+    function acotar(i) {
+      var b = caja(i), cw = cont.clientWidth, ch = cont.clientHeight, sw = b.W * s, sh = b.H * s;
+      tx = sw <= cw ? (cw - sw) / 2 - b.L : Math.min(-b.L, Math.max(cw - sw - b.L, tx));
+      ty = sh <= ch ? (ch - sh) / 2 - b.T : Math.min(-b.T, Math.max(ch - sh - b.T, ty));
+      if (s === 1) { tx = 0; ty = 0; }
+    }
+    function aplicar(animar) {
+      var i = img(); if (!i) return;
+      acotar(i);
+      cont.classList.toggle('animar', !!animar);
+      i.style.transform = s === 1 ? '' : 'translate(' + tx + 'px,' + ty + 'px) scale(' + s + ')';
+      cont.classList.toggle('ampliado', s > 1);
+      if (nivelEl) nivelEl.textContent = Math.round(s * 100) + '%';
+    }
+    function puntoEn(cx, cy) { var r = cont.getBoundingClientRect(); return { x: cx - r.left - cont.clientLeft, y: cy - r.top - cont.clientTop }; }
+    // Escala a «ns» manteniendo fijo el punto p (coordenadas del visor)
+    function zoomEn(ns, p, animar) {
+      var i = img(); if (!i) return;
+      ns = Math.max(ZOOM_MIN, Math.min(maxZoom(i), ns));
+      var b = caja(i), qx = (p.x - b.L - tx) / s, qy = (p.y - b.T - ty) / s;
+      s = ns; tx = p.x - b.L - s * qx; ty = p.y - b.T - s * qy;
+      if (s < 1.001) s = 1;
+      aplicar(animar);
+    }
+    function centro() { return { x: cont.clientWidth / 2, y: cont.clientHeight / 2 }; }
+
+    cont.addEventListener('wheel', function (e) {
+      if (!img() || (e.target.closest && e.target.closest('button'))) return;
+      e.preventDefault();
+      var d = e.deltaY * (e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? 400 : 1);
+      zoomEn(s * Math.exp(-d * 0.0015), puntoEn(e.clientX, e.clientY), false);   // arriba (deltaY < 0) = acercar
+    }, { passive: false });
+
+    cont.addEventListener('dblclick', function (e) {
+      if (!img() || (e.target.closest && e.target.closest('button'))) return;
+      e.preventDefault(); clearTimeout(tClic); tClic = null;
+      zoomEn(s > 1 ? 1 : ZOOM_DOBLE, puntoEn(e.clientX, e.clientY), true);
+    });
+
+    cont.addEventListener('pointerdown', function (e) {
+      if (!img() || (e.target.closest && e.target.closest('button,.ctl-zoom'))) return;
+      punteros[e.pointerId] = { x: e.clientX, y: e.clientY };
+      var ids = Object.keys(punteros);
+      if (ids.length === 1) { movido = false; gesto = { tipo: 'mover', x: e.clientX, y: e.clientY, tx: tx, ty: ty }; }
+      else if (ids.length === 2) {
+        var a = punteros[ids[0]], b = punteros[ids[1]];
+        gesto = { tipo: 'pellizco', d: Math.hypot(a.x - b.x, a.y - b.y) || 1, s: s };
+      }
+      if (s > 1 || ids.length === 2) { try { cont.setPointerCapture(e.pointerId); } catch (x) {} }
+    });
+    cont.addEventListener('pointermove', function (e) {
+      if (!punteros[e.pointerId] || !gesto) return;
+      punteros[e.pointerId] = { x: e.clientX, y: e.clientY };
+      var ids = Object.keys(punteros);
+      if (gesto.tipo === 'pellizco' && ids.length >= 2) {
+        var a = punteros[ids[0]], b = punteros[ids[1]], d = Math.hypot(a.x - b.x, a.y - b.y) || 1;
+        movido = true; e.preventDefault();
+        zoomEn(gesto.s * d / gesto.d, puntoEn((a.x + b.x) / 2, (a.y + b.y) / 2), false);
+      } else if (gesto.tipo === 'mover') {
+        var dx = e.clientX - gesto.x, dy = e.clientY - gesto.y;
+        if (Math.abs(dx) + Math.abs(dy) > 4) movido = true;
+        if (s > 1) { e.preventDefault(); cont.classList.add('arrastrando'); tx = gesto.tx + dx; ty = gesto.ty + dy; aplicar(false); }
+      }
+    });
+    function soltar(e) {
+      if (!punteros[e.pointerId]) return;
+      delete punteros[e.pointerId];
+      var ids = Object.keys(punteros);
+      if (ids.length === 1) { var p = punteros[ids[0]]; gesto = { tipo: 'mover', x: p.x, y: p.y, tx: tx, ty: ty }; }
+      else if (!ids.length) { gesto = null; cont.classList.remove('arrastrando'); }
+    }
+    cont.addEventListener('pointerup', soltar);
+    cont.addEventListener('pointercancel', soltar);
+    // Clic simple (sin arrastre ni doble clic) en el visor en línea: abre la vista ampliada, como antes
+    cont.addEventListener('click', function (e) {
+      var i = img(); if (!alClic || !i || e.target !== i || movido || s > 1) return;
+      clearTimeout(tClic); tClic = setTimeout(function () { tClic = null; alClic(); }, 280);
+    });
+    window.addEventListener('resize', function () { aplicar(false); });
+
+    return {
+      paso: function (k) { zoomEn(k > 0 ? s * ZOOM_PASO : s / ZOOM_PASO, centro(), true); },
+      reset: function (animar) { s = 1; tx = 0; ty = 0; var i = img(); if (i) aplicar(animar); else if (nivelEl) nivelEl.textContent = '100%'; },
+      estado: function () { return { s: s, tx: tx, ty: ty }; }
+    };
+  }
+  var ZV = null, ZA = crearZoom($('ampliada'), function () { return $('imgAmpliada'); }, $('nivelA'), null);
   iniciar();
 </script>
 </body>

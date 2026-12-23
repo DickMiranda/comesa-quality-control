@@ -7,6 +7,7 @@ import 'api.dart';
 import 'arranque.dart';
 import 'cache_local.dart';
 import 'cambios_pcp.dart';
+import 'compat_backend.dart';
 import 'models.dart';
 import 'prefs.dart';
 import 'procesos.dart';
@@ -43,18 +44,74 @@ class AppState extends ChangeNotifier {
   /// Motor de sincronización: 60 s solo con la app visible, espera progresiva sin Internet,
   /// consultas incrementales y nunca dos consultas simultáneas.
   late final SyncEngine sync = SyncEngine(
-    consultar: api.getCambios,
+    consultar: (b) => api.getCambios(b, hashes: _hashesSiConviene(b)),
+    consultarFresco: (b) => api.getCambios(b, fresco: true, hashes: _hashesSiConviene(b)),
     alAplicar: _alAplicar,
     cancelar: api.cancelarSincronizacion,
     alCambiar: notifyListeners,
     listo: () => _cacheLista.future,
-    // v1.7: la detección PERIÓDICA solo corre dentro del horario configurado (hora de Lima).
-    // Abrir la app, volver a ella, deslizar para actualizar o una notificación siguen consultando.
-    enHorario: () => horarioDeteccion.dentro(ahoraPeru()),
-    hastaHorario: () => horarioDeteccion.hastaInicio(ahoraPeru()),
-    alTerminar: (ok, {completo = false, critico = false}) =>
-        unawaited(medidor.marcarSincronizacion(ok: ok, completo: completo, critico: critico)),
+    alTerminar: (ok, {completo = false, critico = false}) {
+      unawaited(medidor.marcarSincronizacion(ok: ok, completo: completo, critico: critico));
+      if (ok) alSyncOk?.call();
+    },
   );
+
+  /// v1.9.0 · Se llama tras cada sincronización correcta (p. ej. para enviar liberaciones que esperaban red).
+  void Function()? alSyncOk;
+
+  /// v1.9.0 · Huellas de las filas que el teléfono ya tiene, SOLO cuando es probable que el servidor haya perdido su
+  /// instantánea (primera consulta de la sesión o más de 5 h sin confirmar). Así se evita descargar las ~3 300 filas.
+  Map<String, String>? _hashesSiConviene(String? base) {
+    if (base == null || base.isEmpty) return null;
+    final u = sync.ultimaOk;
+    if (u != null && DateTime.now().difference(u) < const Duration(hours: 5)) return null;
+    final filas = sync.raw?['filas'];
+    if (filas is! List || filas.isEmpty) return null;
+    final m = <String, String>{};
+    for (final f in filas) {
+      if (f is! Map) return null;
+      final h = f['h'];
+      if (h == null) return null; // caché de un backend anterior: sin huellas completas → respuesta completa
+      m['${f['k'] ?? f['id'] ?? 'f${f['fila']}'}'] = '$h';
+    }
+    return m;
+  }
+
+  /// v1.9.0 · Filas confirmadas por el servidor tras una liberación (clave → fila y hora de confirmación).
+  /// Una consulta que EMPEZÓ antes de la confirmación puede traer la versión anterior de esa fila: se sobrepone
+  /// la fila confirmada. Una consulta que empezó después ya trae la verdad y la entrada se descarta.
+  final Map<String, (Map<String, dynamic>, DateTime)> _confirmadas = {};
+  Future<void> _serie = Future.value();
+
+  Future<T> _enSerie<T>(Future<T> Function() f) {
+    final c = Completer<T>();
+    _serie = _serie.then((_) async {
+      try {
+        c.complete(await f());
+      } catch (e, st) {
+        c.completeError(e, st);
+      }
+    });
+    return c.future;
+  }
+
+  static String claveFila(Map f) => '${f['k'] ?? f['id'] ?? 'f${f['fila']}'}';
+
+  /// v1.9.0 · Aplica de inmediato la fila que devolvió el servidor al confirmar una liberación.
+  Future<void> aplicarFilaConfirmada(Map<String, dynamic> fila, DateTime confirmada) => _enSerie(() async {
+        final raw = sync.raw;
+        if (raw == null) return;
+        final k = claveFila(fila);
+        _confirmadas[k] = (fila, confirmada);
+        final filas = List<dynamic>.of(raw['filas'] as List? ?? const []);
+        final i = filas.indexWhere((x) => x is Map && claveFila(x) == k);
+        if (i < 0) return;
+        filas[i] = fila;
+        final nuevo = Map<String, dynamic>.from(raw)..['filas'] = filas;
+        sync.raw = nuevo;
+        await _aplicarInterno(nuevo, true);
+        notifyListeners();
+      });
 
   /// Preferencias personales de este teléfono (v1.4.0).
   final Preferencias prefs = Preferencias();
@@ -135,8 +192,10 @@ class AppState extends ChangeNotifier {
     final t0 = sync.reloj();
     bool fresco() => sync.estado == EstadoConexion.enLinea && sync.inicioUltimaOk != null && !sync.inicioUltimaOk!.isBefore(t0);
     try {
-      await sync.sincronizar().timeout(limite);
-      if (!fresco()) await sync.sincronizar().timeout(limite);
+      // v1.8.4 · Lectura REAL del Excel (sin la respuesta compartida de 45 s): antes, si otro teléfono había consultado
+      // hace poco, la verificación podía ver la versión anterior de una solicitud recién corregida por PCP.
+      await sync.sincronizar(fresco: true).timeout(limite);
+      if (!fresco()) await sync.sincronizar(fresco: true).timeout(limite);
     } catch (_) {
       return false;
     }
@@ -149,7 +208,29 @@ class AppState extends ChangeNotifier {
     sync.setVisible(v);
   }
 
-  Future<void> _alAplicar(Map<String, dynamic> raw, bool filasCambiaron) async {
+  Future<void> _alAplicar(Map<String, dynamic> raw, bool filasCambiaron) => _enSerie(() async {
+        if (_confirmadas.isNotEmpty) {
+          final inicio = sync.inicioEnCurso;
+          _confirmadas.removeWhere((_, v) => inicio != null && !inicio.isBefore(v.$2)); // ya reconciliadas
+          final filas = raw['filas'];
+          if (_confirmadas.isNotEmpty && filas is List) {
+            for (var i = 0; i < filas.length; i++) {
+              final f = filas[i];
+              if (f is! Map) continue;
+              final c = _confirmadas[claveFila(f)];
+              if (c != null && f['h'] != c.$1['h']) {
+                filas[i] = c.$1;
+                filasCambiaron = true;
+              }
+            }
+          }
+        }
+        await _aplicarInterno(raw, filasCambiaron);
+      });
+
+  Future<void> _aplicarInterno(Map<String, dynamic> raw, bool filasCambiaron) async {
+    // v1.9.1 · La versión del backend se guarda siempre (la tarea de Android decide con ella si puede reintentar sola).
+    unawaited(guardarVersionBackend('${raw['backend'] ?? raw['version'] ?? ''}'));
     if (filasCambiaron || data == null) {
       // v1.5.1: las 2 764 solicitudes se construyen fuera del hilo de la interfaz.
       final nueva = await construirDatos(raw);
@@ -182,6 +263,9 @@ class AppState extends ChangeNotifier {
         .catchError((_) => false));
   }
 
+  /// v1.9.0 · Redibuja las listas (p. ej. cuando cambia el estado de una liberación en envío).
+  void refrescarVista() => notifyListeners();
+
   Future<void> setTheme(ThemeMode m) async {
     themeMode = m;
     (await SharedPreferences.getInstance()).setInt('theme', m.index);
@@ -200,9 +284,6 @@ class AppState extends ChangeNotifier {
     apariencia.value++;
     notifyListeners();
   }
-
-  HorarioDeteccion get horarioDeteccion =>
-      HorarioDeteccion(activo: prefs.horarioActivo, inicio: prefs.horarioInicio, fin: prefs.horarioFin);
 
   /// v1.7: áreas elegidas en Pendientes / Liberaciones (se recuerdan en el teléfono).
   Set<String> get areasPendientes => prefs.areasPendientes ?? Set.of(areasElegibles);

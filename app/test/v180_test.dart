@@ -62,9 +62,11 @@ void main() {
       expect(c.fotosPendientes, 5);
       final n = await c.procesar();
       expect(n, 2);
-      expect(b.llamadas.map((x) => x['tipo']), [tipoLiberacion, tipoObservacion], reason: 'cada tipo viaja por separado');
-      expect((b.llamadas[0]['fotos'] as List).length, 3);
-      expect(base64Decode((b.llamadas[0]["fotos"] as List).first as String).sublist(0, 3), [0xFF, 0xD8, 0xFF]);
+      // v1.8.4: los dos lotes viajan en paralelo (el orden de llegada puede variar).
+      expect(b.llamadas.map((x) => x['tipo']).toSet(), {tipoLiberacion, tipoObservacion}, reason: 'cada tipo viaja por separado');
+      final lib = b.llamadas.firstWhere((x) => x['tipo'] == tipoLiberacion);
+      expect((lib['fotos'] as List).length, 3);
+      expect(base64Decode((lib["fotos"] as List).first as String).sublist(0, 3), [0xFF, 0xD8, 0xFF]);
       expect(b.llamadas.every((x) => x['idOperacion'] == 'op1' && x['id'] == 'R-op1'), isTrue);
       expect(b.archivos, isEmpty, reason: 'enviadas → se liberan del teléfono');
       expect(c.lotes.every((l) => l.estado == 'ENVIADO'), isTrue);
@@ -192,7 +194,7 @@ void main() {
       // v1.8.2 · Un solo toque: sin «Confirmar registro» y las fotos se encolan ANTES de recargar la lista.
       expect(src.contains('Confirmar registro'), isFalse);
       expect(src.contains('confirmar: () async => mounted'), isTrue);
-      final iCola = src.indexOf('nFotos = await _encolarFotos(esc.idOperacion)'), iRec = src.indexOf('unawaited(appState.refresh(silent: true))');
+      final iCola = src.indexOf('nFotos = await _encolarFotos(esc.idOperacion)'), iRec = src.indexOf('unawaited(appState.sync.sincronizar(nueva: true))');
       expect(iCola > 0 && iRec > iCola, isTrue, reason: 'la cola arranca antes de la recarga completa');
       for (final d in ['registrada', 'registradaConAlerta', 'recuperada']) {
         expect(src.contains('r.desenlace == DesenlaceLiberacion.$d'), isTrue);
@@ -302,11 +304,12 @@ void main() {
 
   group('Compresión de fotografías', () {
     test('Calidad decreciente hasta ~1 MB, sin bajar de 60', () {
-      expect(siguienteCalidad(800 * 1024, 90), isNull);
-      expect(siguienteCalidad(1150 * 1024, 90), isNull, reason: 'margen del 15 %');
-      expect(siguienteCalidad(2 * 1024 * 1024, 90), 84);
-      expect(siguienteCalidad(2 * 1024 * 1024, 66), 60);
+      expect(siguienteCalidad(600 * 1024, 88), isNull);
+      expect(siguienteCalidad(800 * 1024, 88), isNull, reason: 'margen del 15 %');
+      expect(siguienteCalidad(2 * 1024 * 1024, 88), 82);
+      expect(siguienteCalidad(2 * 1024 * 1024, 64), 60);
       expect(siguienteCalidad(5 * 1024 * 1024, 60), isNull, reason: 'no se destruye el detalle');
+      expect(kLadoMayorFoto, 1600);
       expect(kMaxFotosRegistro, 5);
     });
     test('Solo JPG', () {

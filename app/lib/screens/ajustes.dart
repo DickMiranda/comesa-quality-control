@@ -12,12 +12,10 @@ import '../main.dart';
 import '../models.dart';
 import '../state.dart';
 import '../prefs.dart';
-import '../sync.dart';
 import '../theme.dart';
 import '../widgets/estado_sync.dart';
 import 'diagnostico.dart';
 import 'notificaciones.dart';
-import 'respaldos.dart';
 
 /// v1.7: sección a mostrar cuando se entra desde el menú Ajustes (null = todas las preferencias).
 enum SeccionAjustes { apariencia, horario, sistema }
@@ -30,34 +28,10 @@ class AjustesScreen extends StatefulWidget {
 }
 
 class _AjustesScreenState extends State<AjustesScreen> {
-  late final _url = TextEditingController(text: appState.config.url);
-  late final _key = TextEditingController(text: appState.config.key);
-  final _nuevo = TextEditingController();
-  late List<String> _inspectores = List.of(appState.data?.config.inspectores ?? const <String>[]);
-  bool _ocultarKey = true;
-  bool _guardandoLista = false;
   bool _probando = false;
   int? _latencia;
 
-  @override
-  void dispose() {
-    _url.dispose();
-    _key.dispose();
-    _nuevo.dispose();
-    super.dispose();
-  }
-
   void _snack(String m) => ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(m)));
-
-  Future<void> _guardarConexion() async {
-    await appState.config.save(_url.text, _key.text);
-    appState.sync.raw = null; // con otra URL/clave, la siguiente consulta es completa
-    await appState.refresh();
-    if (!mounted) return;
-    final s = appState.sync;
-    _snack(s.estado == EstadoConexion.enLinea ? 'Conexión correcta.' : 'No se pudo conectar: ${s.errorCritico ?? s.ultimoFallo ?? 'sin respuesta'}');
-    setState(() => _inspectores = List.of(appState.data?.config.inspectores ?? _inspectores));
-  }
 
   Future<void> _verificarConexion() async {
     setState(() => _probando = true);
@@ -71,22 +45,6 @@ class _AjustesScreenState extends State<AjustesScreen> {
       if (mounted) _snack('Sin conexión con el backend: $e');
     } finally {
       if (mounted) setState(() => _probando = false);
-    }
-  }
-
-  Future<void> _guardarLista() async {
-    setState(() => _guardandoLista = true);
-    try {
-      final r = await appState.api.setInspectores(_inspectores);
-      await appState.refresh(silent: true);
-      if (mounted) {
-        setState(() => _inspectores = r);
-        _snack('Lista de inspectores actualizada para todo el equipo.');
-      }
-    } catch (e) {
-      if (mounted) _snack('No se guardó: $e');
-    } finally {
-      if (mounted) setState(() => _guardandoLista = false);
     }
   }
 
@@ -168,7 +126,7 @@ class _AjustesScreenState extends State<AjustesScreen> {
         return Scaffold(
           appBar: AppBar(title: Text(switch (widget.seccion) {
             SeccionAjustes.apariencia => 'Tema y apariencia',
-            SeccionAjustes.horario => 'Horario de detección',
+            SeccionAjustes.horario => 'Horario de notificaciones',
             SeccionAjustes.sistema => 'Sistema y administración',
             null => 'Preferencias de uso',
           })),
@@ -190,6 +148,17 @@ class _AjustesScreenState extends State<AjustesScreen> {
                   ],
                   onChanged: (v) => _guardar(() => p.inspectorActivo = v),
                 ),
+              ),
+            ]),
+            _Seccion(icono: Icons.photo_camera, titulo: 'Evidencias fotográficas', ayuda: 'Fotos de liberaciones y observaciones.', children: [
+              SwitchListTile(
+                secondary: const Icon(Icons.link),
+                value: p.enlaceExcelLiberar,
+                onChanged: (v) => _guardar(() => p.enlaceExcelLiberar = v),
+                title: const Text('Adjuntar enlace fotográfico al Excel al liberar'),
+                subtitle: Text(p.enlaceExcelLiberar
+                    ? 'ACTIVADO: al confirmarse las fotos de una liberación, se agrega «📷 Foto» en la columna OBSERVACIÓN (U).'
+                    : 'DESACTIVADO: las fotos de liberación van a Telegram sin agregar enlace al Excel.'),
               ),
             ]),
             _Seccion(icono: Icons.home, titulo: 'Inicio', ayuda: 'Qué ver al abrir la aplicación.', children: [
@@ -288,7 +257,6 @@ class _AjustesScreenState extends State<AjustesScreen> {
             ]),
             ],
             if (widget.seccion == null || widget.seccion == SeccionAjustes.horario) ...[
-            _HorarioDeteccionApp(alGuardar: _guardar),
               _HorarioNotif(h: d?.config.horario),
             ],
             if (widget.seccion == null || widget.seccion == SeccionAjustes.sistema) ...[
@@ -300,7 +268,7 @@ class _AjustesScreenState extends State<AjustesScreen> {
                 dense: true,
                 leading: const Icon(Icons.timer),
                 title: const Text('Frecuencia actual'),
-                subtitle: const Text('Cada 60 s con la app abierta y visible, dentro del horario de detección; en segundo plano no consulta '
+                subtitle: const Text('Cada 60 s con la app abierta y visible (todo el día); en segundo plano no consulta '
                     '(avisos por FCM). Sin Internet reintenta con espera progresiva (5 s → 5 min). Nunca dos consultas a la vez.'),
               ),
               ListTile(
@@ -333,63 +301,19 @@ class _AjustesScreenState extends State<AjustesScreen> {
                 onTap: _abrirExcelOficial,
               ),
             ]),
-            _Seccion(icono: Icons.shield, titulo: 'Seguridad y copias de respaldo', ayuda: 'Consulta de solo lectura. Sin restauraciones desde la app.', children: [
-              ListTile(
-                leading: const Icon(Icons.backup),
-                title: const Text('Centro de respaldos'),
-                subtitle: const Text('Ubicación real, último respaldo, integridad, retención y verificación.'),
-                trailing: const Icon(Icons.chevron_right),
-                onTap: () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => const RespaldosScreen())),
-              ),
-            ]),
             _Seccion(icono: Icons.monitor_heart, titulo: 'Diagnóstico del sistema', ayuda: 'Para soporte técnico; el informe excluye credenciales.', children: [
               ListTile(
                 leading: const Icon(Icons.medical_information),
                 title: const Text('Abrir diagnóstico'),
-                subtitle: const Text('Versiones, producción, Google Sheets, Firebase, notificaciones, errores y respaldo.'),
+                subtitle: const Text('Versiones, producción, Google Sheets, Firebase, notificaciones y errores.'),
                 trailing: const Icon(Icons.chevron_right),
                 onTap: () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => const DiagnosticoScreen())),
               ),
             ]),
 
-            // ======================= ADMINISTRACIÓN =======================
-            const _Grupo('ADMINISTRACIÓN', 'Cambios que afectan a TODO el equipo.'),
-            _Seccion(icono: Icons.groups, titulo: 'Inspectores (lista de «Liberado por»)', ayuda: 'Se guarda en la base auxiliar del backend y se aplica a todos los teléfonos.', children: [
-              for (var i = 0; i < _inspectores.length; i++)
-                ListTile(
-                  dense: true,
-                  leading: CircleAvatar(radius: 14, child: Text('${i + 1}')),
-                  title: Text(_inspectores[i]),
-                  trailing: IconButton(icon: const Icon(Icons.delete_outline), onPressed: () => setState(() => _inspectores.removeAt(i))),
-                ),
-              Padding(
-                padding: const EdgeInsets.fromLTRB(16, 4, 8, 4),
-                child: Row(children: [
-                  Expanded(child: TextField(controller: _nuevo, decoration: const InputDecoration(labelText: 'Agregar integrante'))),
-                  IconButton.filled(
-                    icon: const Icon(Icons.person_add),
-                    onPressed: () {
-                      final n = _nuevo.text.trim();
-                      if (n.length >= 3 && !_inspectores.contains(n)) {
-                        setState(() {
-                          _inspectores.add(n);
-                          _nuevo.clear();
-                        });
-                      }
-                    },
-                  ),
-                ]),
-              ),
-              Padding(
-                padding: const EdgeInsets.fromLTRB(16, 4, 16, 12),
-                child: OutlinedButton.icon(
-                  icon: const Icon(Icons.save),
-                  label: Text(_guardandoLista ? 'Guardando…' : 'GUARDAR LISTA PARA TODO EL EQUIPO'),
-                  onPressed: _guardandoLista || d == null || _inspectores.isEmpty ? null : _guardarLista,
-                ),
-              ),
-            ]),
-            _Seccion(icono: Icons.lock, titulo: 'Configuración crítica del backend (solo lectura)',
+            // v1.8.4 · Funciones administrativas (lista de inspectores, conexión técnica, respaldos) retiradas del APK operativo:
+            // se gestionan en la base auxiliar del backend (hoja CONFIG). Los inspectores solo ven lo necesario.
+            _Seccion(icono: Icons.lock, titulo: 'Configuración del backend (solo lectura)',
                 ayuda: 'Modo, hoja, columnas autorizadas y reglas de liberación: no se pueden cambiar desde la aplicación.', children: [
               ListTile(dense: true, leading: const Icon(Icons.verified_user), title: const Text('Modo'), subtitle: Text(d?.modo ?? '—')),
               ListTile(dense: true, leading: const Icon(Icons.table_rows), title: const Text('Hoja del Excel original'), subtitle: Text(d == null ? '—' : '${d.hojaNombre} · ${d.filas.length} solicitudes')),
@@ -404,29 +328,6 @@ class _AjustesScreenState extends State<AjustesScreen> {
                 leading: Icon(d?.escrituraHabilitada == true ? Icons.lock_open : Icons.lock, color: d?.escrituraHabilitada == true ? verdeComesa : rojo),
                 title: const Text('Escritura de liberaciones'),
                 subtitle: Text(d == null ? '—' : (d.escrituraHabilitada ? 'Habilitada' : 'Bloqueada: ${d.faltantesEscritura.join(', ')}')),
-              ),
-              ExpansionTile(
-                leading: const Icon(Icons.settings_ethernet),
-                title: const Text('Conexión técnica de este teléfono'),
-                subtitle: const Text('Solo para instalación o soporte'),
-                childrenPadding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
-                children: [
-                  TextField(controller: _url, decoration: const InputDecoration(labelText: 'URL del backend (Apps Script /exec)')),
-                  const SizedBox(height: 10),
-                  TextField(
-                    controller: _key,
-                    obscureText: _ocultarKey,
-                    decoration: InputDecoration(
-                      labelText: 'Clave de la aplicación (APP_KEY)',
-                      suffixIcon: IconButton(
-                        icon: Icon(_ocultarKey ? Icons.visibility : Icons.visibility_off),
-                        onPressed: () => setState(() => _ocultarKey = !_ocultarKey),
-                      ),
-                    ),
-                  ),
-                  const SizedBox(height: 10),
-                  FilledButton.icon(icon: const Icon(Icons.link), label: const Text('GUARDAR Y PROBAR'), onPressed: _guardarConexion),
-                ],
               ),
             ]),
 
@@ -543,7 +444,7 @@ class _HorarioNotif extends StatelessWidget {
         const Padding(
           padding: EdgeInsets.fromLTRB(16, 0, 16, 10),
           child: Text('No se apagan las notificaciones de Android ni se cambian los permisos de FCM: el horario solo decide cuándo envía avisos el servidor. '
-              'Las alertas de seguridad de respaldos no dependen de este horario.', style: TextStyle(fontSize: 11.5)),
+              'Las alertas del sistema no dependen de este horario.', style: TextStyle(fontSize: 11.5)),
         ),
       ],
     );
@@ -551,62 +452,3 @@ class _HorarioNotif extends StatelessWidget {
 }
 
 
-/// v1.7 · Horario de detección de ESTE teléfono (hora de Perú). Solo limita las consultas periódicas
-/// de la app; el servidor sigue registrando todas las solicitudes y los avisos de Firebase no dependen
-/// de este ajuste. Al volver al horario (o al abrir la app) se sincroniza y no se pierde nada.
-class _HorarioDeteccionApp extends StatelessWidget {
-  final Future<void> Function(VoidCallback) alGuardar;
-  const _HorarioDeteccionApp({required this.alGuardar});
-
-  Future<void> _elegir(BuildContext context, bool inicio) async {
-    final p = appState.prefs;
-    final m = inicio ? p.horarioInicio : p.horarioFin;
-    final t = await showTimePicker(
-      context: context,
-      initialTime: TimeOfDay(hour: m ~/ 60, minute: m % 60),
-      helpText: inicio ? 'Inicio de detección (hora de Perú)' : 'Fin de detección (hora de Perú)',
-      builder: (c, w) => MediaQuery(data: MediaQuery.of(c).copyWith(alwaysUse24HourFormat: true), child: w!),
-    );
-    if (t == null) return;
-    await alGuardar(() => inicio ? p.horarioInicio = t.hour * 60 + t.minute : p.horarioFin = t.hour * 60 + t.minute);
-    unawaited(appState.refresh(silent: true)); // reprograma la próxima consulta con el horario nuevo
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final p = appState.prefs;
-    final dentro = appState.horarioDeteccion.dentro(ahoraPeru());
-    return _Seccion(
-      icono: Icons.schedule,
-      titulo: 'Horario de detección en este teléfono',
-      ayuda: 'Fuera del horario la app no consulta periódicamente (ahorra batería y datos). Al abrirla, al deslizar para '
-          'actualizar o al recibir un aviso sí consulta, así que no se pierde ninguna solicitud. Android puede retrasar tareas.',
-      children: [
-        SwitchListTile(
-          secondary: const Icon(Icons.power_settings_new),
-          value: p.horarioActivo,
-          onChanged: (v) async {
-            await alGuardar(() => p.horarioActivo = v);
-            unawaited(appState.refresh(silent: true));
-          },
-          title: const Text('Limitar la detección a un horario'),
-          subtitle: Text(p.horarioActivo ? (dentro ? 'Ahora: dentro del horario' : 'Ahora: fuera del horario (en pausa)') : 'Detecta todo el día'),
-        ),
-        ListTile(
-          enabled: p.horarioActivo,
-          leading: const Icon(Icons.wb_sunny_outlined),
-          title: const Text('Inicio'),
-          trailing: Text(fmtMinutos(p.horarioInicio), style: const TextStyle(fontWeight: FontWeight.w800)),
-          onTap: () => _elegir(context, true),
-        ),
-        ListTile(
-          enabled: p.horarioActivo,
-          leading: const Icon(Icons.nights_stay_outlined),
-          title: const Text('Fin'),
-          trailing: Text(fmtMinutos(p.horarioFin), style: const TextStyle(fontWeight: FontWeight.w800)),
-          onTap: () => _elegir(context, false),
-        ),
-      ],
-    );
-  }
-}

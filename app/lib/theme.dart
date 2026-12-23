@@ -43,9 +43,41 @@ ThemeData buildTheme(Brightness b, {String tema = 'comesa'}) {
     secondary: p.acento,
     surface: dark ? p.barraOscura : Colors.white,
   );
+  // v1.8.4 · Colores de texto EXPLÍCITOS en todos los componentes (filtros, selectores, listas desplegables, búsquedas,
+  // menús y ventanas): texto oscuro sobre fondo claro en el tema claro y texto claro sobre fondo oscuro en el oscuro.
+  // Antes algunos heredaban el blanco de la barra superior y quedaban invisibles sobre fondos blancos.
+  final texto = scheme.onSurface, textoSuave = scheme.onSurfaceVariant, deshabilitado = scheme.onSurface.withOpacity(.38);
+  final panel = dark ? p.tarjetaOscura : Colors.white, relleno = dark ? const Color(0xFF1A2A44) : const Color(0xFFF6F8FB);
+  final base = ThemeData(brightness: b, useMaterial3: true).textTheme.apply(bodyColor: texto, displayColor: texto);
+  final menu = MenuStyle(backgroundColor: WidgetStatePropertyAll(panel), surfaceTintColor: const WidgetStatePropertyAll(Colors.transparent));
   return ThemeData(
     useMaterial3: true,
     colorScheme: scheme,
+    textTheme: base,
+    primaryTextTheme: base,
+    disabledColor: deshabilitado,
+    iconTheme: IconThemeData(color: textoSuave),
+    listTileTheme: ListTileThemeData(textColor: texto, iconColor: textoSuave, selectedColor: scheme.primary),
+    popupMenuTheme: PopupMenuThemeData(color: panel, surfaceTintColor: Colors.transparent, textStyle: TextStyle(color: texto, fontSize: 15),
+        labelTextStyle: WidgetStateProperty.resolveWith((s) => TextStyle(color: s.contains(WidgetState.disabled) ? deshabilitado : texto, fontSize: 15))),
+    menuTheme: MenuThemeData(style: menu),
+    dropdownMenuTheme: DropdownMenuThemeData(textStyle: TextStyle(color: texto), menuStyle: menu,
+        inputDecorationTheme: InputDecorationTheme(filled: true, fillColor: relleno, labelStyle: TextStyle(color: textoSuave), hintStyle: TextStyle(color: textoSuave))),
+    menuButtonTheme: MenuButtonThemeData(style: ButtonStyle(foregroundColor: WidgetStateProperty.resolveWith((s) => s.contains(WidgetState.disabled) ? deshabilitado : texto))),
+    dialogTheme: DialogTheme(backgroundColor: panel, surfaceTintColor: Colors.transparent,
+        titleTextStyle: TextStyle(color: texto, fontSize: 20, fontWeight: FontWeight.w700), contentTextStyle: TextStyle(color: texto, fontSize: 15, height: 1.35)),
+    bottomSheetTheme: BottomSheetThemeData(backgroundColor: panel, modalBackgroundColor: panel, surfaceTintColor: Colors.transparent),
+    searchBarTheme: SearchBarThemeData(backgroundColor: WidgetStatePropertyAll(relleno), textStyle: WidgetStatePropertyAll(TextStyle(color: texto)),
+        hintStyle: WidgetStatePropertyAll(TextStyle(color: textoSuave))),
+    searchViewTheme: SearchViewThemeData(backgroundColor: panel, headerTextStyle: TextStyle(color: texto), headerHintStyle: TextStyle(color: textoSuave)),
+    textSelectionTheme: TextSelectionThemeData(cursorColor: scheme.primary, selectionColor: scheme.primary.withOpacity(.30), selectionHandleColor: scheme.primary),
+    checkboxTheme: CheckboxThemeData(side: BorderSide(color: textoSuave, width: 1.6)),
+    radioTheme: RadioThemeData(fillColor: WidgetStateProperty.resolveWith((s) => s.contains(WidgetState.selected) ? scheme.primary : textoSuave)),
+    segmentedButtonTheme: SegmentedButtonThemeData(style: ButtonStyle(
+      foregroundColor: WidgetStateProperty.resolveWith((s) => s.contains(WidgetState.disabled) ? deshabilitado
+          : s.contains(WidgetState.selected) ? scheme.onSecondaryContainer : texto),
+    )),
+    expansionTileTheme: ExpansionTileThemeData(textColor: texto, collapsedTextColor: texto, iconColor: textoSuave, collapsedIconColor: textoSuave),
     scaffoldBackgroundColor: dark ? p.fondoOscuro : p.fondo,
     appBarTheme: AppBarTheme(
       backgroundColor: dark ? p.barraOscura : p.barra,
@@ -62,7 +94,15 @@ ThemeData buildTheme(Brightness b, {String tema = 'comesa'}) {
       ),
       margin: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
     ),
-    chipTheme: const ChipThemeData(labelStyle: TextStyle(fontSize: 12.5)),
+    chipTheme: ChipThemeData(
+      labelStyle: TextStyle(fontSize: 12.5, color: texto),
+      secondaryLabelStyle: TextStyle(fontSize: 12.5, color: scheme.onSecondaryContainer, fontWeight: FontWeight.w600),
+      backgroundColor: panel,
+      selectedColor: scheme.secondaryContainer,
+      disabledColor: scheme.onSurface.withOpacity(.08),
+      checkmarkColor: scheme.onSecondaryContainer,
+      iconTheme: IconThemeData(color: textoSuave, size: 16),
+    ),
     navigationBarTheme: NavigationBarThemeData(
       height: 64,
       labelTextStyle: WidgetStateProperty.resolveWith(
@@ -80,7 +120,14 @@ ThemeData buildTheme(Brightness b, {String tema = 'comesa'}) {
     inputDecorationTheme: InputDecorationTheme(
       border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
       filled: true,
+      fillColor: relleno,
       isDense: true,
+      labelStyle: TextStyle(color: textoSuave),
+      floatingLabelStyle: TextStyle(color: scheme.primary),
+      hintStyle: TextStyle(color: textoSuave),
+      helperStyle: TextStyle(color: textoSuave),
+      prefixIconColor: textoSuave,
+      suffixIconColor: textoSuave,
     ),
   );
 }
@@ -90,12 +137,33 @@ ThemeData buildTheme(Brightness b, {String tema = 'comesa'}) {
 Color sobre(Color fondo) =>
     ThemeData.estimateBrightnessForColor(fondo) == Brightness.dark ? Colors.white : const Color(0xFF0B1A2E);
 
+/// v1.8.4 · Semáforo de estados (solo visual: nunca cambia el estado real del registro).
+const amarilloPendiente = Color(0xFFF2B705); // pendiente de menos de 24 h
+const rojoPendiente = Color(0xFFE53935);     // pendiente de 24 h o más
+const rojoIntenso = Color(0xFF9F0F0F);       // observado
+const kHorasAlerta = 24;
+
 Color colorEstado(EstadoQC e) => switch (e) {
-      EstadoQC.pendiente => ambar,
+      EstadoQC.pendiente => amarilloPendiente,
       EstadoQC.liberado => verdeComesa,
-      EstadoQC.observado => rojo,
+      EstadoQC.observado => rojoIntenso,
       EstadoQC.otro => Colors.blueGrey,
     };
+
+/// Color según estado y antigüedad: pendiente < 24 h amarillo, ≥ 24 h rojo; observado rojo intenso; liberado verde.
+/// Se recalcula en cada redibujo (las listas se redibujan cada minuto), así el cambio a las 24 h es automático.
+/// v1.8.4 · Variante LEGIBLE de un color de estado para usarlo como TEXTO o icono: en tema claro oscurece los tonos
+/// claros (amarillo, verde) y en tema oscuro aclara los muy oscuros (rojo intenso). El color de la barra no cambia.
+Color tonoLegible(BuildContext context, Color c) {
+  final hsl = HSLColor.fromColor(c);
+  if (Theme.of(context).brightness == Brightness.light) {
+    return c.computeLuminance() > 0.25 ? hsl.withLightness((hsl.lightness * .55).clamp(0.0, 1.0)).toColor() : c;
+  }
+  return c.computeLuminance() < 0.12 ? hsl.withLightness(.68).toColor() : c;
+}
+
+Color colorSemaforo(EstadoQC e, Duration? edad) =>
+    e == EstadoQC.pendiente && edad != null && edad.inHours >= kHorasAlerta ? rojoPendiente : colorEstado(e);
 
 IconData iconoEstado(EstadoQC e) => switch (e) {
       EstadoQC.pendiente => Icons.pending_actions,
@@ -136,10 +204,10 @@ class EstadoChip extends StatelessWidget {
       padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
       decoration: BoxDecoration(color: c.withOpacity(.14), borderRadius: BorderRadius.circular(20)),
       child: Row(mainAxisSize: MainAxisSize.min, children: [
-        Icon(iconoEstado(estado), size: 14, color: c),
+        Icon(iconoEstado(estado), size: 14, color: tonoLegible(context, c)),
         const SizedBox(width: 4),
         Text(texto.isEmpty ? nombreEstado(estado) : texto,
-            style: TextStyle(color: c, fontWeight: FontWeight.w700, fontSize: 12)),
+            style: TextStyle(color: tonoLegible(context, c), fontWeight: FontWeight.w700, fontSize: 12)),
       ]),
     );
   }

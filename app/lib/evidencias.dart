@@ -19,11 +19,14 @@ import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 const kMaxFotosRegistro = 5;
-const kObjetivoBytesFoto = 1024 * 1024; // ~1 MB por fotografía
+/// v1.8.4 · Envío más rápido: lado mayor 1600 px y ~700 KB por foto (antes 1920 px y ~1 MB). Telegram vuelve a
+/// comprimir lo que recibe, así que la diferencia visible es mínima y la subida por datos móviles baja ~35-45 %.
+const kLadoMayorFoto = 1600;
+const kObjetivoBytesFoto = 700 * 1024;
 
-/// Calidades JPEG que se prueban, de mayor a menor, hasta quedar cerca de 1 MB. Se detiene en 60 para
+/// Calidades JPEG que se prueban, de mayor a menor, hasta quedar cerca del objetivo. Se detiene en 60 para
 /// no perder el detalle de superficies, rebabas o defectos (prioridad de Control de Calidad).
-const kEscalaCalidad = [90, 84, 78, 72, 66, 60];
+const kEscalaCalidad = [88, 82, 76, 70, 64, 60];
 
 /// Siguiente calidad a probar, o null si [tamBytes] ya está dentro del objetivo (con 15 % de margen)
 /// o si ya se llegó a la calidad mínima.
@@ -46,9 +49,17 @@ class LoteEvidencia {
   final String idOperacion, idRegistro, tipo, codigo, ot;
   /// v1.8.2 · Inspector activo del teléfono que adjuntó las fotos (se informa en Telegram y en la página).
   final String subidoPor;
+  /// v1.8.4 · Interruptor de Ajustes en el momento de guardar: enlace «📷 Foto» en el Excel para fotos de LIBERACIÓN.
+  final bool enlaceExcel;
+  /// v1.8.4 · Medición real: milisegundos desde GUARDAR hasta la confirmación del registro por el backend.
+  final int? msGuardado;
+  /// v1.8.4 · Milisegundos desde la confirmación del registro hasta que las fotos quedaron en la cola persistente.
+  final int? msEncolado;
   final List<String> rutas;
   final DateTime creado;
   String estado; // PENDIENTE | ENVIANDO | ENVIADO | ERROR | DESCARTADO
+  /// v1.8.4 · Marca única de quien reservó el envío (app o tarea de fondo); si otro ejecutor reservó después, cede.
+  String reserva;
   int intentos;
   String ultimoError;
   DateTime? proximoIntento, enviado, enviandoDesde;
@@ -64,8 +75,12 @@ class LoteEvidencia {
     required this.ot,
     required this.rutas,
     this.subidoPor = '',
+    this.enlaceExcel = false,
+    this.msGuardado,
+    this.msEncolado,
     DateTime? creado,
     this.estado = 'PENDIENTE',
+    this.reserva = '',
     this.intentos = 0,
     this.ultimoError = '',
     this.proximoIntento,
@@ -86,13 +101,16 @@ class LoteEvidencia {
   /// Segundos desde GUARDAR hasta el inicio del envío y hasta la confirmación de Telegram (null si aún no ocurre).
   double? get segundosHastaInicio => inicioEnvio == null ? null : inicioEnvio!.difference(creado).inMilliseconds / 1000;
   double? get segundosHastaConfirmacion => enviado == null ? null : enviado!.difference(creado).inMilliseconds / 1000;
+  /// v1.8.4 · Segundos desde GUARDAR hasta que el backend confirmó el registro (antes de encolar las fotos).
+  double? get segundosGuardado => msGuardado == null ? null : msGuardado! / 1000;
+  double? get segundosEncolado => msEncolado == null ? null : msEncolado! / 1000;
 
   /// Estado para mostrar: PENDIENTE, ENVIANDO, ENVIADA o ERROR.
   String get etiqueta => switch (estado) { 'ENVIADO' => 'ENVIADA', 'ENVIANDO' => 'ENVIANDO', 'ERROR' => 'ERROR', _ => 'PENDIENTE' };
 
   Map<String, dynamic> toJson() => {
-        'idOperacion': idOperacion, 'idRegistro': idRegistro, 'tipo': tipo, 'codigo': codigo, 'ot': ot, 'rutas': rutas, 'subidoPor': subidoPor,
-        'creado': creado.toIso8601String(), 'estado': estado, 'intentos': intentos, 'ultimoError': ultimoError,
+        'idOperacion': idOperacion, 'idRegistro': idRegistro, 'tipo': tipo, 'codigo': codigo, 'ot': ot, 'rutas': rutas, 'subidoPor': subidoPor, 'enlaceExcel': enlaceExcel, 'msGuardado': msGuardado, 'msEncolado': msEncolado,
+        'creado': creado.toIso8601String(), 'estado': estado, 'reserva': reserva, 'intentos': intentos, 'ultimoError': ultimoError,
         'proximoIntento': proximoIntento?.toIso8601String(), 'enviado': enviado?.toIso8601String(),
         'enviandoDesde': enviandoDesde?.toIso8601String(), 'inicioEnvio': inicioEnvio?.toIso8601String(), 'actualizado': actualizado,
       };
@@ -102,7 +120,10 @@ class LoteEvidencia {
         codigo: '${j['codigo'] ?? ''}', ot: '${j['ot'] ?? ''}',
         rutas: (j['rutas'] as List? ?? const []).map((e) => '$e').toList(),
         subidoPor: '${j['subidoPor'] ?? ''}',
-        creado: DateTime.tryParse('${j['creado']}'), estado: '${j['estado'] ?? 'PENDIENTE'}',
+        enlaceExcel: j['enlaceExcel'] == true,
+        msGuardado: (j['msGuardado'] as num?)?.toInt(),
+        msEncolado: (j['msEncolado'] as num?)?.toInt(),
+        creado: DateTime.tryParse('${j['creado']}'), estado: '${j['estado'] ?? 'PENDIENTE'}', reserva: '${j['reserva'] ?? ''}',
         intentos: (j['intentos'] as num?)?.toInt() ?? 0, ultimoError: '${j['ultimoError'] ?? ''}',
         proximoIntento: DateTime.tryParse('${j['proximoIntento']}'), enviado: DateTime.tryParse('${j['enviado']}'),
         enviandoDesde: DateTime.tryParse('${j['enviandoDesde']}'), inicioEnvio: DateTime.tryParse('${j['inicioEnvio']}'), actualizado: (j['actualizado'] as num?)?.toInt() ?? 0,
@@ -155,6 +176,7 @@ class ColaEvidencias extends ChangeNotifier {
   };
 
   List<LoteEvidencia> _todos = [];
+  int _secuencia = 0;
   bool _procesando = false;
   /// Lotes confirmados por Telegram en la última pasada (para el aviso «Fotografías enviadas»).
   List<LoteEvidencia> ultimosEnviados = [];
@@ -192,7 +214,10 @@ class ColaEvidencias extends ChangeNotifier {
 
   /// Lee el almacenamiento (lo último de la app y de la tarea de fondo) y lo une con lo que hay en memoria.
   Future<void> cargar() async {
-    _todos = _fusionar(_todos, await _leerAlmacen());
+    // v1.8.4 · Se lee el almacén ANTES de tomar la lista en memoria: antes, `_fusionar(_todos, await …)` tomaba `_todos`
+    // previo al await y podía descartar un cambio hecho mientras tanto por otro envío simultáneo.
+    final alm = await _leerAlmacen();
+    _todos = _fusionar(_todos, alm);
     // Los enviados se muestran 7 días; luego salen de la lista (las fotos ya están en Telegram).
     final limite = ahora().subtract(const Duration(days: 7));
     _todos.removeWhere((l) => (l.estado == 'ENVIADO' || l.estado == 'DESCARTADO') && (l.enviado ?? l.creado).isBefore(limite));
@@ -200,7 +225,8 @@ class ColaEvidencias extends ChangeNotifier {
   }
 
   Future<void> _persistir() async {
-    _todos = _fusionar(await _leerAlmacen(), _todos);
+    final alm = await _leerAlmacen();
+    _todos = _fusionar(alm, _todos);
     await guardarEstado(jsonEncode(_todos.map((l) => l.toJson()).toList()));
     notifyListeners();
   }
@@ -219,8 +245,12 @@ class ColaEvidencias extends ChangeNotifier {
     return Duration(minutes: m > 30 ? 30 : m);
   }
 
-  /// Envía, en orden, los lotes pendientes cuyo próximo intento ya llegó. [forzar] ignora la espera.
-  /// Cada lote se reserva (ENVIANDO) antes de enviarse, para que la app y la tarea de fondo no lo envíen a la vez.
+  /// v1.8.4 · Lotes que se envían a la vez (p. ej. liberación y observación de la misma operación, que van a grupos
+  /// distintos). Antes se enviaban uno tras otro y el segundo esperaba al primero.
+  static const kEnviosSimultaneos = 2;
+
+  /// Envía los lotes pendientes cuyo próximo intento ya llegó (hasta [kEnviosSimultaneos] a la vez). [forzar] ignora
+  /// la espera. Cada lote se reserva (ENVIANDO) antes de enviarse, para que la app y la tarea de fondo no lo envíen a la vez.
   Future<int> procesar({bool forzar = false}) async {
     if (_procesando) return 0;
     _procesando = true;
@@ -229,58 +259,88 @@ class ColaEvidencias extends ChangeNotifier {
     var enviados = 0;
     try {
       await cargar();
-      for (final id in _todos.map((l) => l.id).toList()) {
-        await cargar(); // lo último: otro ejecutor pudo enviarlo o reservarlo
-        final l = _todos.firstWhere((x) => x.id == id);
-        if (!l.pendienteEn(ahora())) continue;
-        if (!forzar && l.proximoIntento != null && l.proximoIntento!.isAfter(ahora())) continue;
-        l
-          ..estado = 'ENVIANDO'
-          ..enviandoDesde = ahora()
-          ..inicioEnvio ??= ahora();
-        _toca(l);
-        await _persistir();
-        Map<String, dynamic>? r;
-        String error = '';
-        try {
-          final fotos = <String>[];
-          for (final ruta in l.rutas) {
-            fotos.add(base64Encode(await leer(ruta)));
-          }
-          r = await subir(l, fotos);
-        } catch (e) {
-          error = '$e';
+      final cola = _todos.map((l) => l.id).toList();
+      Future<void> trabajador() async {
+        while (cola.isNotEmpty) {
+          final id = cola.removeAt(0);
+          if (await _enviarLote(id, forzar)) enviados++;
         }
-        l.intentos++;
-        l.enviandoDesde = null;
-        if (r != null && r['ok'] == true) {
-          // «Enviada» SOLO con la confirmación del backend, que responde ok cuando Telegram aceptó las fotos.
-          l.estado = 'ENVIADO';
-          l.enviado = ahora();
-          l.ultimoError = r['duplicado'] == true ? 'Ya estaba enviado (sin duplicar)' : '';
-          for (final ruta in l.rutas) {
-            await borrar(ruta);
-          }
-          enviados++;
-          ultimosEnviados.add(l);
-        } else {
-          final code = '${r?['code'] ?? ''}';
-          l.ultimoError = r != null ? '${r['message'] ?? code}' : error;
-          if (codigosDefinitivos.contains(code)) {
-            l.estado = 'ERROR';
-          } else {
-            l.estado = 'PENDIENTE';
-            l.proximoIntento = ahora().add(esperaTrasIntento(l.intentos));
-          }
-        }
-        _toca(l);
-        await _persistir();
       }
+      await Future.wait([for (var i = 0; i < kEnviosSimultaneos; i++) trabajador()]);
     } finally {
       _procesando = false;
       notifyListeners();
     }
     return enviados;
+  }
+
+  /// Reserva y envía un lote. Devuelve true si quedó ENVIADO con la confirmación del backend.
+  Future<bool> _enviarLote(String id, bool forzar) async {
+    await cargar(); // lo último: otro ejecutor pudo enviarlo o reservarlo
+    final i = _todos.indexWhere((x) => x.id == id);
+    if (i < 0) return false;
+    final l = _todos[i];
+    if (!l.pendienteEn(ahora())) return false;
+    if (!forzar && l.proximoIntento != null && l.proximoIntento!.isAfter(ahora())) return false;
+    final marca = '${identityHashCode(this)}-${_secuencia++}';
+    l
+      ..estado = 'ENVIANDO'
+      ..reserva = marca
+      ..enviandoDesde = ahora()
+      ..inicioEnvio ??= ahora();
+    _toca(l);
+    await _persistir();
+    // Comprobación de la reserva: si otro ejecutor (la tarea de fondo o la app) reservó el mismo lote al mismo
+    // tiempo, el último en escribir conserva la reserva y este cede. El backend, además, nunca reenvía a Telegram
+    // una operación + tipo ya recibida (idempotencia), así que incluso un empate no duplica fotos.
+    await Future<void>.delayed(const Duration(milliseconds: 5));
+    await cargar();
+    final vig = _todos.firstWhere((x) => x.id == id, orElse: () => l);
+    if (vig.reserva != marca || vig.estado != 'ENVIANDO') return false;
+    final rutas = List<String>.of(l.rutas);
+    Map<String, dynamic>? r;
+    String error = '';
+    try {
+      final fotos = <String>[];
+      for (final ruta in rutas) {
+        fotos.add(base64Encode(await leer(ruta)));
+      }
+      r = await subir(l, fotos);
+    } catch (e) {
+      error = '$e';
+    }
+    // Con dos envíos simultáneos, el otro pudo recargar la cola mientras se esperaba la respuesta: los cambios se
+    // aplican SIEMPRE sobre el objeto vigente del lote (nunca sobre una copia que ya no está en la cola).
+    final cur = _todos.firstWhere((x) => x.id == id, orElse: () => l);
+    cur.intentos++;
+    cur.enviandoDesde = null;
+    var ok = false;
+    if (r != null && r['ok'] == true) {
+      // «Enviada» SOLO con la confirmación del backend, que responde ok cuando Telegram aceptó las fotos.
+      cur.estado = 'ENVIADO';
+      cur.enviado = ahora();
+      cur.inicioEnvio ??= l.inicioEnvio;
+      cur.ultimoError = r['duplicado'] == true ? 'Ya estaba enviado (sin duplicar)' : '';
+      ultimosEnviados.add(cur);
+      ok = true;
+    } else {
+      final code = '${r?['code'] ?? ''}';
+      cur.ultimoError = r != null ? '${r['message'] ?? code}' : error;
+      if (codigosDefinitivos.contains(code)) {
+        cur.estado = 'ERROR';
+      } else {
+        cur.estado = 'PENDIENTE';
+        cur.proximoIntento = ahora().add(esperaTrasIntento(cur.intentos));
+      }
+    }
+    _toca(cur);
+    await _persistir();
+    if (ok) {
+      for (final ruta in rutas) {
+        await borrar(ruta);   // solo después de guardar ENVIADA: nunca se borra una foto sin confirmación registrada
+      }
+    }
+    return ok;
   }
 
   /// Vuelve a intentar un lote (también uno en ERROR), sin esperar.

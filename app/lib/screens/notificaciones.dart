@@ -87,8 +87,8 @@ class _PreferenciasNotificacionState extends State<PreferenciasNotificacion> {
                     builder: (_) => AlertDialog(
                       icon: const Icon(Icons.warning_amber, color: ambar),
                       title: const Text('¿Desactivar alertas de seguridad?'),
-                      content: const Text('Dejará de recibir en este teléfono los avisos de respaldo fallido o de verificación de integridad fallida. '
-                          'Las alertas se siguen registrando en el LOG y en «Seguridad y copias de respaldo».'),
+                      content: const Text('Dejará de recibir en este teléfono las alertas del sistema (liberación interrumpida o no conservada en el Excel). '
+                          'Las alertas se siguen registrando en el LOG y en el LOG del backend (Diagnóstico).'),
                       actions: [
                         TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('MANTENER')),
                         TextButton(onPressed: () => Navigator.pop(context, true), child: const Text('DESACTIVAR')),
@@ -100,8 +100,8 @@ class _PreferenciasNotificacionState extends State<PreferenciasNotificacion> {
                 await _tema(topicAlertas, v, (x) => p.notifAlertasSistema = x);
               }
             : null,
-        title: const Text('Alertas de seguridad y respaldos'),
-        subtitle: Text(p.notifAlertasSistema ? 'Respaldo fallido o verificación de integridad fallida.' : 'DESACTIVADAS en este teléfono (se informa en Diagnóstico).'),
+        title: const Text('Alertas del sistema'),
+        subtitle: Text(p.notifAlertasSistema ? 'Liberación interrumpida, sin confirmar o no conservada en el Excel.' : 'DESACTIVADAS en este teléfono (se informa en Diagnóstico).'),
       ),
       SwitchListTile(
         secondary: const Icon(Icons.cloud_off),

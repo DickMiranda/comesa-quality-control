@@ -116,10 +116,19 @@ class ApiClient {
 
   /// Consulta incremental (backend v1.3.0+): envía la versión que ya se tiene y recibe solo los cambios.
   /// Si el backend desplegado aún no la conoce, usa la consulta completa clásica.
-  Future<Map<String, dynamic>> getCambios(String? base) async {
+  ///
+  /// v1.9.0 · [hashes] = huellas {clave: h} de las filas que el teléfono YA tiene. Si la instantánea del servidor expiró
+  /// (6 h), el backend calcula el delta con ellas en vez de reenviar las ~3 300 filas. Solo viajan por POST.
+  Future<Map<String, dynamic>> getCambios(String? base, {bool fresco = false, Map<String, String>? hashes}) async {
     final c = _clienteParaSync();
     try {
-      final j = await _get({'action': 'cambios', 'base': base ?? ''}, cliente: c);
+      final Map<String, dynamic> j;
+      if (hashes != null && hashes.isNotEmpty && cfg.configurado) {   // POST: backend 1.7+ (producción: 1.8.3+)
+        j = await _post({'action': 'cambios', 'base': base ?? '', if (fresco) 'fresco': '1', 'hashes': hashes}, cliente: c);
+        _notarVersion(j);
+      } else {
+        j = await _get({'action': 'cambios', 'base': base ?? '', if (fresco) 'fresco': '1'}, cliente: c);
+      }
       if (j['ok'] != true && j['code'] == 'ACCION_DESCONOCIDA') {
         return await _get({'action': 'data'}, cliente: c);
       }
@@ -190,7 +199,8 @@ class ApiClient {
         .toList();
   }
 
-  Future<LiberacionResult> liberar({
+  /// v1.9.0 · Cuerpo de la petición «liberar» (lo usan el envío directo y la cola asíncrona).
+  static Map<String, dynamic> cuerpoLiberar({
     required Solicitud s,
     required SheetData d,
     required double cantLiberada,
@@ -200,9 +210,10 @@ class ApiClient {
     required String inspector,
     required String observacion,
     String? recuperaOperacion,
-  }) async {
+    String? idOperacion,
+  }) {
     final pcp = mapaPcp(d, s);
-    final j = await _post({
+    return {
       'action': 'liberar',
       'id': s.id,
       'huella': s.huella,
@@ -214,22 +225,36 @@ class ApiClient {
       'inspector': inspector,
       'observacion': observacion,
       'previo': {'lib': d.val(s, 'CANT_LIB'), 'obs': d.val(s, 'CANT_OBS')},
-      // v1.6 · Etapa 2: lo que el inspector verificó (el backend v1.5.0 ignora estos campos).
+      // v1.6 · Etapa 2: lo que el inspector verificó (el backend lo compara dentro de su bloqueo).
       'pcp': pcp.$1,
       'pcpOrden': pcp.$2,
       // v1.6 · Solo cuando el inspector decide completar una operación interrumpida (nunca automático).
       if (recuperaOperacion != null) 'recuperaOperacion': recuperaOperacion,
-    });
-    List<String> l(dynamic v) => (v as List? ?? []).map((e) => '$e').toList();
-    return LiberacionResult(j['ok'] == true, '${j['code'] ?? ''}',
-        '${j['message'] ?? ''}', l(j['escritos']), l(j['omitidos']), '${j['estado'] ?? ''}',
-        escrita: j['ok'] == true || j['escrita'] == true || j['code'] == 'ALERTA_INTEGRIDAD',
-        idOperacion: '${j['idOperacion'] ?? ''}',
-        celdasEscritas: l(j['celdasEscritas']),
-        celdasNoEscritas: l(j['celdasNoEscritas']),
-        pendientes: (j['operacionesPendientes'] as List? ?? const [])
-            .map((e) => OperacionPendiente.fromJson(Map<String, dynamic>.from(e as Map)))
-            .toList());
+      // v1.9.0 · ID generado en el teléfono: el backend no repite una operación ya registrada con ese ID.
+      if (idOperacion != null) 'idOperacion': idOperacion,
+    };
+  }
+
+  /// v1.9.0 · Envío de la cola asíncrona: devuelve el JSON del backend tal cual (la cola lo clasifica).
+  Future<Map<String, dynamic>> enviarLiberacion(Map<String, dynamic> cuerpo) =>
+      _post(cuerpo, timeout: const Duration(seconds: 60));
+
+  Future<LiberacionResult> liberar({
+    required Solicitud s,
+    required SheetData d,
+    required double cantLiberada,
+    required double cantObservada,
+    required String fecha,
+    required String hora,
+    required String inspector,
+    required String observacion,
+    String? recuperaOperacion,
+    String? idOperacion,
+  }) async {
+    final j = await _post(cuerpoLiberar(
+        s: s, d: d, cantLiberada: cantLiberada, cantObservada: cantObservada, fecha: fecha, hora: hora,
+        inspector: inspector, observacion: observacion, recuperaOperacion: recuperaOperacion, idOperacion: idOperacion));
+    return LiberacionResult.fromJson(j);
   }
 
   /// v1.4.0 · Dashboard gerencial: agregaciones de SOLO LECTURA calculadas en el backend.
@@ -238,20 +263,6 @@ class ApiClient {
     final j = await _get({'action': 'dashboard', ...f});
     _check(j);
     return j;
-  }
-
-  /// v1.4.0 · Centro de respaldos (solo lectura).
-  Future<Map<String, dynamic>> getRespaldos() async {
-    final j = await _get({'action': 'respaldos'});
-    _check(j);
-    return j;
-  }
-
-  /// v1.4.0 · Verifica las huellas del último respaldo (no lo modifica).
-  Future<Map<String, dynamic>> verificarRespaldo() async {
-    final j = await _get({'action': 'verificarRespaldo'});
-    _check(j);
-    return Map<String, dynamic>.from(j['verificacion'] as Map);
   }
 
   Future<Map<String, dynamic>> getDiagnostico() async {
@@ -277,8 +288,10 @@ class ApiClient {
     required String tipo,
     required List<String> fotosBase64,
     String subidoPor = '',
+    bool enlaceExcel = false,
   }) =>
-      _post({'action': 'subirEvidencias', 'idOperacion': idOperacion, 'id': idRegistro, 'tipo': tipo, 'fotos': fotosBase64, 'subidoPor': subidoPor},
+      _post({'action': 'subirEvidencias', 'idOperacion': idOperacion, 'id': idRegistro, 'tipo': tipo, 'fotos': fotosBase64, 'subidoPor': subidoPor,
+              'enlaceExcel': enlaceExcel},
           timeout: const Duration(seconds: 150));
 
   /// v1.8 · Galería: índice de evidencias con filtros y paginación (sin imágenes).

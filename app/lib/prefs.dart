@@ -1,5 +1,6 @@
 // Preferencias PERSONALES de este teléfono (v1.4.0). Se guardan solo en el dispositivo.
 // Ninguna preferencia cambia reglas del backend, cálculos oficiales ni configuración de producción.
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:shared_preferences/shared_preferences.dart';
@@ -39,15 +40,17 @@ const periodos = {
 
 class Preferencias {
   String? inspectorActivo;
-  int pantallaInicio = 0;
+  int pantallaInicio = 1; // v1.9.0 · por omisión la app abre en LIBERACIONES PENDIENTES
   bool modalPendientes = true;
+  /// v1.8.4 · Agregar «📷 Foto» en la columna U del Excel cuando se confirman las fotos de una LIBERACIÓN.
+  bool enlaceExcelLiberar = true;
   double escalaTexto = 1.0;            // 1.0 · 1.15 · 1.3
   bool compacto = false;               // densidad de tarjetas
   bool animaciones = true;
   List<String> kpiFavoritos = indicadoresDashboard.keys.toList();
   String periodoPredeterminado = 'mes';
   bool notifRecordatorios = true;      // resumen de pendientes ≥ 48 h (08:00 y 14:00)
-  bool notifAlertasSistema = true;     // respaldo fallido / verificación fallida
+  bool notifAlertasSistema = true;     // alertas del sistema (liberación interrumpida / no conservada)
   bool avisoErroresSync = true;        // aviso visual en la app cuando no hay conexión
   Set<String> otSeguimiento = {};
   String ultimaVersionVista = '';
@@ -58,17 +61,14 @@ class Preferencias {
   Set<String>? areasLiberaciones;
   /// v1.7: tema visual (ver temas.dart).
   String tema = 'comesa';
-  /// v1.7: horario de detección periódica en la app (hora de Lima, minutos desde 00:00).
-  bool horarioActivo = true;
-  int horarioInicio = 7 * 60;
-  int horarioFin = 18 * 60;
 
   Future<void> cargar() async {
     final p = await SharedPreferences.getInstance();
     inspectorActivo = p.getString('pref_inspector');
-    pantallaInicio = p.getInt('pref_inicio') ?? 0;
-    if (!pantallasInicio.containsKey(pantallaInicio)) pantallaInicio = 0;
+    pantallaInicio = p.getInt('pref_inicio') ?? 1;
+    if (!pantallasInicio.containsKey(pantallaInicio)) pantallaInicio = 1;
     modalPendientes = p.getBool('pref_modal') ?? true;
+    enlaceExcelLiberar = p.getBool('pref_enlace_excel_lib') ?? true;
     escalaTexto = p.getDouble('pref_escala') ?? 1.0;
     compacto = p.getBool('pref_compacto') ?? false;
     animaciones = p.getBool('pref_anim') ?? true;
@@ -85,9 +85,10 @@ class Preferencias {
     areasPendientes = p.getStringList('pref_areas_pend')?.toSet();
     areasLiberaciones = p.getStringList('pref_areas_lib')?.toSet();
     tema = p.getString('pref_tema') ?? 'comesa';
-    horarioActivo = p.getBool('pref_horario') ?? true;
-    horarioInicio = (p.getInt('pref_h_ini') ?? 7 * 60).clamp(0, 24 * 60 - 1).toInt();
-    horarioFin = (p.getInt('pref_h_fin') ?? 18 * 60).clamp(0, 24 * 60 - 1).toInt();
+    // v1.9.0 · El «horario de detección» del teléfono se eliminó: la detección corre siempre con la app visible.
+    for (final k in const ['pref_horario', 'pref_h_ini', 'pref_h_fin']) {
+      if (p.containsKey(k)) unawaited(p.remove(k));
+    }
   }
 
   Future<void> guardar() async {
@@ -99,6 +100,7 @@ class Preferencias {
     }
     await p.setInt('pref_inicio', pantallaInicio);
     await p.setBool('pref_modal', modalPendientes);
+    await p.setBool('pref_enlace_excel_lib', enlaceExcelLiberar);
     await p.setDouble('pref_escala', escalaTexto);
     await p.setBool('pref_compacto', compacto);
     await p.setBool('pref_anim', animaciones);
@@ -121,9 +123,6 @@ class Preferencias {
       await p.setStringList('pref_areas_lib', areasLiberaciones!.toList());
     }
     await p.setString('pref_tema', tema);
-    await p.setBool('pref_horario', horarioActivo);
-    await p.setInt('pref_h_ini', horarioInicio);
-    await p.setInt('pref_h_fin', horarioFin);
   }
 
   /// Resumen exportable (para el informe de diagnóstico). No contiene credenciales.
@@ -131,6 +130,7 @@ class Preferencias {
         'inspectorActivo': inspectorActivo ?? '(no definido)',
         'pantallaInicio': pantallasInicio[pantallaInicio],
         'resumenPendientesAlIniciar': modalPendientes,
+        'enlaceExcelAlLiberar': enlaceExcelLiberar,
         'escalaTexto': escalaTexto,
         'compacto': compacto,
         'animaciones': animaciones,
@@ -139,33 +139,10 @@ class Preferencias {
         'alertasSistema': notifAlertasSistema,
         'otEnSeguimiento': otSeguimiento.length,
         'tema': tema,
-        'horarioDeteccion': horarioActivo ? '${fmtMinutos(horarioInicio)}–${fmtMinutos(horarioFin)}' : 'desactivado',
       });
 }
 
 String fmtMinutos(int m) => '${(m ~/ 60).toString().padLeft(2, '0')}:${(m % 60).toString().padLeft(2, '0')}';
-
-/// v1.7 · Horario de detección (hora de Lima). Si inicio > fin, el horario cruza la medianoche.
-class HorarioDeteccion {
-  final bool activo;
-  final int inicio, fin; // minutos desde 00:00
-  const HorarioDeteccion({required this.activo, required this.inicio, required this.fin});
-
-  bool dentro(DateTime lima) {
-    if (!activo || inicio == fin) return true;
-    final m = lima.hour * 60 + lima.minute;
-    return inicio < fin ? (m >= inicio && m < fin) : (m >= inicio || m < fin);
-  }
-
-  /// Tiempo hasta el próximo inicio del horario (Duration.zero si ya está dentro).
-  Duration hastaInicio(DateTime lima) {
-    if (dentro(lima)) return Duration.zero;
-    final m = lima.hour * 60 + lima.minute;
-    var falta = inicio - m;
-    if (falta <= 0) falta += 24 * 60;
-    return Duration(minutes: falta) - Duration(seconds: lima.second);
-  }
-}
 
 /// Rango [desde, hasta] (yyyy-MM-dd) de un período predefinido, en hora de Lima.
 (String, String) rangoPeriodo(String periodo, DateTime hoyLima) {

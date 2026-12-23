@@ -203,7 +203,17 @@ res = os.path.join(A, "app", "src", "main", "res")
 for d in os.listdir(icons):
     dst = os.path.join(res, d)
     os.makedirs(dst, exist_ok=True)
-    shutil.copy(os.path.join(icons, d, "ic_launcher.png"), os.path.join(dst, "ic_launcher.png"))
+    for n in ("ic_launcher.png", "ic_launcher_round.png"):
+        if os.path.exists(os.path.join(icons, d, n)):
+            shutil.copy(os.path.join(icons, d, n), os.path.join(dst, n))
+# v1.9.0 · Ícono adaptativo (Android 8+) y monocromo (íconos temáticos de Android 13+), generados por tool/generar_icono.py.
+adaptativo = os.path.join(ROOT, "tool", "icons_adaptativo")
+if os.path.isdir(adaptativo):
+    for d in os.listdir(adaptativo):
+        dst = os.path.join(res, d)
+        os.makedirs(dst, exist_ok=True)
+        for n in os.listdir(os.path.join(adaptativo, d)):
+            shutil.copy(os.path.join(adaptativo, d, n), os.path.join(dst, n))
 notif = os.path.join(ROOT, "tool", "notif_icons")
 for d in os.listdir(notif):
     dst = os.path.join(res, d)

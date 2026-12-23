@@ -4,11 +4,6 @@ name: Diagnóstico backend
 
 on:
   workflow_dispatch:
-    inputs:
-      verificar_respaldo:
-        description: 'Verificar también las huellas del último respaldo (solo lectura)'
-        type: boolean
-        default: false
 
 jobs:
   diagnostico:
@@ -19,5 +14,4 @@ jobs:
         env:
           BACKEND_URL: ${{ secrets.BACKEND_URL }}
           APP_KEY: ${{ secrets.APP_KEY }}
-          VERIFICAR_RESPALDO: ${{ inputs.verificar_respaldo && 'SI' || 'NO' }}
         run: python3 backend/tools/diagnostico_backend.py

@@ -309,12 +309,33 @@ class LiberacionResult {
   final List<String> celdasNoEscritas;
   /// v1.6 · Operaciones interrumpidas sin resolver de esta solicitud (OPERACION_INTERRUMPIDA_PENDIENTE).
   final List<OperacionPendiente> pendientes;
+  /// v1.9.0 · Fila actualizada tal como la entrega la sincronización (se aplica sin esperar otra consulta).
+  final Map<String, dynamic>? filaApp;
+  /// v1.9.0 · El servidor ya tenía registrada esta operación (mismo ID): no se escribió otra vez.
+  final bool duplicado;
   LiberacionResult(this.ok, this.code, this.message, this.escritos, this.omitidos, this.estado,
       {this.escrita = false,
       this.idOperacion = '',
       this.celdasEscritas = const [],
       this.celdasNoEscritas = const [],
-      this.pendientes = const []});
+      this.pendientes = const [],
+      this.filaApp,
+      this.duplicado = false});
+
+  factory LiberacionResult.fromJson(Map<String, dynamic> j) {
+    List<String> l(dynamic v) => (v as List? ?? []).map((e) => '$e').toList();
+    return LiberacionResult(j['ok'] == true, '${j['code'] ?? ''}', '${j['message'] ?? ''}', l(j['escritos']), l(j['omitidos']),
+        '${j['estado'] ?? ''}',
+        escrita: j['ok'] == true || j['escrita'] == true || j['code'] == 'ALERTA_INTEGRIDAD',
+        idOperacion: '${j['idOperacion'] ?? ''}',
+        celdasEscritas: l(j['celdasEscritas']),
+        celdasNoEscritas: l(j['celdasNoEscritas']),
+        pendientes: (j['operacionesPendientes'] as List? ?? const [])
+            .map((e) => OperacionPendiente.fromJson(Map<String, dynamic>.from(e as Map)))
+            .toList(),
+        filaApp: j['filaApp'] is Map ? Map<String, dynamic>.from(j['filaApp'] as Map) : null,
+        duplicado: j['duplicado'] == true);
+  }
 }
 
 /// v1.6 · Liberación anterior que quedó interrumpida (Google Sheets falló durante la escritura).

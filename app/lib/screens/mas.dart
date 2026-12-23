@@ -5,7 +5,6 @@ import 'package:url_launcher/url_launcher.dart';
 
 import '../constantes.dart';
 import '../main.dart';
-import '../prefs.dart';
 import '../state.dart';
 import '../theme.dart';
 import 'ajustes.dart';
@@ -13,7 +12,6 @@ import 'diagnostico.dart';
 import 'evidencias.dart';
 import 'historial.dart';
 import 'notificaciones.dart';
-import 'respaldos.dart';
 import 'solicitudes.dart';
 
 class MasScreen extends StatelessWidget {
@@ -76,8 +74,7 @@ class MasScreen extends StatelessWidget {
             ]),
             grupo('NOTIFICACIONES Y DETECCIÓN', [
               item(Icons.notifications_outlined, 'Notificaciones', 'Solicitudes detectadas y tipos de aviso', () => _push(context, const NotificacionesScreen())),
-              item(Icons.schedule, 'Horario de detección',
-                  p.horarioActivo ? '${fmtMinutos(p.horarioInicio)} – ${fmtMinutos(p.horarioFin)} (hora de Perú)' : 'Desactivado: detecta todo el día',
+              item(Icons.schedule, 'Horario de notificaciones', 'Cuándo envía avisos el servidor (solo lectura)',
                   () => _push(context, const AjustesScreen(seccion: SeccionAjustes.horario))),
             ]),
             grupo('PREFERENCIAS', [
@@ -86,10 +83,9 @@ class MasScreen extends StatelessWidget {
               item(Icons.tune, 'Preferencias de uso', 'Inspector activo, pantalla inicial, ventana de pendientes, Dashboard',
                   () => _push(context, const AjustesScreen())),
             ]),
-            grupo('SISTEMA Y SEGURIDAD', [
-              item(Icons.shield_outlined, 'Respaldos', 'Ubicación, integridad y verificación', () => _push(context, const RespaldosScreen())),
+            grupo('SISTEMA', [
               item(Icons.monitor_heart_outlined, 'Diagnóstico', 'Producción, sincronización, versiones e informe', () => _push(context, const DiagnosticoScreen())),
-              item(Icons.info_outline, 'Acerca de', 'COMESA QUALITY CONTROL v$kAppVersion · conexión y administración',
+              item(Icons.info_outline, 'Acerca de', 'COMESA QUALITY CONTROL v$kAppVersion · sincronización y estado',
                   () => _push(context, const AjustesScreen(seccion: SeccionAjustes.sistema))),
             ]),
           ]);

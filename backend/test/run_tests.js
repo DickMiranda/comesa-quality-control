@@ -160,9 +160,9 @@ function driveMock(url, o) {
 }
 
 /* Telegram Bot API simulada: dos chats (supergrupo y grupo básico), errores programables, historial de envíos. */
-let TG_SENT = [], TG_FAIL = [], TG_CHATS = {}, TG_MSG = 1000, TG_FILES = {}, TG_TOKEN = '123456:SECRETO-DE-PRUEBA';
+let TG_SENT = [], TG_FAIL = [], TG_CHATS = {}, TG_MSG = 1000, TG_FILES = {}, TG_TOKEN = '123456:SECRETO-DE-PRUEBA', TG_MSGS = new Set(), TG_BORRADOS = new Set(), TG_EDIT = [];
 function tgReset() {
-  TG_SENT = []; TG_FAIL = []; TG_MSG = 1000; TG_FILES = {};
+  TG_SENT = []; TG_FAIL = []; TG_MSG = 1000; TG_FILES = {}; TG_MSGS = new Set(); TG_BORRADOS = new Set(); TG_EDIT = [];
   TG_CHATS = { '-1003286835867': { type: 'supergroup', title: 'Calidad Comesa 2026' }, '-5411486368': { type: 'group', title: 'EVIDENCIAS DE OBSERVACIONES – COMESA' } };
 }
 function telegramMock(url, o) {
@@ -182,9 +182,16 @@ function telegramMock(url, o) {
   if (chat.migrado) return resp(400, { ok: false, error_code: 400, description: 'Bad Request: group chat was upgraded to a supergroup chat', parameters: { migrate_to_chat_id: chat.migrado } });
   const foto = (blob) => { const id = 'F' + (++TG_MSG); TG_FILES['photos/' + id + 'G'] = blob.bytes; TG_FILES['photos/' + id + 'M'] = blob.bytes.slice(0, 50);
     return [{ file_id: id + 'm90', width: 90, height: 60 }, { file_id: id + 'M', width: 320, height: 240 }, { file_id: id + 'G', width: 1280, height: 960 }]; };
-  if (metodo === 'sendPhoto') { const msg = { message_id: ++TG_MSG, chat: { id: p.chat_id }, caption: p.caption, photo: foto(p.photo) }; TG_SENT.push({ metodo, chat: String(p.chat_id), caption: p.caption, n: 1, blobs: [p.photo] }); return resp(200, { ok: true, result: msg }); }
+  // Como Telegram: editar sin cambios un mensaje propio que existe → 400 «message is not modified» (nada cambia);
+  // si un administrador lo borró → 400 «message to edit not found». (getFile del archivo sigue funcionando igual.)
+  if (metodo === 'editMessageReplyMarkup') { const k = String(p.chat_id) + '|' + String(p.message_id); TG_EDIT.push(k);
+    return TG_MSGS.has(k) && !TG_BORRADOS.has(k)
+      ? resp(400, { ok: false, error_code: 400, description: 'Bad Request: message is not modified: specified new message content and reply markup are exactly the same as a current content and reply markup of the message' })
+      : resp(400, { ok: false, error_code: 400, description: 'Bad Request: message to edit not found' }); }
+  if (metodo === 'sendPhoto') { const msg = { message_id: ++TG_MSG, chat: { id: p.chat_id }, caption: p.caption, photo: foto(p.photo) }; TG_MSGS.add(String(p.chat_id) + '|' + msg.message_id); TG_SENT.push({ metodo, chat: String(p.chat_id), caption: p.caption, n: 1, blobs: [p.photo] }); return resp(200, { ok: true, result: msg }); }
   if (metodo === 'sendMediaGroup') {
     const media = JSON.parse(p.media); const msgs = media.map((it, i) => ({ message_id: ++TG_MSG, chat: { id: p.chat_id }, caption: it.caption, photo: foto(p[it.media.replace('attach://', '')]) }));
+    msgs.forEach(m => TG_MSGS.add(String(p.chat_id) + '|' + m.message_id));
     TG_SENT.push({ metodo, chat: String(p.chat_id), caption: media[0].caption, n: media.length, blobs: media.map(it => p[it.media.replace('attach://', '')]) });
     return resp(200, { ok: true, result: msgs });
   }
@@ -219,7 +226,7 @@ function makeContext(opts) {
     PropertiesService: { getScriptProperties: () => ({ getProperty: k => (k in PROPS ? PROPS[k] : null), setProperty: (k, v) => { PROPS[k] = String(v); }, deleteProperty: k => { delete PROPS[k]; }, setProperties: o => { Object.keys(o).forEach(k => { PROPS[k] = String(o[k]); }); }, getKeys: () => Object.keys(PROPS) }) },
     LockService: { getScriptLock: () => ({ tryLock: () => true, releaseLock: () => {} }), getUserLock: () => ({ tryLock: () => true, releaseLock: () => {} }) },
     CacheService: { getScriptCache: () => ({
-      get: k => (k in CACHE ? CACHE[k] : null), put: (k, v) => { CACHE[k] = String(v); }, remove: k => { delete CACHE[k]; },
+      get: k => (k in CACHE ? CACHE[k] : null), put: (k, v) => { CACHE[k] = String(v); }, remove: k => { delete CACHE[k]; }, removeAll: ks => { ks.forEach(k => { delete CACHE[k]; }); },
       putAll: o => { Object.keys(o).forEach(k => { if (String(o[k]).length > 100000) throw new Error('valor > 100KB'); CACHE[k] = String(o[k]); }); },
       getAll: ks => { const r = {}; ks.forEach(k => { if (k in CACHE) r[k] = CACHE[k]; }); return r; } }) },
     Utilities: {
@@ -423,6 +430,7 @@ console.log('\n[8] Nuevas filas de PCP → notificaciones sin duplicados');
 G = makeContext(); G.instalar(); G.revisarNuevasSolicitudes();
 PROPS.FCM_SERVICE_ACCOUNT = JSON.stringify({ project_id: 'comesa-qc', client_email: 'fcm@comesa-qc.iam.gserviceaccount.com', private_key: PEM });
 let s3 = sheet2026();
+const FN = () => FCM_SENT.filter(m => !m.data || m.data.tipo !== 'modificada');
 const addRow = (ot, cod, cant) => {
   const r = s3.getLastRow() + 1;
   const vals = { 1: '20/11/2026', 3: 'C. Suarez', 4: ot, 5: '1', 6: cod, 7: 'CHUTE DE CARGA', 8: 'CLIENTE X', 10: String(cant), 13: 'Montaje' };
@@ -431,46 +439,49 @@ const addRow = (ot, cod, cant) => {
 };
 const rowA = addRow('0598-2026', '1106-200-R', 3);
 G.revisarNuevasSolicitudes();
-ok(FCM_SENT.length === 1 && FCM_SENT[0].notification.title === 'ALERTA DE LIBERACIÓN' && FCM_SENT[0].notification.body.startsWith('COD: 1106-200-R   OT: 0598-2026') && FCM_SENT[0].topic === 'nuevas_solicitudes',
-  'Notificación: "' + (FCM_SENT[0] && FCM_SENT[0].notification.title + ': ' + FCM_SENT[0].notification.body) + '"');
-const m0 = FCM_SENT[0] || {};
+ok(FN().length === 1 && FN()[0].notification.title === 'ALERTA DE LIBERACIÓN' && FN()[0].notification.body.startsWith('COD: 1106-200-R   OT: 0598-2026') && FN()[0].topic === 'nuevas_solicitudes',
+  'Notificación: "' + (FN()[0] && FN()[0].notification.title + ': ' + FN()[0].notification.body) + '"');
+const m0 = FN()[0] || {};
 ok(m0.android && m0.android.notification.channel_id === 'nuevas_solicitudes' && m0.android.priority === 'HIGH' && m0.android.notification.icon === 'ic_stat_comesa',
   'Canal Android de alta prioridad + ícono de notificación');
 const idA = get(G, { action: 'data' }).filas.find(f => f.fila === rowA).id;
 ok(m0.data && m0.data.id === idA && m0.android.notification.tag === idA && m0.data.fila === String(rowA), 'Payload con ID interno y fila (para abrir el detalle al pulsar)');
 G.revisarNuevasSolicitudes();
-ok(FCM_SENT.length === 1, 'Segunda revisión: sin duplicados');
+ok(FN().length === 1, 'Segunda revisión: sin duplicados');
 s3.cell(rowA, 7).s = 'CHUTE DE CARGA (CORREGIDO)';
 G.revisarNuevasSolicitudes();
 d = get(G, { action: 'data' });
-ok(FCM_SENT.length === 1 && d.filas.find(f => f.fila === rowA).nuevo, 'PCP corrige descripción: misma solicitud, sin nuevo aviso');
+ok(FN().length === 1 && d.filas.find(f => f.fila === rowA).nuevo, 'PCP corrige descripción: misma solicitud, sin nuevo aviso de solicitud NUEVA');
+{ const mods = FCM_SENT.filter(m => m.data && m.data.tipo === 'modificada');
+  ok(mods.length === 1 && mods[0].data.id === idA && /CHUTE DE CARGA → CHUTE DE CARGA \(CORREGIDO\)/.test(mods[0].notification.body),
+    'v1.9.0 · …y SÍ 1 aviso «SOLICITUD MODIFICADA» con el cambio exacto: ' + (mods[0] && mods[0].notification.body.replace(/\n/g, ' | '))); }
 const half = s3.getLastRow() + 1; s3.cell(half, 4).s = '0700-2026';
 G.revisarNuevasSolicitudes();
-ok(FCM_SENT.length === 1, 'Fila a medio llenar (solo OT) no notifica');
+ok(FN().length === 1, 'Fila a medio llenar (solo OT) no notifica');
 s3.cell(half, 6).s = '1200-1-R'; s3.cell(half, 10).s = '2'; s3.cell(half, 10).v = 2;
 G.revisarNuevasSolicitudes();
-ok(FCM_SENT.length === 2 && FCM_SENT[1].notification.body.includes('0700-2026'), 'Notifica cuando la fila está completa');
+ok(FN().length === 2 && FN()[1].notification.body.includes('0700-2026'), 'Notifica cuando la fila está completa');
 for (let i = 0; i < 7; i++) addRow('09' + i + '-2026', 'X-' + i, 1);
 G.revisarNuevasSolicitudes();
-ok(FCM_SENT.length === 3 && FCM_SENT[2].notification.title === '7 NUEVAS SOLICITUDES DE LIBERACIÓN' && /Detectadas: /.test(FCM_SENT[2].notification.body), 'Lote de 7 filas → 1 aviso resumen');
+ok(FN().length === 3 && FN()[2].notification.title === '7 NUEVAS SOLICITUDES DE LIBERACIÓN' && /Detectadas: /.test(FN()[2].notification.body), 'Lote de 7 filas → 1 aviso resumen');
 FCM_FAIL = 1; addRow('0800-2026', 'R-1', 1);
 G.revisarNuevasSolicitudes();
 const regSh = FILES[PROPS.AUX_ID].getSheetByName('REGISTROS');
 const estadoNotif = () => regSh.g.find(r => r[7] && r[7].v === '0800-2026')[5].v;
-ok(FCM_SENT.length === 3 && estadoNotif() === 'REINTENTO_1', 'FCM no disponible (503) → queda en REINTENTO_1, sin perder el aviso');
+ok(FN().length === 3 && estadoNotif() === 'REINTENTO_1', 'FCM no disponible (503) → queda en REINTENTO_1, sin perder el aviso');
 G.revisarNuevasSolicitudes();
-ok(FCM_SENT.length === 4 && estadoNotif() === 'SI', 'Siguiente ciclo: se envía una sola vez y queda SI');
+ok(FN().length === 4 && estadoNotif() === 'SI', 'Siguiente ciclo: se envía una sola vez y queda SI');
 G.revisarNuevasSolicitudes();
-ok(FCM_SENT.length === 4, 'Sin reenvíos posteriores');
+ok(FN().length === 4, 'Sin reenvíos posteriores');
 FCM_FAIL = 3; addRow('0801-2026', 'R-2', 1);
 G.revisarNuevasSolicitudes(); G.revisarNuevasSolicitudes(); G.revisarNuevasSolicitudes(); G.revisarNuevasSolicitudes();
-ok(FCM_SENT.length === 4, 'Tras 3 fallos consecutivos queda en ERROR (registrado en LOG), sin bucle infinito');
+ok(FN().length === 4, 'Tras 3 fallos consecutivos queda en ERROR (registrado en LOG), sin bucle infinito');
 G.enviarNotificacionDePrueba();
-ok(FCM_SENT.length === 5 && FCM_SENT[4].notification.title.includes('prueba'), 'enviarNotificacionDePrueba(): envío real al topic con la última solicitud');
+ok(FN().length === 5 && FN()[4].notification.title.includes('prueba'), 'enviarNotificacionDePrueba(): envío real al topic con la última solicitud');
 delete PROPS.FCM_SERVICE_ACCOUNT; addRow('0802-2026', 'R-3', 1); G.revisarNuevasSolicitudes();
 PROPS.FCM_SERVICE_ACCOUNT = JSON.stringify({ project_id: 'comesa-qc', client_email: 'fcm@comesa-qc.iam.gserviceaccount.com', private_key: PEM });
 G.revisarNuevasSolicitudes();
-ok(FCM_SENT.length === 6 && FCM_SENT[5].data.ot === '0802-2026', 'Si FCM aún no estaba configurado, el aviso sale cuando se configura');
+ok(FN().length === 6 && FN()[5].data.ot === '0802-2026', 'Si FCM aún no estaba configurado, el aviso sale cuando se configura');
 
 console.log('\n[8b] Recuperación de envíos interrumpidos (ENVIANDO)');
 const realSend = G.sendFcm_;
@@ -590,80 +601,31 @@ console.log('\n[9d] Tareas remotas desde CONFIG (sin abrir el editor)');
   ok(FCM_SENT.length === 0, 'Tras activar, las solicitudes existentes no generan notificaciones');
 }
 
-console.log('\n[11] Copias de seguridad del Sheet original');
+console.log('\n[11] v1.9.0 · Sin copias de seguridad automáticas (producción solo se verifica)');
 {
   const B = makeContext(); B.instalar();
   const aux = FILES[PROPS.AUX_ID]; const cfg = aux.getSheetByName('CONFIG');
   const setFlag = (k, v) => { const row = cfg.g.findIndex(r => r[0] && r[0].v === k); if (row >= 0) cfg.g[row][1].v = v; else cfg.appendRow([k, v]); };
   const flag = k => (cfg.g.find(r => r[0] && r[0].v === k) || [])[1].v;
-  const resp = () => aux.getSheetByName('RESPALDOS').g.slice(1).filter(r => r[0] && r[0].v);
-  const before = snapshot();
+  const archivos0 = Object.keys(FILES).length, before = snapshot();
   setFlag('RESPALDAR_AHORA', 'SI'); B.revisarNuevasSolicitudes();
-  const r0 = resp()[0];
-  ok(/^HECHO .* OK/.test(flag('RESPALDAR_AHORA')) && r0 && r0[2].v === 'OK' && r0[8].v === 'SI' && /^OK /.test(r0[9].v),
-    'RESPALDAR_AHORA → respaldo OK, legible y con restauración verificada: ' + (r0 && r0[9].v));
-  const bk = FILES[r0[3].v];
-  ok(bk && bk.getSheets().map(x => x.getName()).join() === 'INFO_RESPALDO,2026,2026 (VALORES),Hoja 4,Hoja 4 (VALORES),HISTORIAL_APP', 'Respaldo contiene cada hoja + su capa (VALORES) + HISTORIAL_APP: ' + (bk && bk.getSheets().map(x => x.getName()).join(', ')));
-  const h2026 = B.huellaHoja_(bk.getSheetByName('2026')), o2026 = B.huellaHoja_(sheet2026());
-  ok(h2026.md5 === o2026.md5 && h2026.filas === o2026.filas && h2026.columnas === 24, 'Huella idéntica al original (' + h2026.filas + ' filas x ' + h2026.columnas + ' col., md5 ' + h2026.md5.slice(0, 8) + '…)');
-  ok(bk.getSheetByName('2026').g.some(r => r.some(c => c.f && c.f.startsWith('=IFERROR'))), 'Las fórmulas se copian como fórmulas (PESO LIBERADO)');
-  ok(bk.getSheetByName('2026').dv.length > 0, 'Las validaciones (lista de ESTADO) se copian');
-  ok(B.huellaValores_(bk.getSheetByName('2026 (VALORES)')).md5 === B.huellaValores_(sheet2026()).md5, 'Capa VALORES idéntica a lo que se ve en el original');
-  // Caso real detectado en el original: celda con =AI(...) cuyo resultado la copia no recalcula
-  MockSheet.onCopy = (src, c) => { if (src.name === '2026' && c.name.startsWith('Copia de 2026')) { const x = c.cell(87, 5); x.s = x.f || '=AI("…")'; } };
-  setFlag('RESPALDAR_AHORA', 'SI'); B.revisarNuevasSolicitudes();
-  const rAI = resp()[resp().length - 1];
-  MockSheet.onCopy = null;
-  ok(rAI[2].v === 'OK' && B.huellaValores_(FILES[rAI[3].v].getSheetByName('2026 (VALORES)')).md5 === B.huellaValores_(sheet2026()).md5,
-    'Fórmula no recalculable en la copia (=AI): la capa VALORES preserva el valor que ve PCP');
-  const last = () => resp()[resp().length - 1];
-  const rest = FILES[r0[9].v.split(' ')[1]];
-  ok(rest && B.huellaHoja_(rest.getSheetByName('2026')).md5 === o2026.md5, 'Restauración de prueba en un Sheets NUEVO reproduce el original');
-  ok(snapshot() === before && origWrites().length === 0, 'El respaldo NO escribió en el Excel original');
-  ok(PROPS.MODO === 'PRUEBA', 'Respaldar no cambia el MODO');
-
-  // PREPARAR_PRODUCCION: respaldo PRE_PRODUCCION + restauración + verificación, SIN cambiar MODO
-  const nPrev = resp().length;
+  ok(Object.keys(FILES).length === archivos0 && flag('RESPALDAR_AHORA') === 'SI', 'RESPALDAR_AHORA ya no existe: no crea ningún archivo (la tarea queda ignorada)');
+  ok(!aux.getSheetByName('RESPALDOS'), 'Instalación nueva: ya no se crea la hoja RESPALDOS');
   setFlag('PREPARAR_PRODUCCION', 'SI'); B.revisarNuevasSolicitudes();
-  const pp = resp()[resp().length - 1];
-  ok(resp().length === nPrev + 1 && pp[1].v === 'PRE_PRODUCCION' && pp[2].v === 'OK' && /^OK /.test(pp[9].v) && PROPS.MODO === 'PRUEBA' &&
-     /^HECHO .*respaldo OK, verificación LISTO PARA PRODUCCION, MODO PRUEBA \(sin cambios\)$/.test(flag('PREPARAR_PRODUCCION')),
-    'PREPARAR_PRODUCCION → respaldo PRE_PRODUCCION OK + restauración OK + LISTO, MODO sigue PRUEBA');
-  ok(snapshot() === before && origWrites().length === 0, 'PREPARAR_PRODUCCION no escribió en el original');
-  // PCP edita una celda durante la copia → la copia refleja el estado actual y se acepta
-  MockSheet.onCopy = (src, c) => { if (src.name === '2026') { src.cell(5, 7).s = 'EDITADO POR PCP'; c.cell(5, 7).s = 'EDITADO POR PCP'; } };
-  setFlag('RESPALDAR_AHORA', 'SI'); B.revisarNuevasSolicitudes();
-  ok(last()[2].v === 'OK' && /cambió durante la copia/.test(last()[11].v), 'Edición de PCP durante la copia: detectada y verificada contra el estado actual');
-  // Copia corrupta → falla y BLOQUEA la activación
-  MockSheet.onCopy = (src, c) => { if (src.name === '2026') c.cell(10, 4).s = 'CORRUPTO'; };
+  ok(/^HECHO .*verificación LISTO PARA PRODUCCION, MODO PRUEBA \(sin cambios\)$/.test(flag('PREPARAR_PRODUCCION')) && PROPS.MODO === 'PRUEBA' &&
+     Object.keys(FILES).length === archivos0, 'PREPARAR_PRODUCCION → solo verificación (lectura), sin crear copias, MODO sigue PRUEBA');
   setFlag('ACTIVAR_PRODUCCION', 'SI'); B.revisarNuevasSolicitudes();
-  ok(PROPS.MODO === 'PRUEBA' && /^RECHAZADO .*respaldo previo fallido/.test(flag('ACTIVAR_PRODUCCION')) && last()[2].v === 'FALLIDO',
-    'Respaldo corrupto → FALLIDO y producción BLOQUEADA (MODO sigue PRUEBA)');
-  // Error al crear el respaldo → bloquea
-  MockSheet.onCopy = () => { throw new Error('Cuota de Drive excedida'); };
-  setFlag('ACTIVAR_PRODUCCION', 'SI'); B.revisarNuevasSolicitudes();
-  ok(PROPS.MODO === 'PRUEBA' && /^RECHAZADO/.test(flag('ACTIVAR_PRODUCCION')) && /Cuota de Drive/.test(last()[11].v), 'Error al copiar → FALLIDO registrado y producción BLOQUEADA');
-  MockSheet.onCopy = null;
-  // Activación correcta: respaldo PRE_PRODUCCION íntegro antes de cambiar MODO
-  setFlag('ACTIVAR_PRODUCCION', 'SI'); B.revisarNuevasSolicitudes();
-  const ult = resp()[resp().length - 1];
-  ok(PROPS.MODO === 'PRODUCCION' && ult[1].v === 'PRE_PRODUCCION' && ult[2].v === 'OK' && /^OK /.test(ult[9].v),
-    'Con respaldo PRE_PRODUCCION íntegro y restaurable → recién entonces MODO PRODUCCION');
-  ok(origWrites().length === 0, 'Ningún paso de respaldo/activación escribió en el original');
-
-  // Respaldo diario (hora de Lima simulada)
+  ok(PROPS.MODO === 'PRODUCCION' && /^HECHO .*MODO PRODUCCION$/.test(flag('ACTIVAR_PRODUCCION')) && Object.keys(FILES).length === archivos0,
+    'ACTIVAR_PRODUCCION → verificación + MODO PRODUCCION, sin copias de seguridad');
+  ok(snapshot() === before && origWrites().length === 0, 'Ningún paso escribió en el Excel original');
+  // El disparador nocturno (22:00–23:59 Lima) ya no genera respaldos
   const CD = vm.runInContext('Date', B); const realNow = CD.now;
   const at = iso => { const t = Date.parse(iso); CD.now = () => t; };
-  const n0 = resp().length;
-  at('2026-12-03T02:30:00Z'); B.revisarNuevasSolicitudes();   // 21:30 Lima
-  ok(resp().length === n0, '21:30 Lima: todavía no hace el respaldo diario');
-  at('2026-12-03T03:10:00Z'); B.revisarNuevasSolicitudes();   // 22:10 Lima
-  ok(resp().length === n0 + 1 && resp()[n0][1].v === 'DIARIO' && resp()[n0][2].v === 'OK', '22:10 Lima: respaldo DIARIO OK');
-  at('2026-12-03T04:40:00Z'); B.revisarNuevasSolicitudes();   // 23:40 Lima
-  ok(resp().length === n0 + 1, 'Mismo día: no repite');
-  at('2026-12-04T03:05:00Z'); B.revisarNuevasSolicitudes();   // día siguiente 22:05
-  ok(resp().length === n0 + 2, 'Día siguiente: nuevo respaldo diario (se conservan todos, no se borra ninguno)');
+  at('2026-12-03T03:10:00Z'); B.revisarNuevasSolicitudes();
+  at('2026-12-03T04:40:00Z'); B.revisarNuevasSolicitudes();
   CD.now = realNow;
+  ok(Object.keys(FILES).length === archivos0 && !DRIVE_OPS.length, '22:10 y 23:40 Lima: el disparador no crea respaldos ni opera en Drive');
+  ok(!logs2(B, 'RESPALDO_OK') && !logs2(B, 'RESPALDO_ERROR') && !logs2(B, 'RESPALDO_ORGANIZACION_ERROR'), 'Sin registros de respaldo en LOG');
 }
 
 console.log('\n[12] v1.3.0: hora de detección, notificación completa, escaneo 1 min, consultas incrementales');
@@ -766,8 +728,8 @@ console.log('\n[12] v1.3.0: hora de detección, notificación completa, escaneo 
   ok(get(N, { action: 'cambios', base: actual.datosVersion }).completo === true, 'Cambio de encabezados → respuesta completa');
   CACHE = {};
   ok(get(N, { action: 'cambios', base: d3.datosVersion }).completo === true, 'Caché vacía → respuesta completa (exactitud ante todo)');
-  ok(JSON.stringify(get(N, { action: 'data' }).filas.slice(0, 3).map(f => Object.keys(f).sort())) === JSON.stringify(Array(3).fill(['b', 'd', 'fila', 'huella', 'id', 'k', 'lista', 'm', 'nuevo', 'v'])),
-    'Acción data (APK actual) sigue funcionando con los mismos campos + d, b, k, m (aditivo)');
+  ok(JSON.stringify(get(N, { action: 'data' }).filas.slice(0, 3).map(f => Object.keys(f).sort())) === JSON.stringify(Array(3).fill(['b', 'd', 'fila', 'h', 'huella', 'id', 'k', 'lista', 'm', 'nuevo', 'v'])),
+    'Acción data (APK actual) sigue funcionando con los mismos campos + d, b, k, m, h (aditivo)');
   ok(PROPS.MODO === 'PRODUCCION' && origWrites().length === 0, 'MODO sigue PRODUCCION y nada se escribió en el Excel');
   CD.now = realNow;
 }
@@ -789,31 +751,37 @@ console.log('\n[13] v1.3.0: PCP escribiendo/corrigiendo filas → sin avisos dup
   const base = { 1: '26/11', 2: '15:30', 3: 'C. Suarez', 5: '2', 7: 'PLACA', 10: '2', 13: 'Montaje' };
   const r1 = sh.getLastRow() + 1, r2 = r1 + 1;
   const n0 = FCM_SENT.length;
+  const nuevas = () => FCM_SENT.slice(n0).filter(m => !m.data || m.data.tipo !== 'modificada').length;
+  const modif = () => FCM_SENT.slice(n0).filter(m => m.data && m.data.tipo === 'modificada');
   // Caso real del 20/11 17:04–17:09: PCP escribe una OT equivocada, la corrige, copia la fila y cambia códigos.
   poner(r1, Object.assign({}, base, { 4: '0548-2026', 6: '8202-241-B-R' })); min();
-  ok(FCM_SENT.length === n0, 'Fila recién escrita: se registra pero aún no se avisa (PCP puede seguir editando)');
+  ok(nuevas() === 0, 'Fila recién escrita: se registra pero aún no se avisa (PCP puede seguir editando)');
   const det1 = regsFila(r1)[0][iDet].v;
   poner(r1, { 4: '0541-2026' }); min();
-  ok(FCM_SENT.length === n0 && regsFila(r1).length === 1, 'PCP corrige la OT antes del aviso: misma solicitud, sin aviso todavía');
+  ok(nuevas() === 0 && regsFila(r1).length === 1, 'PCP corrige la OT antes del aviso: misma solicitud, sin aviso todavía');
   ok(regsFila(r1)[0][iDet].v === det1, 'La hora de detección se conserva tras la corrección');
   poner(r2, Object.assign({}, base, { 4: '0541-2026', 6: '8202-241-B-R' })); // copia de la fila
   min();
-  ok(FCM_SENT.length === n0 + 1, 'Fila 1 estable → 1 aviso; la copia recién pegada espera');
+  ok(nuevas() === 1, 'Fila 1 estable → 1 aviso; la copia recién pegada espera');
   poner(r1, { 6: '8202-241' }); poner(r2, { 6: '8202-242' }); min();
-  ok(FCM_SENT.length === n0 + 1, 'PCP cambia los códigos: la fila ya avisada NO se vuelve a notificar; la copia espera estabilidad');
+  ok(nuevas() === 1, 'PCP cambia los códigos: la fila ya avisada NO se vuelve a notificar; la copia espera estabilidad');
   min();
-  ok(FCM_SENT.length === n0 + 2, 'Copia estable con su código final → 1 aviso (total 2 avisos para 2 solicitudes reales)');
-  const ult = FCM_SENT[FCM_SENT.length - 1];
+  ok(nuevas() === 2, 'Copia estable con su código final → 1 aviso (total 2 avisos para 2 solicitudes reales)');
+  const ult = FCM_SENT.slice(n0).filter(m => !m.data || m.data.tipo !== 'modificada').pop();
   ok(ult.notification.body.indexOf('8202-242') >= 0, 'El aviso muestra el contenido final (8202-242), no el intermedio');
+  // v1.9.0 · La fila 1 YA avisada cambió de código: un aviso «MODIFICADA» con el cambio exacto (no se repite como nueva).
+  ok(modif().length === 1 && /CODIGO|C[ÓO]DIGO/i.test(modif()[0].notification.body) && modif()[0].notification.body.indexOf('8202-241-B-R → 8202-241') >= 0,
+    'Solicitud ya avisada modificada por PCP → 1 aviso «SOLICITUD MODIFICADA» con antes → después: ' + (modif()[0] && modif()[0].notification.body.replace(/\n/g, ' | ')));
   min(); min(); min();
-  ok(FCM_SENT.length === n0 + 2 && regsFila(r1).length === 1 && regsFila(r2).length === 1, 'Escaneos posteriores: sin duplicados, 1 registro por fila');
+  ok(modif().length === 1, 'El aviso de modificación no se repite en escaneos posteriores');
+  ok(nuevas() === 2 && regsFila(r1).length === 1 && regsFila(r2).length === 1, 'Escaneos posteriores: sin duplicados, 1 registro por fila');
   // Una solicitud nueva genuina en otra fila se sigue notificando con normalidad
   poner(r2 + 1, Object.assign({}, base, { 4: '0800-2026', 6: 'Z-9' })); min(); min();
-  ok(FCM_SENT.length === n0 + 3, 'Solicitud nueva real en fila nueva → 1 aviso (~1 min después de escribirla)');
+  ok(nuevas() === 3, 'Solicitud nueva real en fila nueva → 1 aviso (~1 min después de escribirla)');
   // Fila vaciada y reutilizada más tarde (no en el mismo minuto) → es una solicitud nueva y SÍ se avisa
   [4, 6].forEach(c => { const x = sh.cell(r2 + 1, c); x.v = ''; x.s = ''; }); min();
   poner(r2 + 1, Object.assign({}, base, { 4: '0801-2026', 6: 'Z-10' })); min(); min();
-  ok(FCM_SENT.length === n0 + 4, 'Fila borrada y reutilizada en otro escaneo → se trata como nueva y se avisa');
+  ok(nuevas() === 4, 'Fila borrada y reutilizada en otro escaneo → se trata como nueva y se avisa');
   ok(/CORRECCION_PCP/.test(JSON.stringify(aux.getSheetByName('LOG').g)), 'Corrección registrada en el LOG (trazabilidad)');
 }
 
@@ -870,72 +838,14 @@ console.log('\n[14] v1.4.0: Dashboard gerencial vs cálculo INDEPENDIENTE (Pytho
     'Diferencia declarada (13:00) vs detección (15:00) = 120 min, rotulada como «no es la hora real»');
 }
 
-console.log('\n[15] v1.4.0: Centro de seguridad y respaldos');
+console.log('\n[15] v1.9.0 · Centro de respaldos retirado (API y código)');
 {
-  const N = makeContext(); N.instalar(); PROPS.MODO = 'PRODUCCION';
-  PROPS.FCM_SERVICE_ACCOUNT = JSON.stringify({ project_id: 'comesa-qc', client_email: 'fcm@comesa-qc.iam.gserviceaccount.com', private_key: PEM });
-  const r1 = N.respaldarOriginal_('MANUAL', { pruebaRestauracion: true });
-  const carpeta = PROPS.CARPETA_RESPALDOS, sub = PROPS.CARPETA_PRUEBAS;
-  ok(r1.ok && carpeta && DRIVE[r1.archivoId].parents.join() === carpeta, 'Respaldo nuevo queda dentro de la carpeta dedicada «COMESA QC – Respaldos»');
-  ok(DRIVE[N.idPrueba_(r1.restauracion)].parents.join() === sub, 'Prueba de restauración en la subcarpeta «Pruebas de restauración»');
-  ok(!DRIVE_OPS.some(o => o.id === ORIG_ID) && !(ORIG_ID in DRIVE), 'Drive nunca opera sobre el Excel original');
-  // Respaldos «antiguos» en la raíz (como hoy en producción) → se ORGANIZAN (mover, no borrar)
-  DRIVE[r1.archivoId].parents = ['root']; DRIVE[N.idPrueba_(r1.restauracion)].parents = ['root'];
-  delete PROPS.RESPALDOS_ORGANIZADOS; delete PROPS.RESPALDOS_ORG_INTENTO; N.organizarRespaldosSiCorresponde_();
-  ok(DRIVE[r1.archivoId].parents.join() === carpeta && !DRIVE_OPS.some(o => o.op === 'papelera'), 'Organización: respaldos existentes movidos a la carpeta, ninguno eliminado');
-  const mov = DRIVE_OPS.length; N.organizarRespaldosSiCorresponde_();
-  ok(DRIVE_OPS.length === mov, 'La organización se ejecuta una sola vez');
-  const info = get(N, { action: 'respaldos' });
-  ok(info.ok && info.carpeta.url.includes(carpeta) && info.propietario === 'dickmiranda17@gmail.com' && /Mi unidad/.test(info.carpeta.ubicacion),
-    'Ubicación real, enlace y cuenta propietaria: ' + info.carpeta.ubicacion);
-  ok(info.ultimoOk && info.ultimoOk.tamanoBytes === 250000 && info.disponibles === 1 && info.ultimaPruebaRestauracion.resultado === 'OK' && info.politica.retencionDias === 30,
-    'Último respaldo, tamaño, cantidad disponible, retención y última prueba de restauración');
-  ok(info.independiente === false && /MISMA cuenta/.test(info.advertenciaIndependencia) && info.correoSemanal.estado === 'NO CONFIGURADO',
-    'Advierte con claridad que los respaldos están en la misma cuenta (copia independiente aún no activa)');
-  const v = get(N, { action: 'verificarRespaldo' }).verificacion;
-  ok(v.resultado === 'VERIFICADO' && v.hojas.every(h => h.formulas === 'COINCIDE' && h.valores === 'COINCIDE'), 'Verificar último respaldo: huellas MD5 de fórmulas y valores coinciden');
-  FILES[r1.archivoId].getSheetByName('2026').cell(5, 4).s = 'ALTERADO';
-  const v2 = get(N, { action: 'verificarRespaldo' }).verificacion;
-  ok(v2.resultado === 'NO COINCIDE' && FCM_SENT.some(m => m.topic === 'alertas_sistema'), 'Respaldo alterado → NO COINCIDE + alerta FCM al tema alertas_sistema');
-  // Retención: más de 30 días → papelera; nunca el último íntegro; nunca archivos ajenos
-  const viejo = new Date(Date.now() - 40 * 86400000).toISOString();
-  DRIVE['VIEJO1'] = { id: 'VIEJO1', name: 'COMESA QC - RESPALDO Calidad Solicitud de Liberacion 2026-10-01 2200 (DIARIO)', mimeType: 'sheet', parents: [carpeta], trashed: false, createdTime: viejo };
-  DRIVE['AJENO'] = { id: 'AJENO', name: 'Informe personal', mimeType: 'sheet', parents: [carpeta], trashed: false, createdTime: viejo };
-  DRIVE[r1.archivoId].createdTime = viejo;   // el último íntegro, aunque sea antiguo, se protege
-  const n = N.aplicarRetencion_(Date.now());
-  ok(n === 1 && DRIVE.VIEJO1.trashed && !DRIVE.AJENO.trashed && !DRIVE[r1.archivoId].trashed, 'Retención 30 días: solo el respaldo antiguo va a la papelera (ni el último íntegro ni archivos ajenos)');
-  // Correo semanal (copia independiente): sin autorización → estado claro, sin bucles
-  N.setConfig_('RESPALDO_CORREO', 'calidad.respaldo@example.com');
-  const lunes = Date.parse('2026-11-23T13:00:00Z');
-  N.correoSemanalSiCorresponde_(lunes); N.correoSemanalSiCorresponde_(lunes + 60000);
-  const est = N.estadoCorreo_();
-  ok(est.estado === 'ERROR' && /autorizar el envío de correo/.test(est.detalle) && MAILS.length === 0 && logs2(N, 'CORREO_RESPALDO_ERROR') === 1,
-    'Correo sin autorización: estado «falta autorizar», un solo intento (sin reintentos cada minuto)');
-  MAIL_OK = true; PROPS.CORREO_INTENTO = '0'; N.correoSemanalSiCorresponde_(lunes + 120000);
-  ok(MAILS.length === 1 && MAILS[0].to === 'calidad.respaldo@example.com' && MAILS[0].attachments.length === 1 && N.estadoCorreo_().estado === 'OK',
-    'Con autorización: 1 correo semanal con el .xlsx adjunto y SHA-256');
-  N.correoSemanalSiCorresponde_(lunes + 7 * 3600000);
-  ok(MAILS.length === 1, 'No se repite en la misma semana');
-  ok(N.estadoCorreo_().destino.indexOf('***') > 0, 'El destino se muestra enmascarado en la app');
-  // Fallo de respaldo → una sola alerta por día
-  const antes = FCM_SENT.filter(m => m.topic === 'alertas_sistema').length;
-  const realOpen = N.SpreadsheetApp.openById; N.SpreadsheetApp.openById = id => { if (id === ORIG_ID) throw new Error('sin acceso'); return realOpen(id); };
-  N.respaldarOriginal_('DIARIO', {}); N.respaldarOriginal_('DIARIO', {});
-  N.SpreadsheetApp.openById = realOpen;
-  ok(FCM_SENT.filter(m => m.topic === 'alertas_sistema').length === antes + 1, 'Respaldo fallido → 1 alerta (no se repite en el día)');
-  // API de Drive deshabilitada (caso real de producción) → mensaje claro, nada se rompe, sin LOG cada minuto
-  { const realF = N.UrlFetchApp.fetch; N.UrlFetchApp.fetch = (u, o) => u.includes('/drive/v3/') ? ({ getResponseCode: () => 403, getContentText: () => '{"error":{"message":"Google Drive API has not been used in project 1 before or it is disabled."}}' }) : realF(u, o);
-    delete PROPS.CARPETA_RESPALDOS; delete PROPS.RESPALDOS_ORGANIZADOS; delete PROPS.RESPALDOS_ORG_INTENTO;
-    const l0 = logs2(N, 'RESPALDO_ORGANIZACION_ERROR'); N.revisarNuevasSolicitudes(); N.revisarNuevasSolicitudes();
-    const inf = get(N, { action: 'respaldos' });
-    ok(inf.ok && inf.apiDriveDeshabilitada === true && /no está habilitada/.test(inf.errores[0]) && /Raíz de «Mi unidad»/.test(inf.ubicacionSinApi) &&
-       logs2(N, 'RESPALDO_ORGANIZACION_ERROR') === l0 + 1, 'API de Drive deshabilitada: aviso claro, un solo registro en LOG, la app sigue funcionando');
-    const r2 = N.respaldarOriginal_('MANUAL', {});
-    ok(r2.ok && r2.detalle.some(x => /No se movió/.test(x)), 'Sin API de Drive el respaldo se crea igual (queda en Mi unidad) y se informa');
-    N.UrlFetchApp.fetch = realF;
-    N.setConfig_('ORGANIZAR_RESPALDOS', 'SI'); N.tareasRemotas_();
-    ok(/^HECHO .*carpeta organizada/.test(N.getConfig_().ORGANIZAR_RESPALDOS) && DRIVE[r2.archivoId].parents.join() === PROPS.CARPETA_RESPALDOS,
-      'Tarea remota ORGANIZAR_RESPALDOS: tras habilitar la API, ordena la carpeta (mover, no borrar)'); }
+  const N = makeContext(); N.instalar();
+  ['respaldos', 'verificarRespaldo'].forEach(a => { const r = get(N, { action: a }); ok(!r.ok, 'Acción «' + a + '» retirada: ' + r.code); });
+  ['respaldarOriginal_', 'respaldoDiarioSiCorresponde_', 'organizarRespaldosSiCorresponde_', 'aplicarRetencion_', 'correoSemanalSiCorresponde_',
+   'apiRespaldos_', 'apiVerificarRespaldo_', 'carpetaRespaldos_'].forEach(f => ok(typeof N[f] === 'undefined', 'Función eliminada: ' + f));
+  ok(!('respaldo' in get(N, { action: 'diagnostico' })), 'Diagnóstico sin el campo «respaldo»');
+  ok(typeof N.operacionHistorial_ === 'function' && typeof N.revisarOperacionesEnCurso_ === 'function', 'Se conservan HISTORIAL y la recuperación de operaciones interrumpidas');
   ok(!/restaurar|restore/i.test(Object.keys(N).filter(k => /^api/.test(k)).join()) && !/case 'restaurar'/.test(CODE), 'No existe ninguna acción de restauración en la API');
 }
 
@@ -1087,7 +997,7 @@ console.log('\n[17] v1.5.0: escaneo optimizado, horario de avisos, cuota adaptat
 
   // --- Entorno de pruebas: nunca accede al original ---
   PROPS.ENTORNO = 'PRUEBAS';
-  ok(N.modo_() === 'PRUEBA' && N.respaldarOriginal_('MANUAL', {}).resultado === 'NO_PERMITIDO', 'Entorno de pruebas: MODO forzado a PRUEBA y respaldo del original bloqueado');
+  ok(N.modo_() === 'PRUEBA', 'Entorno de pruebas: MODO forzado a PRUEBA');
   PROPS.PRUEBAS_HASTA = String(T - 1); TRIGGERS.length = 0; TRIGGERS.push({ h: 'revisarNuevasSolicitudes', n: 1, id: 'S', getHandlerFunction: () => 'revisarNuevasSolicitudes', getUniqueId: () => 'S' });
   corre(T + MIN);
   ok(TRIGGERS.length === 0, 'Entorno de pruebas: el disparador se elimina solo al terminar la ventana de medición (cuota compartida)');
@@ -1162,10 +1072,10 @@ console.log('\n[22] v1.8 · Evidencias fotográficas: Telegram (dos destinos), �
     'v1.8.2 · Cada registro recibe un token aleatorio propio de 256 bits (64 hex); todas sus fotos comparten el mismo');
   ok(![b.row.id, a.row.id, PROPS.APP_KEY, TG_TOKEN, svcDe()].some(x => tokB.includes(String(x).toLowerCase()) || String(x).includes(tokB)) && !tokB.includes(String(b.row.fila)),
     'El token no contiene ni deriva visiblemente del ID del registro, la fila, la clave de la app, la clave de servicio ni el token del bot');
-  ok(celda.s === 'Sin pieza\n📷 Foto 1  📷 Foto 2' && linkUrl === URL_EV + '?t=' + tokB + '&f=1' && celda.rt.links[1].u === URL_EV + '?t=' + tokB + '&f=2' &&
-     !linkUrl.includes(b.row.id) && celda.rt.links[0].a === 'Sin pieza\n'.length && celda.rt.links.length === 2 &&
+  ok(celda.s === 'Sin pieza  📷 Foto 1  📷 Foto 2' && linkUrl === URL_EV + '?t=' + tokB + '&f=1' && celda.rt.links[1].u === URL_EV + '?t=' + tokB + '&f=2' &&
+     !linkUrl.includes(b.row.id) && celda.rt.links[0].a === 'Sin pieza  '.length && celda.rt.links.length === 2 &&
      celda.rt.styles.every(x => x.st.underline === true && x.st.color === '#1155CC'),
-    'Columna U: «Sin pieza» se conserva y debajo «📷 Foto 1  📷 Foto 2» (2 fotos, un enlace por foto) en azul subrayado, por el TOKEN del registro (sin ID ni fila en la URL)');
+    'Columna U: «Sin pieza» se conserva y a continuación, en la misma línea, «📷 Foto 1  📷 Foto 2» (2 fotos, un enlace por foto) en azul subrayado, por el TOKEN del registro (sin ID ni fila en la URL)');
   const wsEnl = origWrites().slice(w0);
   ok(wsEnl.length === 3 && wsEnl.map(w => w.m).join() === 'setRichTextValue,setVerticalAlignment,setHorizontalAlignment' &&
      wsEnl.every(w => w.c === F.OBS + 1 && w.r === 2722 && w.nr === 1 && w.nc === 1) && fotosIdx().filter(x => x[C('TIPO')] === 'OBSERVACION').every(x => x[C('ENLACE_EXCEL')] === 'ESCRITO'),
@@ -1182,10 +1092,10 @@ console.log('\n[22] v1.8 · Evidencias fotográficas: Telegram (dos destinos), �
 
   // Nueva liberación del mismo registro: el enlace se conserva
   let rr = post(G, liberarBody(d, rowB, 1, 1, { observacion: 'Sin pieza' }));
-  ok(rr.ok && celda.s === 'Sin pieza\n📷 Foto 1  📷 Foto 2' && celda.rt && celda.rt.links.length === 2, 'Liberación posterior con la misma nota → la celda OBS (y su enlace) no se toca');
+  ok(rr.ok && celda.s === 'Sin pieza  📷 Foto 1  📷 Foto 2' && celda.rt && celda.rt.links.length === 2, 'Liberación posterior con la misma nota → la celda OBS (y su enlace) no se toca');
   d = get(G, { action: 'data' }); rowB = d.filas.find(f => f.id === b.row.id);
   rr = post(G, liberarBody(d, rowB, 1, 1, { observacion: 'Inclusiones NM' }));
-  ok(rr.ok && celda.s === 'Inclusiones NM\n📷 Foto 1  📷 Foto 2' && celda.rt.links[0].u === URL_EV + '?t=' + tokB + '&f=1',
+  ok(rr.ok && celda.s === 'Inclusiones NM  📷 Foto 1  📷 Foto 2' && celda.rt.links[0].u === URL_EV + '?t=' + tokB + '&f=1',
     'Cambio de nota → nueva observación + el MISMO enlace del registro');
 
   // v1.8.3 · PCP retira la observación de la fila (CANT_OBS y OBS vacías) → el enlace NO se vuelve a escribir
@@ -1204,6 +1114,38 @@ console.log('\n[22] v1.8 · Evidencias fotográficas: Telegram (dos destinos), �
     ok(origWrites().slice(w1).filter(w => w.c === F.OBS + 1).length === 0, 'v1.8.3 · OMITIDO no se reintenta en la siguiente pasada');
     [celda, cObs].forEach((x, k) => { Object.keys(x).forEach(key => delete x[key]); Object.assign(x, snap[k]); });
     filasB.forEach(r => { r[cE].v = 'ESCRITO'; r[cE].s = 'ESCRITO'; });
+  }
+
+  // v1.8.4 · Interruptor «Adjuntar enlace fotográfico al Excel al liberar» + lectura de UNA fila al subir
+  {
+    const realLoad2 = G.loadSource_; let lecturasCompletas = 0;
+    G.loadSource_ = function () { lecturasCompletas++; return realLoad2.apply(this, arguments); };
+    const dLib = get(G, { action: 'data' });
+    const libres = dLib.filas.filter(f => f.id && f.fila > 2600 && ![2722, 2724].includes(f.fila) && !String(f.v[F.CANT_LIB] || '').trim() &&
+      !String(f.v[F.CANT_OBS] || '').trim() && Number(String(f.v[F.CANT] || '').replace(',', '.')) >= 2).map(f => f.fila);
+    const filaOn = libres[0], filaOff = libres[1];
+    const on = liberar(G, filaOn, 1, 0, '');
+    const celOn = sheet2026().cell(filaOn, F.OBS + 1), antes = celOn.s || '';
+    let w1 = origWrites().length; lecturasCompletas = 0;
+    let rl = post(G, { action: 'subirEvidencias', idOperacion: on.r.idOperacion, id: on.row.id, tipo: 'LIBERACION', fotos: [jpg(7), jpg(8)], enlaceExcel: true });
+    const tokOn = (fotosIdx().find(x => x[C('ID_REGISTRO')] === on.row.id) || [])[C('TOKEN_ENLACE')];
+    ok(on.r.ok && rl.ok && rl.enlaceExcel === 'ESCRITO' && TG_SENT[TG_SENT.length - 1].chat === LIBCHAT &&
+       celOn.s === (antes ? antes + '  ' : '') + '📷 Foto 1  📷 Foto 2' && celOn.rt.links[0].u === URL_EV + '?t=' + tokOn + '&f=1' && celOn.va === 'middle' && celOn.ha === 'left',
+      'v1.8.4 · Interruptor ACTIVADO: liberación con 2 fotos confirmadas → enlace en la columna U (misma línea, izquierda, centrado vertical), solo al grupo de liberaciones');
+    ok(origWrites().slice(w1).every(w => w.r === filaOn && w.c === F.OBS + 1), 'v1.8.4 · Solo se escribe la celda U de esa fila');
+    ok(lecturasCompletas === 0, 'v1.8.4 · Subida rápida: se lee solo la fila del registro, no todo el Excel (lecturas completas: ' + lecturasCompletas + ')');
+    rl = post(G, { action: 'subirEvidencias', idOperacion: on.r.idOperacion, id: on.row.id, tipo: 'LIBERACION', fotos: [jpg(7), jpg(8)], enlaceExcel: true });
+    ok(rl.ok && rl.duplicado && celOn.rt.links.length === 2, 'v1.8.4 · Reintento → duplicado, sin enlace repetido');
+    const off = liberar(G, filaOff, 1, 0, '');
+    const celOff = sheet2026().cell(filaOff, F.OBS + 1), antesOff = celOff.s;
+    w1 = origWrites().length;
+    rl = post(G, { action: 'subirEvidencias', idOperacion: off.r.idOperacion, id: off.row.id, tipo: 'LIBERACION', fotos: [jpg(9)], enlaceExcel: false });
+    ok(off.r.ok && rl.ok && rl.enlaceExcel === 'NO_APLICA' && origWrites().length === w1 && celOff.s === antesOff && !celOff.rt &&
+       fotosIdx().filter(x => x[C('ID_REGISTRO')] === off.row.id).every(x => x[C('ENLACE_EXCEL')] === 'NO_APLICA'),
+      'v1.8.4 · Interruptor DESACTIVADO: la liberación con fotos NO agrega enlace (0 escrituras en el Excel)');
+    G.reiniciarMemo_(); G.tareasEvidencias_(G.getConfig_(), () => false);
+    ok(origWrites().length === w1, 'v1.8.4 · La tarea periódica tampoco agrega enlaces a liberaciones subidas con el interruptor desactivado');
+    G.loadSource_ = realLoad2;
   }
 
   // PCP ordena/mueve filas: el enlace viaja con la celda y el ID sigue resolviendo el registro correcto
@@ -1300,8 +1242,11 @@ console.log('\n[22] v1.8 · Evidencias fotográficas: Telegram (dos destinos), �
   }
 
   const ga = post(G, { action: 'evidencias', tipo: 'OBSERVACION' }), gl = post(G, { action: 'evidencias', q: cod }), gt = post(G, { action: 'evidencias', tam: 1, pagina: 2 });
+  const gi = post(G, { action: 'evidencias', inspector: 'victor' }), gn = post(G, { action: 'evidencias', inspector: 'nadie-xyz' });
+  ok(gi.ok && gi.total === 1 && gi.items[0].subidoPor === 'Victor Terry' && gn.ok && gn.total === 0,
+    'v1.8.4 · Búsqueda por inspector (responsable o quien adjuntó las fotos), sin distinguir mayúsculas');
   ok(ga.ok && ga.total === 1 && ga.items[0].fotos.length === 2 && ga.items[0].tipo === 'OBSERVACION' && gl.items.some(i => i.tipo === 'LIBERACION' && i.fotos.length === 3) &&
-     gt.items.length === 1 && gt.total === 2, 'Galería (app): filtros por tipo y código/OT, agrupado por operación, paginación');
+     gt.items.length === 1 && gt.total === 4, 'Galería (app): filtros por tipo y código/OT, agrupado por operación, paginación');
   const ap = post(G, { action: 'fotoEvidencia', idFoto: idLib, tam: 'mini' });
   ok(ap.ok && ap.b64.length > 10, 'App: fotoEvidencia devuelve la miniatura desde Telegram vía backend');
 
@@ -1363,6 +1308,82 @@ console.log('\n[22] v1.8 · Evidencias fotográficas: Telegram (dos destinos), �
   }
 
   {
+    // v1.8.4 · PRIORIDAD 8: fotografías eliminadas en Telegram (Telegram NO avisa al bot: se comprueba al consultar y cada hora)
+    const G8 = fresh();
+    PROPS.EVIDENCIAS_URL = 'https://script.google.com/macros/s/AKfyEVID8/exec';
+    const c8 = liberar(G8, 2722, 0, 1, 'Rebaba');
+    const r8 = post(G8, { action: 'subirEvidencias', idOperacion: c8.r.idOperacion, id: c8.row.id, tipo: 'OBSERVACION', fotos: [jpg(1), jpg(2), jpg(3)] });
+    const F8 = c8.d.campos, cel8 = sheet2026().cell(2722, F8.OBS + 1), cobs8 = sheet2026().cell(2722, F8.CANT_OBS + 1).s;
+    const filas8 = () => fotosIdx().filter(x => x[C('ID_REGISTRO')] === c8.row.id);
+    const est8 = () => filas8().map(x => x[C('ESTADO')]).join(',');
+    const clave = x => x[C('CHAT_ID')] + '|' + x[C('MESSAGE_ID')];
+    const [f1, f2, f3] = filas8(), tk8 = f1[C('TOKEN_ENLACE')], U8 = PROPS.EVIDENCIAS_URL + '?t=' + tk8;
+    ok(r8.ok && cel8.s === 'Rebaba  📷 Foto 1  📷 Foto 2  📷 Foto 3' && filas8().length === 3, 'P8 · Precondición: observación con 3 fotos y 3 enlaces en la columna U');
+
+    let e0 = TG_EDIT.length;
+    const a1 = post(G8, { action: 'fotoEvidencia', idFoto: f1[C('ID_FOTO')], tam: 'mini' });
+    ok(a1.ok && TG_EDIT.length === e0 + 1 && TG_EDIT[e0] === clave(f1) && est8() === 'DISPONIBLE,DISPONIBLE,DISPONIBLE',
+      'P8 · Al consultar una foto se comprueba su mensaje (editMessageReplyMarkup sin cambios → «not modified» = existe): sigue DISPONIBLE');
+    post(G8, { action: 'fotoEvidencia', idFoto: f1[C('ID_FOTO')], tam: 'grande' });
+    ok(TG_EDIT.length === e0 + 1, 'P8 · La misma foto no se vuelve a comprobar durante 15 min (no satura Telegram)');
+
+    // Respuestas no concluyentes NO cambian el estado (ni falsos «eliminada»)
+    TG_FAIL.push({ code: 400, desc: 'Bad Request: chat not found' }, { code: 403, desc: 'Forbidden: bot was kicked from the group chat' }, { code: 500, desc: 'Internal' }, { code: 500, desc: 'Internal' }, { code: 500, desc: 'Internal' });
+    const obj = { ID_FOTO: 'x', CHAT_ID: f3[C('CHAT_ID')], MESSAGE_ID: f3[C('MESSAGE_ID')] };
+    ok(G8.comprobarMensajeFoto_(obj) === 'DESCONOCIDO' && G8.comprobarMensajeFoto_(obj) === 'DESCONOCIDO' && G8.comprobarMensajeFoto_(obj) === 'DESCONOCIDO' && est8() === 'DISPONIBLE,DISPONIBLE,DISPONIBLE',
+      'P8 · «chat not found», bot expulsado o error 5xx → sin conclusión: no se marca nada');
+    TG_FAIL.length = 0;
+
+    // Un administrador borra la foto 2 del grupo
+    TG_BORRADOS.add(clave(f2));
+    let w8 = origWrites().length;
+    const a2 = post(G8, { action: 'fotoEvidencia', idFoto: f2[C('ID_FOTO')], tam: 'grande' });
+    ok(!a2.ok && a2.code === 'FOTO_ELIMINADA' && !a2.b64 && est8() === 'DISPONIBLE,ELIMINADA,DISPONIBLE' && filas8().length === 3,
+      'P8 · Foto borrada en Telegram → la consulta responde FOTO_ELIMINADA (sin imagen) y SOLO esa fila pasa a ELIMINADA; las otras 2 se conservan');
+    ok(origWrites().length === w8, 'P8 · Detectar el borrado no toca el Excel PCP (el registro de observación se conserva)');
+    const LOG8 = FILES[PROPS.AUX_ID].getSheetByName('LOG').g.map(r => r.map(x => x && x.s).join('|')).join('\n');
+    ok(/EVIDENCIA_ELIMINADA/.test(LOG8), 'P8 · El cambio queda en el LOG');
+    e0 = TG_EDIT.length;
+    const a2b = post(G8, { action: 'fotoEvidencia', idFoto: f2[C('ID_FOTO')], tam: 'mini' });
+    ok(!a2b.ok && a2b.code === 'FOTO_ELIMINADA' && TG_EDIT.length === e0, 'P8 · Una foto ELIMINADA ya no se pide a Telegram ni se sirve desde la caché');
+
+    // Página web: lista con estado y aviso; la imagen eliminada no se entrega
+    const wr8 = web(G8, { action: 'webRegistro', t: tk8 });
+    const wf8 = web(G8, { action: 'webFoto', t: tk8, idFoto: f2[C('ID_FOTO')], tam: 'grande' });
+    const wf1 = web(G8, { action: 'webFoto', t: tk8, idFoto: f3[C('ID_FOTO')], tam: 'grande' });
+    ok(wr8.ok && wr8.fotos.length === 3 && wr8.fotos.map(x => x.estado).join(',') === 'DISPONIBLE,ELIMINADA,DISPONIBLE' &&
+       !wf8.ok && wf8.code === 'FOTO_ELIMINADA' && !wf8.b64 && wf1.ok && wf1.b64,
+      'P8 · Página: la foto eliminada figura como ELIMINADA (para el aviso) y no se entrega; las demás se ven');
+
+    // Galería de la app: el índice informa el estado por foto
+    const g8 = post(G8, { action: 'evidencias', q: c8.row.v[F8.CODIGO], tipo: 'OBSERVACION' });
+    ok(g8.ok && g8.items[0].fotos.map(x => x.estado).join(',') === 'DISPONIBLE,ELIMINADA,DISPONIBLE', 'P8 · Galería del APK: estado por foto (no se muestra como disponible)');
+
+    // Enlaces del Excel: se reescriben sin la foto eliminada (los números siguen los de la página)
+    w8 = origWrites().length;
+    G8.reiniciarMemo_(); G8.tareasEvidencias_(G8.getConfig_(), () => false);
+    ok(cel8.s === 'Rebaba  📷 Foto 1  📷 Foto 3' && cel8.rt.links.map(l => l.u).join(' ') === U8 + '&f=1 ' + U8 + '&f=3' &&
+       origWrites().slice(w8).every(w => w.r === 2722 && w.c === F8.OBS + 1),
+      'P8 · Columna U: «Rebaba  📷 Foto 1  📷 Foto 3» (sin enlace a la eliminada); solo se escribe esa celda; la observación se conserva');
+
+    // Revisión periódica (una vez por hora, en rotación)
+    TG_BORRADOS.add(clave(f1));
+    PROPS.EVID_VERIF_ULT = '0';
+    const rv = G8.revisarFotosEliminadas_();
+    ok(rv && rv.eliminadas === 1 && est8() === 'ELIMINADA,ELIMINADA,DISPONIBLE', 'P8 · Revisión periódica: detecta la foto 1 borrada sin que nadie la abra');
+    ok(G8.revisarFotosEliminadas_() === null, 'P8 · La revisión periódica corre como máximo una vez por hora');
+    G8.reiniciarMemo_(); G8.tareasEvidencias_(G8.getConfig_(), () => false);
+    ok(cel8.s === 'Rebaba  📷 Foto 3' && cel8.rt.links.length === 1 && cel8.rt.links[0].u === U8 + '&f=3', 'P8 · Queda solo el enlace a la foto que sigue disponible');
+
+    // Todas eliminadas: se quita solo la línea de enlaces; nada se borra
+    TG_BORRADOS.add(clave(f3)); PROPS.EVID_VERIF_ULT = '0';
+    G8.revisarFotosEliminadas_();
+    G8.reiniciarMemo_(); G8.tareasEvidencias_(G8.getConfig_(), () => false);
+    ok(cel8.s === 'Rebaba' && !(cel8.rt && cel8.rt.links && cel8.rt.links.length) && sheet2026().cell(2722, F8.CANT_OBS + 1).s === cobs8 &&
+       filas8().length === 3 && filas8().every(x => x[C('ENLACE_EXCEL')] === 'SIN_FOTOS_DISPONIBLES'),
+      'P8 · Todas eliminadas → la celda vuelve a «Rebaba» (sin «📷 Foto»); CANT_OBS y el registro intactos; las 3 filas de FOTOS se conservan');
+  }
+  {
     // v1.8.2 · Prioridad de ubicación: UBICACIÓN → ÁREA → PROCESO → NO ESPECIFICADO.
     const U = (u, p, a) => G.ubicacionEfectiva_(u, p, a);
     const casos = [[['Montaje - molinos', 'Acabados', ''], 'Montaje - molinos'], [['', 'Acabados', ''], 'Acabados Fundición'],
@@ -1379,7 +1400,7 @@ console.log('\n[22] v1.8 · Evidencias fotográficas: Telegram (dos destinos), �
     const c7 = liberar(G7, 2722, 0, 1, 'prueba');
     post(G7, { action: 'subirEvidencias', idOperacion: c7.r.idOperacion, id: c7.row.id, tipo: 'OBSERVACION', fotos: [jpg(1)], subidoPor: 'Dick Miranda' });
     const cel = sheet2026().cell(2722, F7.OBS + 1), tk = fotosIdx()[0][C('TOKEN_ENLACE')];
-    ok(cel.s === 'prueba\n📷 Foto' && cel.rt.links.length === 1 && cel.rt.links[0].u === PROPS.EVIDENCIAS_URL + '?t=' + tk,
+    ok(cel.s === 'prueba  📷 Foto' && cel.rt.links.length === 1 && cel.rt.links[0].u === PROPS.EVIDENCIAS_URL + '?t=' + tk,
       'Una sola foto → «📷 Foto» con un enlace (sin número)');
     // Estado como el de producción v1.8.1: fila FOTOS sin token, enlace viejo ?r=<ID> con el texto largo.
     const fs7 = FILES[PROPS.AUX_ID].getSheetByName('FOTOS');
@@ -1390,7 +1411,7 @@ console.log('\n[22] v1.8 · Evidencias fotográficas: Telegram (dos destinos), �
     const w7 = origWrites().length;
     delete PROPS.MIGRA_ENLACES_182; G7.reiniciarMemo_(); G7.tareasEvidencias_(G7.getConfig_(), () => false);
     const tk2 = fotosIdx()[0][C('TOKEN_ENLACE')];
-    ok(/^[0-9a-f]{64}$/.test(tk2) && cel.s === 'prueba\n📷 Foto' && cel.rt.links[0].u === PROPS.EVIDENCIAS_URL + '?t=' + tk2 && cel.va === 'middle' && cel.ha === 'left' &&
+    ok(/^[0-9a-f]{64}$/.test(tk2) && cel.s === 'prueba  📷 Foto' && cel.rt.links[0].u === PROPS.EVIDENCIAS_URL + '?t=' + tk2 && cel.va === 'middle' && cel.ha === 'left' &&
        origWrites().slice(w7).every(w => w.c === F7.OBS + 1 && w.r === 2722) && PROPS.MIGRA_ENLACES_182 === 'OK' && logs2(null, 'MIGRACION_ENLACES') === 1,
       'Migración v1.8.1 → v1.8.2: token asignado y la celda pasa de «📷 VER EVIDENCIA FOTOGRÁFICA» (?r=ID) a «📷 Foto» (?t=token), conservando «prueba»; solo esa celda');
     const svc7 = crypto.createHmac('sha256', PROPS.APP_KEY).update('COMESA-EVIDENCIAS-WEB-v1').digest('hex');
@@ -1564,11 +1585,10 @@ ok(hits.length === 0, 'Sin operaciones de borrado/limpieza/inserción en el cód
 { // .sort( solo sobre ARREGLOS en memoria (nunca Range.sort): todas las apariciones están en funciones de cálculo/listado
   const L = codeNoComments.split('\n'); const fnDe2 = i => { for (let j = i; j >= 0; j--) { const m = L[j].match(/^function ([A-Za-z0-9_]+)\s*\(/); if (m) return m[1]; } return '?'; };
   const fns = [...new Set(L.map((l, i) => /\.sort\(/.test(l) ? fnDe2(i) : null).filter(Boolean))];
-  ok(fns.every(f => ['calcularDashboard_', 'syncRegistry_', 'operacionesPendientes_', 'apiEvidencias_', 'rutaWebEvidencias_'].includes(f)) && !/getRange\([^)]*\)\.sort/.test(codeNoComments), '.sort( solo en arreglos en memoria (' + fns.join(', ') + '); ningún Range.sort');
+  ok(fns.every(f => ['calcularDashboard_', 'syncRegistry_', 'operacionesPendientes_', 'apiEvidencias_', 'rutaWebEvidencias_', 'enlacesRegistro_'].includes(f)) && !/getRange\([^)]*\)\.sort/.test(codeNoComments), '.sort( solo en arreglos en memoria (' + fns.join(', ') + '); ningún Range.sort');
   const papelera = [...new Set(L.map((l, i) => /trashed:\s*true/.test(l) ? fnDe2(i) : null).filter(Boolean))];
-  const ret = CODE.slice(CODE.indexOf('function aplicarRetencion_('), CODE.indexOf('\nfunction ', CODE.indexOf('function aplicarRetencion_(') + 10));
-  ok(papelera.join() === 'aplicarRetencion_' && /indexOf\(RESPALDO_PREFIJO\) !== 0 && f\.name\.indexOf\(PRUEBA_PREFIJO\) !== 0/.test(ret) && /f\.id === proteger/.test(ret),
-    'Papelera SOLO en aplicarRetencion_, solo archivos con prefijo de respaldo/prueba de COMESA QC y nunca el último íntegro');
+  ok(papelera.length === 0, 'v1.9.0: ninguna función envía archivos a la papelera (retención de respaldos eliminada)');
+  const ret = '';
   ok(!/SHEET_ID_ORIGINAL/.test(ret) && !/driveApi_\([^)]*SHEET_ID_ORIGINAL/.test(codeNoComments), 'La API de Drive nunca recibe el ID del Excel original');
 }
 
@@ -1940,7 +1960,7 @@ const DESTINO = {
   ensureAuxSheets_: 'base auxiliar', saveRegistry_: 'base auxiliar', appendHistorial_: 'base auxiliar',
   apiSetInspectores_: 'base auxiliar', setConfig_: 'base auxiliar',
   actualizarHistorial_: 'base auxiliar (cierra la fila EN_CURSO de una operación)',
-  revisarOperacionesEnCurso_: 'base auxiliar (marca INCOMPLETA_DETECTADA; el Excel solo se lee)', respaldarOriginal_: 'copia de respaldo / base auxiliar'
+  revisarOperacionesEnCurso_: 'base auxiliar (marca INCOMPLETA_DETECTADA; el Excel solo se lee)'
 };
 const porFn = {};
 setters.forEach(([n]) => { const f = fnDe(n); (porFn[f] = porFn[f] || []).push(n); });
@@ -1957,9 +1977,198 @@ ok(/QC_WRITABLE\.indexOf\(f\) < 0/.test(cuerpo('escribirBloqueCalidad_')) && /po
    /formulas\[j\]/.test(cuerpo('escribirBloqueCalidad_')) && /COLUMNA_CAMBIO/.test(cuerpo('escribirBloqueCalidad_')),
   'escribirBloqueCalidad_: lista blanca por campo, bloque sin columnas ajenas (si no, celda por celda), conserva fórmulas y reverifica encabezados');
 const rich = CODE.split('\n').map((l, i) => [i + 1, l]).filter(([, l]) => /\.setRichTextValue\(/.test(l)).map(([n]) => fnDe(n));
-ok(rich.length && rich.every(f => ['aplicarEnlaceCelda_'].includes(f)) && CODE.split('aplicarEnlaceCelda_(').length - 1 === 3 && /FIELD_ALIASES\.OBS/.test(cuerpo('escribirObs_')) && /FIELD_ALIASES\.OBS/.test(cuerpo('escribirEnlaceEvidencia_')) &&
+ok(rich.length && rich.every(f => ['aplicarEnlaceCelda_'].includes(f)) && CODE.split('aplicarEnlaceCelda_(').length - 1 === 4 && /FIELD_ALIASES\.OBS/.test(cuerpo('escribirObs_')) && /FIELD_ALIASES\.OBS/.test(cuerpo('escribirEnlaceEvidencia_')) &&
    /aplicarEnlaceCelda_\(/.test(cuerpo('escribirObs_')) && /aplicarEnlaceCelda_\(/.test(cuerpo('escribirEnlaceEvidencia_')),
   'Texto enriquecido (hipervínculo) solo en la celda OBS, desde escribirObs_ / escribirEnlaceEvidencia_, con verificación del encabezado');
 
+
+console.log('\n[24] v1.8.4 · Solicitud editada por PCP (cantidad / texto pegado desde PDF) y liberación posterior');
+{
+  const QCN = ['CANT_LIB', 'CANT_OBS', 'PESO_LIB', 'ESTADO', 'FECHA_LIB', 'HORA_LIB', 'LIB_POR', 'OBS'];
+  const mapaPcp = (d, row) => {   // mismo criterio que la app (cambios_pcp.dart → mapaPcp)
+    const pcp = {}, orden = [];
+    d.columnas.forEach(c => {
+      if (QCN.includes(c.campo)) return;
+      let n = String(c.nombre).replace(/\s+/g, ' ').trim(), k = 2, key = n;
+      while (key in pcp) key = n + ' #' + (k++);
+      pcp[key] = String(row.v[c.indice] == null ? '' : row.v[c.indice]).trim(); orden.push(key);
+    });
+    return { pcp, pcpOrden: orden };
+  };
+  const setCell = (sh, r, c, val) => { const x = sh.cell(r, c); x.v = val; x.s = String(val); x.f = ''; };
+  const pendiente = (d) => d.filas.find(f => f.id && f.lista && f.fila > 2600 && !String(f.v[d.campos.CANT_LIB] || '').trim() &&
+    !String(f.v[d.campos.CANT_OBS] || '').trim() && Number(f.v[d.campos.CANT]) >= 2);
+  // La app: abre el formulario con «d0/row0»; al GUARDAR consulta datos frescos y, si la versión cambió, bloquea y vuelve
+  // al detalle ya actualizado (búsqueda por ID). El inspector vuelve a abrir el formulario y libera la cantidad VIGENTE.
+  const flujo = (G, fila, editar, cantLib) => {
+    const d0 = get(G, { action: 'data' }), F = d0.campos, row0 = d0.filas.find(f => f.fila === fila && f.id);
+    editar(sheet2026(), F);
+    const r1 = post(G, liberarBody(d0, row0, cantLib, 0, mapaPcp(d0, row0)));            // con la versión vieja
+    const d1 = get(G, { action: 'data' }), row1 = d1.filas.find(f => f.id === row0.id) || d1.filas.find(f => f.fila === fila && f.id);
+    const r2 = row1 ? post(G, liberarBody(d1, row1, cantLib, 0, mapaPcp(d1, row1))) : null;   // con la versión vigente
+    return { F, row0, row1, r1, r2, d1 };
+  };
+  {
+    const G = makeContext(); G.instalar();
+    const d = get(G, { action: 'data' }), F = d.campos, p = pendiente(d), fila = p.fila, cantAntes = Number(p.v[F.CANT]);
+    const x = flujo(G, fila, (sh, F) => setCell(sh, fila, F.CANT + 1, cantAntes + 3), cantAntes + 3);
+    ok(!x.r1.ok && x.r1.code === 'SOLICITUD_MODIFICADA', 'PCP cambió la CANTIDAD después de abrir el formulario → bloqueo correcto (no se escribe con datos viejos)');
+    ok(x.row1 && x.row1.id === x.row0.id && Number(x.row1.v[F.CANT]) === cantAntes + 3, 'Tras actualizar: MISMA solicitud (mismo ID) con la cantidad vigente (' + (cantAntes + 3) + ')');
+    ok(x.r2 && x.r2.ok, 'Con la versión vigente la liberación pasa' + (x.r2 && !x.r2.ok ? ' — ' + x.r2.code + ': ' + x.r2.message : ''));
+    ok(String(sheet2026().cell(fila, F.CANT_LIB + 1).v) === String(cantAntes + 3) && String(sheet2026().cell(fila, F.CANT + 1).v) === String(cantAntes + 3),
+      'Excel: CANTIDAD LIBERADA = cantidad vigente; la cantidad corregida por PCP se conserva');
+  }
+  {
+    const G = makeContext(); G.instalar();
+    const d = get(G, { action: 'data' }), F = d.campos, p = pendiente(d), fila = p.fila;
+    const desc = 'PERNO  CAB. OVALADA 1 1/4 IN.\nX 6 IN. C/TUERCA Y ANILLO\n';      // texto pegado desde un PDF
+    const x = flujo(G, fila, (sh, F) => { setCell(sh, fila, F.DESCRIPCION + 1, desc); }, 1);
+    ok(x.row1 && x.row1.id === x.row0.id, 'Texto pegado desde PDF (saltos de línea, espacios dobles y no separables): misma solicitud');
+    ok(x.r2 && x.r2.ok, 'Texto pegado desde PDF: la liberación con datos vigentes pasa' + (x.r2 && !x.r2.ok ? ' — ' + x.r2.code + ': ' + x.r2.message : ''));
+  }
+  {
+    // PCP edita la fila Y, a la vez, inserta otra fila encima (cambian contenido y posición en la misma ventana).
+    const G = makeContext(); G.instalar();
+    const d = get(G, { action: 'data' }), F = d.campos, p = pendiente(d), fila = p.fila, cant = Number(p.v[F.CANT]);
+    const x = flujo(G, fila, (sh, F) => {
+      setCell(sh, fila, F.CANT + 1, cant + 1);
+      const copia = sh.g[fila - 2].map(c => Object.assign({}, c));
+      sh.g.splice(fila - 1, 0, copia.map(c => Object.assign({}, c, { v: c.v, s: c.s })));
+      setCell(sh, fila, F.CODIGO + 1, 'NUEVA-INSERTADA'); setCell(sh, fila, F.OT + 1, '0999-2026');
+    }, cant + 1);
+    const nueva = x.d1.filas.find(f => f.fila === fila + 1);
+    ok(nueva && Number(nueva.v[F.CANT]) === cant + 1, 'Fila editada y desplazada: la app la ve en su nueva posición con la cantidad vigente');
+    const r3 = nueva && post(G, liberarBody(x.d1, nueva, cant + 1, 0, mapaPcp(x.d1, nueva)));
+    ok((x.r2 && x.r2.ok) || (r3 && r3.ok), 'Fila editada y desplazada: se puede liberar' + (r3 && !r3.ok ? ' — ' + r3.code + ': ' + r3.message : ''));
+  }
+  {
+    // CAUSA RAÍZ del bloqueo: respuesta «sin cambios» compartida entre teléfonos (45 s) durante la verificación.
+    const G = makeContext(); G.instalar();
+    const d = get(G, { action: 'data' }), F = d.campos, p = pendiente(d), fila = p.fila, cant = Number(p.v[F.CANT]);
+    const v1 = get(G, { action: 'cambios', base: '' });                 // teléfono A: versión base
+    get(G, { action: 'cambios', base: '' });                            // teléfono B consulta → respuesta compartida v1
+    setCell(sheet2026(), fila, F.CANT + 1, cant + 2);                   // PCP corrige la cantidad (PDF editado)
+    const viejo = get(G, { action: 'cambios', base: v1.datosVersion });
+    ok(viejo.sinCambios === true && viejo.compartida === true,
+      'Reproducción: una consulta normal dentro de los 45 s responde «sin cambios» sin leer el Excel (comportamiento que causaba el bloqueo)');
+    const fresco = get(G, { action: 'cambios', base: v1.datosVersion, fresco: '1' });
+    const vista = (fresco.cambios || fresco.filas || []).find(f => f.fila === fila);
+    ok(!fresco.sinCambios && vista && Number(vista.v[F.CANT]) === cant + 2,
+      'Corrección: la verificación antes de liberar (fresco=1) lee el Excel y ve la cantidad corregida (' + (cant + 2) + ')');
+    // Con la versión vieja la escritura se rechaza y la respuesta compartida se invalida para todos los teléfonos.
+    const row0 = d.filas.find(f => f.fila === fila && f.id);
+    const rr = post(G, liberarBody(d, row0, 1, 0, mapaPcp(d, row0)));
+    get(G, { action: 'cambios', base: '' });
+    const v2 = get(G, { action: 'cambios', base: v1.datosVersion });
+    ok(!rr.ok && rr.code === 'SOLICITUD_MODIFICADA' && !v2.sinCambios, 'Un rechazo por cambios invalida la respuesta compartida: ningún teléfono sigue viendo la versión vieja');
+  }
+}
+
+console.log('\n[25] v1.9.0 · Liberación rápida: ruta de una fila, idempotencia por ID de cliente y fila devuelta');
+{
+  const QCN = ['CANT_LIB', 'CANT_OBS', 'PESO_LIB', 'ESTADO', 'FECHA_LIB', 'HORA_LIB', 'LIB_POR', 'OBS'];
+  const G = makeContext(); G.instalar();
+  const d = get(G, { action: 'data' }), F = d.campos;
+  const libres = d.filas.filter(f => f.id && f.lista && f.fila > 2600 && !String(f.v[F.CANT_LIB] || '').trim() &&
+    !String(f.v[F.CANT_OBS] || '').trim() && Number(f.v[F.CANT]) >= 1 &&
+    d.filas.filter(g => g.huella === f.huella).length === 1);
+  const p = libres[0], p2 = libres[1];
+  const uuid = '3f2b8a10-1c2d-4e5f-8a9b-0c1d2e3f4a5b';
+  const n0 = origWrites().length;
+  const r1 = post(G, liberarBody(d, p, 1, 0, { idOperacion: uuid }));
+  ok(r1.ok && r1.idOperacion === uuid, 'Liberación con ID de cliente: el backend usa ese mismo ID de operación');
+  ok(r1.tiempos && r1.tiempos.lectura === 'una fila', 'Ruta rápida: lee solo la fila de la solicitud (no toda la hoja) — ' + JSON.stringify(r1.tiempos));
+  const n1 = origWrites().length;
+  const r2 = post(G, liberarBody(d, p, 1, 0, { idOperacion: uuid }));    // doble toque / reintento tras corte
+  ok(r2.ok && r2.duplicado === true && origWrites().length === n1, 'Reenvío con el MISMO ID: no se escribe dos veces (idempotente)');
+  ok(get(G, { action: 'historial' }).items.filter(i => JSON.stringify(i).indexOf(uuid) >= 0).length === 1, 'Historial: una sola operación para ese ID');
+  ok(r1.filaApp && r1.filaApp.id === p.id && String(r1.filaApp.v[F.CANT_LIB]) === '1', 'La respuesta incluye la fila actualizada (la app la aplica sin esperar otra consulta)');
+  const d2 = get(G, { action: 'cambios', base: '', fresco: '1' });
+  const vista = d2.filas.find(f => f.id === p.id);
+  ok(vista && vista.h === r1.filaApp.h && vista.huella === r1.filaApp.huella, 'La fila devuelta es IDÉNTICA a la que entrega la sincronización (mismo hash)');
+  // Huella distinta (PCP editó) → la ruta rápida se descarta y se aplica la reconciliación completa (bloqueo correcto)
+  const x = sheet2026().cell(p2.fila, F.CANT + 1); x.v = Number(p2.v[F.CANT]) + 4; x.s = String(x.v);
+  const r3 = post(G, liberarBody(d, p2, 1, 0, { idOperacion: '9a8b7c6d-1111-4222-8333-944455566677' }));
+  ok(!r3.ok && r3.code === 'SOLICITUD_MODIFICADA', 'Fila editada por PCP: la ruta rápida NO se usa y se bloquea como antes');
+  // ID mal formado → se ignora (el backend genera uno propio)
+  const p3 = libres[2];
+  const r4 = post(G, liberarBody(d, p3, 1, 0, { idOperacion: 'x"; DROP' }));
+  ok(r4.ok && /^[0-9a-f-]{36}$/i.test(r4.idOperacion), 'ID de cliente inválido: se ignora y el backend genera uno seguro');
+  assertOnlyWhitelist('v1.9.0 ruta rápida');
+  ok(r1.estado && n0 < n1, 'Escritura efectiva en la primera llamada');
+}
+
+console.log('\n[26] v1.9.0 · Sincronización por huellas del teléfono (sin descarga completa al expirar la caché)');
+{
+  const N = makeContext(); N.instalar();
+  const v1 = post(N, { action: 'cambios', base: '' });
+  ok(v1.completo === true && v1.filas.every(f => typeof f.h === 'string' && f.h.length > 0), 'Primera carga: completa, cada fila con su huella «h»');
+  ok(v1.filas.every(f => /^[A-Za-z0-9_-]{1,64}$/.test(f.k)), 'Las claves de fila son alfanuméricas (válidas para enviar de vuelta)');
+  const hashes = {}; v1.filas.forEach(f => { hashes[f.k] = f.h; });
+  const F = v1.campos, sh = sheet2026();
+  const objetivo = v1.filas.find(f => f.id && f.fila > 2600);
+  const c = sh.cell(objetivo.fila, F.DESCRIPCION + 1); c.v = c.s = 'DESCRIPCION CORREGIDA POR PCP';
+  CACHE = {};                                                        // la instantánea del servidor expiró (6 h)
+  const sinHuellas = post(N, { action: 'cambios', base: v1.datosVersion });
+  ok(sinHuellas.completo === true, 'Sin huellas del teléfono y sin instantánea → respuesta completa (comportamiento anterior)');
+  CACHE = {};
+  const t0 = Date.now();
+  const delta = post(N, { action: 'cambios', base: v1.datosVersion, hashes });
+  const ms = Date.now() - t0;
+  ok(delta.completo === false && delta.origenBase === 'cliente' && delta.cambios.length === 1 && delta.cambios[0].k === objetivo.k && delta.eliminados.length === 0,
+    'Con huellas del teléfono → SOLO la fila corregida (' + (delta.cambios || []).length + ' de ' + v1.filas.length + ', ' + ms + ' ms en simulador)');
+  ok(JSON.stringify(delta).length < JSON.stringify(sinHuellas).length / 50, 'Respuesta ' + Math.round(JSON.stringify(sinHuellas).length / JSON.stringify(delta).length) + ' veces más pequeña que la completa');
+  const recon = v1.filas.map(f => delta.cambios.find(x => x.k === f.k) || f);
+  ok(JSON.stringify(recon) === JSON.stringify(sinHuellas.filas), 'Base del teléfono + delta = EXACTAMENTE el estado actual del Excel');
+  CACHE = {};
+  const malas = post(N, { action: 'cambios', base: v1.datosVersion, hashes: { 'x"y': 'zz' } });
+  ok(malas.completo === true, 'Huellas inválidas → se ignoran y se responde completo (nunca datos a medias)');
+  CACHE = {};
+  const otraMeta = post(N, { action: 'cambios', base: 'aaaaaaaaaaaa.' + v1.datosVersion.split('.')[1], hashes });
+  ok(otraMeta.completo === true, 'Formato o encabezados distintos (meta) → respuesta completa aunque haya huellas');
+  ok(origWrites().length === 0, 'Solo lectura: nada se escribió en el Excel');
+}
+
+console.log('\n[27] v1.9.0 · Avisos de cambios reales del Excel (cantidad, hora) sin duplicados');
+{
+  const N = makeContext(); N.instalar(); PROPS.MODO = 'PRODUCCION';
+  N.revisarNuevasSolicitudes();                                   // línea base
+  PROPS.FCM_SERVICE_ACCOUNT = JSON.stringify({ project_id: 'comesa-qc', client_email: 'fcm@comesa-qc.iam.gserviceaccount.com', private_key: PEM });
+  N.revisarNuevasSolicitudes();                                   // primer escaneo tras la migración: guarda valores, no avisa
+  const n0 = FCM_SENT.length;
+  ok(n0 === 0, 'Migración: guardar los valores actuales de PCP no genera avisos (' + n0 + ')');
+  const d = get(N, { action: 'data' }), F = d.campos, sh = sheet2026();
+  const esPend = f => ['', 'POR LIBERAR'].includes(String(f.v[F.ESTADO] || '').trim().toUpperCase());
+  const pend = d.filas.filter(f => f.id && f.lista && f.fila > 2600 && esPend(f) && !String(f.v[F.CANT_LIB] || '').trim() && !String(f.v[F.CANT_OBS] || '').trim());
+  const a = pend[0], b = pend[1], c = pend[2];
+  const set = (fila, col, val) => { const x = sh.cell(fila, col + 1); x.v = val; x.s = String(val); x.f = ''; };
+  set(a.fila, F.CANT, Number(a.v[F.CANT]) + 5);
+  if (F.HORA_SOL != null) set(b.fila, F.HORA_SOL, '23:59');
+  N.revisarNuevasSolicitudes();
+  const mods = FCM_SENT.slice(n0).filter(m => m.data && m.data.tipo === 'modificada');
+  ok(mods.length === (F.HORA_SOL != null ? 2 : 1), 'Cantidad y hora cambiadas por PCP → un aviso por solicitud: ' + mods.map(m => m.notification.body.split('\n').slice(1).join(' ')).join(' || '));
+  ok(mods.some(m => m.data.id === a.id && m.notification.body.indexOf(a.v[F.CANT] + ' → ' + (Number(a.v[F.CANT]) + 5)) >= 0), 'El aviso dice exactamente qué cambió (cantidad antes → después)');
+  N.revisarNuevasSolicitudes(); N.revisarNuevasSolicitudes();
+  ok(FCM_SENT.slice(n0).filter(m => m.data && m.data.tipo === 'modificada').length === mods.length, 'Sin duplicados en escaneos siguientes');
+  // Una solicitud ya liberada que PCP edita después: no se avisa (ya no es pendiente)
+  set(c.fila, F.CANT_LIB, Number(c.v[F.CANT])); set(c.fila, F.ESTADO, 'Liberado');
+  N.revisarNuevasSolicitudes();
+  const k0 = FCM_SENT.length;
+  set(c.fila, F.DESCRIPCION, 'DESCRIPCION EDITADA DESPUES DE LIBERAR');
+  N.revisarNuevasSolicitudes(); N.revisarNuevasSolicitudes();
+  ok(FCM_SENT.length === k0, 'Solicitud ya liberada editada por PCP → sin aviso');
+  // PCP cambia y vuelve al valor original antes del aviso → nada que avisar
+  const N2 = makeContext({ estable: true }); N2.instalar(); PROPS.MODO = 'PRODUCCION'; N2.revisarNuevasSolicitudes();
+  PROPS.FCM_SERVICE_ACCOUNT = JSON.stringify({ project_id: 'comesa-qc', client_email: 'fcm@comesa-qc.iam.gserviceaccount.com', private_key: PEM });
+  N2.revisarNuevasSolicitudes();
+  const CD = vm.runInContext('Date', N2); let T = Date.parse('2026-12-21T15:00:00Z'); CD.now = () => T;
+  const d2 = get(N2, { action: 'data' }), p2 = d2.filas.filter(f => f.id && f.lista && f.fila > 2600 && !String(f.v[F.CANT_LIB] || '').trim())[0];
+  const m0 = FCM_SENT.length, original = p2.v[F.CANT];
+  set(p2.fila, F.CANT, Number(original) + 1); T += 60000; N2.revisarNuevasSolicitudes();
+  ok(FCM_SENT.length === m0, 'Cambio recién hecho: espera estabilidad (PCP puede seguir editando)');
+  set(p2.fila, F.CANT, original); T += 60000; N2.revisarNuevasSolicitudes(); T += 60000; N2.revisarNuevasSolicitudes();
+  ok(FCM_SENT.length === m0, 'PCP volvió al valor original → ningún aviso');
+  ok(origWrites().length === 0, 'Solo lectura del Excel de PCP');
+}
 console.log(`\nRESULTADO: ${pass} pruebas OK, ${fail} fallidas`);
 process.exit(fail ? 1 : 0);

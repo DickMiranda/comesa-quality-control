@@ -1,7 +1,9 @@
+import 'dart:async';
 // v1.5.0 · LIBERACIONES PENDIENTES agrupadas por FECHA DECLARADA (col. A del Excel).
 // Usa los datos ya sincronizados (cero consultas adicionales al backend). No confunde la fecha
 // declarada con la hora real de creación (no verificable) ni con la referencia de detección del sistema.
 import 'package:flutter/material.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import '../main.dart';
 import '../models.dart';
@@ -9,9 +11,10 @@ import '../state.dart';
 import '../theme.dart';
 import '../widgets/estado_sync.dart';
 import 'detalle.dart';
-import '../etiquetas_tiempo.dart';
 import '../procesos.dart';
 import '../widgets/filtro_areas.dart';
+import '../widgets/recuadro_cantidad.dart';
+import '../widgets/panel_envios.dart';
 
 enum FiltroDia { todas, hoy, ayer, ultimos7, antiguas }
 
@@ -75,7 +78,9 @@ List<GrupoDia> agruparPorDia(List<ItemPendiente> todas, DateTime hoyLima,
     {FiltroDia filtro = FiltroDia.todas, String proceso = '', String cliente = '', String texto = '', required SheetData d}) {
   final hoy = DateTime(hoyLima.year, hoyLima.month, hoyLima.day), ayer = hoy.subtract(const Duration(days: 1));
   final hace7 = hoy.subtract(const Duration(days: 6));
-  final q = texto.trim().toUpperCase();
+  // v1.9.0 · Búsqueda en TODOS los campos de la fila (OT, código, descripción, ítem, ubicación, solicitante, cliente…),
+  // sin tildes ni mayúsculas; varias palabras deben aparecer todas (en cualquier orden y campo).
+  final palabras = normalizar(texto).split(' ').where((w) => w.isNotEmpty).toList();
   bool pasa(ItemPendiente x) {
     final f = x.fecha;
     switch (filtro) {
@@ -92,7 +97,7 @@ List<GrupoDia> agruparPorDia(List<ItemPendiente> todas, DateTime hoyLima,
     }
     if (proceso.isNotEmpty && d.val(x.s, 'PROCESO').toUpperCase() != proceso.toUpperCase()) return false;
     if (cliente.isNotEmpty && d.val(x.s, 'CLIENTE').toUpperCase() != cliente.toUpperCase()) return false;
-    if (q.isNotEmpty && !d.val(x.s, 'OT').toUpperCase().contains(q) && !d.val(x.s, 'CODIGO').toUpperCase().contains(q)) return false;
+    if (palabras.isNotEmpty && !palabras.every(x.s.textoBusqueda.contains)) return false;
     return true;
   }
 
@@ -119,13 +124,8 @@ List<GrupoDia> agruparPorDia(List<ItemPendiente> todas, DateTime hoyLima,
   return out;
 }
 
-Color colorEdad(Duration? e) {
-  if (e == null) return Colors.blueGrey;
-  if (e.inHours >= 72) return rojo;
-  if (e.inHours >= 48) return Colors.deepOrange;
-  if (e.inHours >= 24) return ambar;
-  return verdeComesa;
-}
+/// v1.8.4 · Pendientes: amarillo con menos de 24 h, rojo desde las 24 h (sin fecha: gris, no se inventa la antigüedad).
+Color colorEdad(Duration? e) => e == null ? Colors.blueGrey : colorSemaforo(EstadoQC.pendiente, e);
 
 class PendientesScreen extends StatefulWidget {
   final VoidCallback? onVerTodas;
@@ -139,9 +139,62 @@ class _PendientesScreenState extends State<PendientesScreen> {
   String _proceso = '', _cliente = '', _texto = '';
   final Set<String> _contraidos = {};
   final _buscar = TextEditingController();
+  Timer? _reloj; // v1.8.4: redibuja cada minuto → el color pasa a rojo justo al cumplir 24 h, sin recargar datos
+
+  @override
+  void initState() {
+    super.initState();
+    _reloj = Timer.periodic(const Duration(minutes: 1), (_) { if (mounted) setState(() {}); });
+    unawaited(_cargarFiltros());
+  }
+
+  // v1.9.0 · Los filtros se recuerdan en el teléfono (al volver a abrir la app siguen aplicados).
+  static const _kFiltros = 'pref_pend_filtros_v1';
+  Future<void> _cargarFiltros() async {
+    try {
+      final l = (await SharedPreferences.getInstance()).getStringList(_kFiltros);
+      if (l == null || l.length < 4 || !mounted) return;
+      setState(() {
+        _filtro = FiltroDia.values.firstWhere((f) => f.name == l[0], orElse: () => FiltroDia.todas);
+        _proceso = l[1];
+        _cliente = l[2];
+        _texto = l[3];
+        _buscar.text = _texto;
+      });
+      _guardados = l.join('\u0001');
+    } catch (_) {}
+  }
+
+  String _guardados = '';
+  void _guardarFiltros() {
+    final l = [_filtro.name, _proceso, _cliente, _texto];
+    if (l.join('\u0001') == _guardados) return;
+    _guardados = l.join('\u0001');
+    unawaited(SharedPreferences.getInstance()
+        .then((p) => p.setStringList(_kFiltros, l))
+        .catchError((_) => false));
+  }
+
+  bool get _hayFiltros => _filtro != FiltroDia.todas || _proceso.isNotEmpty || _cliente.isNotEmpty || _texto.isNotEmpty;
+
+  void _limpiarFiltros() {
+    setState(() {
+      _filtro = FiltroDia.todas;
+      _proceso = _cliente = _texto = '';
+      _buscar.clear();
+    });
+    _guardarFiltros();
+  }
+
+  @override
+  void setState(VoidCallback fn) {
+    super.setState(fn);
+    _guardarFiltros();
+  }
 
   @override
   void dispose() {
+    _reloj?.cancel();
     _buscar.dispose();
     super.dispose();
   }
@@ -181,13 +234,17 @@ class _PendientesScreenState extends State<PendientesScreen> {
   @override
   Widget build(BuildContext context) {
     return ListenableBuilder(
-      listenable: appState,
+      listenable: Listenable.merge([appState, colaLiberaciones]),
       builder: (context, _) {
         final d = appState.data;
         final ahora = DateTime.now().toUtc();
         final hoy = ahoraPeru();
         // v1.7: primero las áreas elegidas; los contadores del filtro usan TODAS las pendientes.
-        final todasAreas = d == null ? <ItemPendiente>[] : pendientesReales(d, ahora);
+        // v1.9.0: las piezas con una liberación EN ENVÍO salen de la lista al instante (se ven en el panel de envío);
+        // si el servidor la rechaza, vuelven a la lista. Solo con la confirmación quedan liberadas.
+        final todasAreas = d == null
+            ? <ItemPendiente>[]
+            : pendientesReales(d, ahora).where((x) => colaLiberaciones.enCursoPara(x.s.id) == null).toList();
         final sel = appState.areasPendientes;
         final todas = todasAreas.where((x) => sel.contains(x.s.area)).toList();
         final cont = contarPendientes(todas, hoy);
@@ -203,6 +260,28 @@ class _PendientesScreenState extends State<PendientesScreen> {
           appBar: AppBar(
             automaticallyImplyLeading: false,
             title: const Text('Pendientes', maxLines: 1, overflow: TextOverflow.ellipsis),
+            // v1.9.0 · Búsqueda fija bajo la barra: no se desplaza con la lista ni la tapa el teclado.
+            bottom: PreferredSize(
+              preferredSize: const Size.fromHeight(58),
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(12, 0, 12, 8),
+                child: TextField(
+                  key: const ValueKey('buscar_pendientes'),
+                  controller: _buscar,
+                  textInputAction: TextInputAction.search,
+                  decoration: InputDecoration(
+                    isDense: true,
+                    filled: true,
+                    prefixIcon: const Icon(Icons.search),
+                    hintText: 'Buscar OT, código, descripción, ubicación…',
+                    suffixIcon: _texto.isEmpty
+                        ? null
+                        : IconButton(icon: const Icon(Icons.clear), onPressed: () => setState(() { _buscar.clear(); _texto = ''; })),
+                  ),
+                  onChanged: (t) => setState(() => _texto = t),
+                ),
+              ),
+            ),
             actions: [
               IconButton(
                 tooltip: _contraidos.isEmpty ? 'Contraer todo' : 'Expandir todo',
@@ -216,24 +295,14 @@ class _PendientesScreenState extends State<PendientesScreen> {
               ? const Center(child: Padding(padding: EdgeInsets.all(24), child: Text('Sin datos sincronizados todavía.')))
               : RefreshIndicator(
                   onRefresh: () => appState.refresh(),
-                  child: ListView(padding: const EdgeInsets.only(bottom: 24), children: [
+                  child: ListView(
+                      padding: const EdgeInsets.only(bottom: 24),
+                      keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+                      children: [
                     const AvisoConexion(),
+                    const PanelEnvios(),
                     FiltroAreasBar(seleccion: sel, conteo: contarPorArea(todasAreas.map((x) => x.s)), alCambiar: _alCambiarAreas),
                     _Resumen(c: cont),
-                    Padding(
-                      padding: const EdgeInsets.fromLTRB(12, 4, 12, 0),
-                      child: TextField(
-                        controller: _buscar,
-                        decoration: InputDecoration(
-                          prefixIcon: const Icon(Icons.search),
-                          hintText: 'Buscar por OT o código',
-                          suffixIcon: _texto.isEmpty
-                              ? null
-                              : IconButton(icon: const Icon(Icons.clear), onPressed: () => setState(() { _buscar.clear(); _texto = ''; })),
-                        ),
-                        onChanged: (t) => setState(() => _texto = t),
-                      ),
-                    ),
                     SingleChildScrollView(
                       scrollDirection: Axis.horizontal,
                       padding: const EdgeInsets.fromLTRB(12, 8, 12, 4),
@@ -258,6 +327,15 @@ class _PendientesScreenState extends State<PendientesScreen> {
                           onPressed: () => _elegir('Cliente', clientes, _cliente, (v) => _cliente = v),
                           onDeleted: _cliente.isEmpty ? null : () => setState(() => _cliente = ''),
                         ),
+                        if (_hayFiltros) ...[
+                          const SizedBox(width: 6),
+                          ActionChip(
+                            key: const ValueKey('limpiar_filtros'),
+                            avatar: const Icon(Icons.filter_alt_off, size: 16),
+                            label: const Text('Limpiar filtros'),
+                            onPressed: _limpiarFiltros,
+                          ),
+                        ],
                       ]),
                     ),
                     Padding(
@@ -366,40 +444,61 @@ class _GrupoCard extends StatelessWidget {
   }
 }
 
+/// v1.8.4 · Tarjeta COMPACTA: lote (OT), código, lugar, quién solicitó, hora del Excel y recuadro con la cantidad.
+/// El color de la barra izquierda y del recuadro es el semáforo (pendiente < 24 h amarillo, ≥ 24 h rojo).
 class _Item extends StatelessWidget {
   final ItemPendiente x;
   final SheetData d;
   const _Item({required this.x, required this.d});
   @override
   Widget build(BuildContext context) {
-    String v(String k) => d.val(x.s, k).isEmpty ? '—' : d.val(x.s, k);
     final col = colorEdad(x.edad?.$1);
-    final h = x.edad?.$1.inHours ?? 0;
-    final pequeno = TextStyle(fontSize: 12.5, color: Theme.of(context).textTheme.bodySmall?.color);
+    final s = x.s;
+    String v(String k) => d.val(s, k).trim();
+    final ubic = v('UBICACION');
+    final lugar = ubic.isNotEmpty ? ubic : areaPorClave(s.area).nombre;
+    final hora = [v('FECHA'), v('HORA_SOL')].where((t) => t.isNotEmpty).join(' ');
+    final suave = Theme.of(context).colorScheme.onSurfaceVariant;
     return InkWell(
-      onTap: () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => DetalleScreen(id: x.s.id, fila: x.s.fila))),
+      key: ValueKey('tarjeta_pendiente_${s.fila}'),
+      onTap: () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => DetalleScreen(id: s.id, fila: s.fila))),
       child: Container(
-        decoration: BoxDecoration(border: Border(left: BorderSide(color: col, width: 4), top: BorderSide(color: Theme.of(context).dividerColor.withOpacity(.4)))),
-        padding: const EdgeInsets.fromLTRB(12, 10, 12, 10),
-        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-          Row(children: [
-            Expanded(child: TextoOtCod(ot: d.val(x.s, 'OT'), cod: d.val(x.s, 'CODIGO'))),
-            Container(
-              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-              decoration: BoxDecoration(color: col.withOpacity(.15), borderRadius: BorderRadius.circular(20)),
-              child: Text(x.edad == null ? 'sin fecha' : '${h >= 72 ? '> 72 h · ' : (h >= 48 ? '> 48 h · ' : (h >= 24 ? '> 24 h · ' : ''))}${textoDuracion(x.edad!.$1)}',
-                  style: TextStyle(color: col, fontWeight: FontWeight.w800, fontSize: 11.5)),
-            ),
-          ]),
-          if (v('DESCRIPCION') != '—')
-            Padding(padding: const EdgeInsets.only(top: 2), child: Text(v('DESCRIPCION'), maxLines: 2, overflow: TextOverflow.ellipsis)),
-          const SizedBox(height: 3),
-          Text('${areaPorClave(x.s.area).nombre} · ${v('CLIENTE')}', style: pequeno.copyWith(fontWeight: FontWeight.w600),
-              maxLines: 1, overflow: TextOverflow.ellipsis),
-          Text(textoHoraExcel(d.val(x.s, 'FECHA'), d.val(x.s, 'HORA_SOL')), style: pequeno),
-          Text(textoHoraDetectado(x.s), style: pequeno),
+        decoration: BoxDecoration(border: Border(left: BorderSide(color: col, width: 4), top: BorderSide(color: Theme.of(context).dividerColor.withOpacity(.35)))),
+        padding: const EdgeInsets.fromLTRB(10, 6, 8, 6),
+        child: Row(children: [
+          Expanded(
+            child: Column(crossAxisAlignment: CrossAxisAlignment.start, mainAxisSize: MainAxisSize.min, children: [
+              Text.rich(
+                TextSpan(children: [
+                  TextSpan(text: v('OT').isEmpty ? '—' : v('OT'), style: TextStyle(fontSize: 12, color: suave, fontWeight: FontWeight.w600)),
+                  const TextSpan(text: '  '),
+                  TextSpan(text: v('CODIGO').isEmpty ? '—' : v('CODIGO'), style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w800)),
+                ]),
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+              ),
+              if (v('DESCRIPCION').isNotEmpty)
+                Text(v('DESCRIPCION'), maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 12.5)),
+              Text(
+                [
+                  lugar,
+                  v('SOLICITADO_POR'),
+                  hora.isEmpty ? 'sin hora' : hora,
+                  // v1.9.0 · Avance parcial visible (lo ya liberado u observado de esta solicitud).
+                  if (v('CANT_LIB').isNotEmpty || v('CANT_OBS').isNotEmpty) 'lib ${v('CANT_LIB').isEmpty ? '0' : v('CANT_LIB')}'
+                      '${v('CANT_OBS').isEmpty ? '' : ' · obs ${v('CANT_OBS')}'}',
+                ].where((t) => t.isNotEmpty).join(' · '),
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(fontSize: 11.5, color: suave),
+              ),
+            ]),
+          ),
+          const SizedBox(width: 8),
+          RecuadroCantidad(cantidad: v('CANT'), color: col),
         ]),
       ),
     );
   }
 }
+

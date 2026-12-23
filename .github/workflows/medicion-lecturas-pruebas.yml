@@ -1,0 +1,62 @@
+# Crea (o actualiza) el proyecto Apps Script SEPARADO «COMESA QC PRUEBAS - lecturas» con la función medirLecturas().
+#  - NUNCA toca el proyecto de producción (se aborta si el script_id es el de producción).
+#  - Permiso del proyecto: solo spreadsheets.readonly (no puede escribir en ningún Excel).
+#  - Trabaja únicamente sobre la COPIA de prueba del Excel. No crea disparadores.
+#  - Solo publica backend/pruebas/MedirLecturas.gs y su manifiesto; no publica Code.gs.
+# Después, UNA vez, el responsable abre el editor y ejecuta medirLecturas() (autoriza el permiso de solo lectura).
+name: Medición de lecturas (proyecto de pruebas)
+
+on:
+  workflow_dispatch:
+    inputs:
+      script_id:
+        description: 'ID del proyecto Apps Script de PRUEBAS (vacío = crear uno nuevo)'
+        type: string
+        default: ''
+
+env:
+  SCRIPT_ID_PRODUCCION: 1RJiOwHL846c4zd7QcLWaCMhgUyFhszrSr-2aVDq9EyqGglXdJQvAgYzB
+
+jobs:
+  publicar:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+      - name: Instalar clasp
+        env:
+          CLASPRC_JSON: ${{ secrets.CLASPRC_JSON }}
+        run: |
+          [ -n "$CLASPRC_JSON" ] || { echo "::error::Falta el secreto CLASPRC_JSON"; exit 1; }
+          npm install -g @google/clasp@2.4.2 >/dev/null
+          printf '%s' "$CLASPRC_JSON" > ~/.clasprc.json && chmod 600 ~/.clasprc.json
+      - name: Crear o ubicar el proyecto de PRUEBAS y publicar solo MedirLecturas
+        env:
+          SID: ${{ inputs.script_id }}
+        run: |
+          set -e
+          # Disparo por push: reutiliza el proyecto ya creado (archivo con su ID) para no crear duplicados.
+          if [ -z "$SID" ] && [ -f backend/pruebas/SCRIPT_ID_PRUEBAS.txt ]; then SID=$(tr -d '[:space:]' < backend/pruebas/SCRIPT_ID_PRUEBAS.txt); fi
+          mkdir -p gas_med && cp backend/pruebas/MedirLecturas.gs backend/pruebas/appsscript.json gas_med/ && cd gas_med
+          [ "$SID" != "$SCRIPT_ID_PRODUCCION" ] || { echo "::error::Ese es el proyecto de PRODUCCIÓN: no se usa para pruebas."; exit 1; }
+          grep -q 'spreadsheets.readonly' appsscript.json || { echo "::error::El manifiesto debe usar solo spreadsheets.readonly"; exit 1; }
+          if grep -E 'googleapis.com/auth/(spreadsheets|drive)[^.]' appsscript.json | grep -v readonly >/dev/null; then echo "::error::Permiso de escritura detectado en el manifiesto"; exit 1; fi
+          if [ -z "$SID" ]; then
+            cp appsscript.json ../manifiesto.bak
+            clasp create --type standalone --title "COMESA QC PRUEBAS - lecturas (no es producción)" --rootDir . 2>&1 | tee ../create.log
+            cp ../manifiesto.bak appsscript.json
+            SID=$(python3 -c "import json;print(json.load(open('.clasp.json'))['scriptId'])")
+          else
+            printf '{"scriptId":"%s"}' "$SID" > .clasp.json
+          fi
+          [ "$SID" != "$SCRIPT_ID_PRODUCCION" ] || { echo "::error::ID de producción"; exit 1; }
+          clasp push -f
+          {
+            echo "### Proyecto de pruebas de lecturas"
+            echo "- Proyecto: \`$SID\` (separado de producción)"
+            echo "- Editor: https://script.google.com/d/$SID/edit"
+            echo "- Ejecutar **medirLecturas** (autorizar solo lectura) y luego **resumenLecturas**; copiar la línea RESULTADO_JSON del registro."
+          } >> "$GITHUB_STEP_SUMMARY"
+          echo "SCRIPT_ID_PRUEBAS=$SID"

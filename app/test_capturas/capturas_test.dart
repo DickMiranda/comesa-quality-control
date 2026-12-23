@@ -4,6 +4,7 @@
 // Datos ficticios: no contienen información de PCP.
 import 'dart:io';
 
+import 'package:comesa_qc/cola_liberaciones.dart';
 import 'package:comesa_qc/main.dart';
 import 'package:comesa_qc/models.dart';
 import 'package:comesa_qc/screens/dashboard.dart';
@@ -35,11 +36,30 @@ Future<void> cargarFuente(String familia, List<String> rutas) async {
   await l.load();
 }
 
-const cols = ['FECHA', 'HORA_SOL', 'OT', 'ITEM', 'CODIGO', 'DESCRIPCION', 'CLIENTE', 'PROCESO', 'SOLICITADO_POR', 'ESTADO'];
+const cols = ['FECHA', 'HORA_SOL', 'OT', 'ITEM', 'CODIGO', 'DESCRIPCION', 'CLIENTE', 'PROCESO', 'SOLICITADO_POR', 'ESTADO', 'CANT', 'UBICACION'];
 
 SheetData datos() => SheetData.fromJson(datosRaw());
 
-Map<String, dynamic> datosRaw() => {
+Map<String, dynamic> datosRaw() => _conCantidad(_datosBase());
+
+/// v1.8.4 · Cantidad y ubicación ficticias para cada fila (tarjeta compacta de Pendientes).
+Map<String, dynamic> _conCantidad(Map<String, dynamic> m) {
+  var i = 0;
+  for (final f in m['filas'] as List) {
+    final v = (f as Map)['v'] as List;
+    v.addAll(<String>['${const [4, 12, 1, 32, 200, 2, 7][i % 7]}', i % 3 == 0 ? 'Nave 2 – Acabados' : '']);
+    // La mitad de las pendientes con fecha de HOY (hace 3 h): amarillo; el resto, días atrás: rojo.
+    if (i.isEven && '${v[9]}'.isEmpty && '${f['id']}'.startsWith('f')) {
+      final h = DateTime.now().subtract(const Duration(hours: 3));
+      v[0] = '${h.day.toString().padLeft(2, '0')}/${h.month.toString().padLeft(2, '0')}/${h.year}';
+      v[1] = '${h.hour.toString().padLeft(2, '0')}:${h.minute.toString().padLeft(2, '0')}';
+    }
+    i++;
+  }
+  return m;
+}
+
+Map<String, dynamic> _datosBase() => {
       'ok': true, 'backend': '1.5.0', 'modo': 'PRODUCCION', 'hoja': {'nombre': '2026'}, 'datosVersion': 'v1',
       'columnas': [for (var i = 0; i < cols.length; i++) {'indice': i, 'nombre': cols[i], 'campo': cols[i]}],
       'campos': {for (var i = 0; i < cols.length; i++) cols[i]: i},
@@ -135,7 +155,7 @@ void main() {
     await preparar(t, confirmado: true);
     await t.pumpWidget(app(const DetalleScreen(id: 'a1', fila: 10)));
     await t.pump();
-    await t.scrollUntilVisible(find.text('TRAZABILIDAD DE TIEMPOS'), 300, scrollable: find.byType(Scrollable).first);
+    await t.scrollUntilVisible(find.byKey(const ValueKey('recuadro_tiempos')), 300, scrollable: find.byType(Scrollable).first);
     await capturar(t, '4_detalle_tiempos_con_deteccion');
   });
 
@@ -143,7 +163,7 @@ void main() {
     await preparar(t, confirmado: true);
     await t.pumpWidget(app(const DetalleScreen(id: 'a2', fila: 9)));
     await t.pump();
-    await t.scrollUntilVisible(find.text('TRAZABILIDAD DE TIEMPOS'), 300, scrollable: find.byType(Scrollable).first);
+    await t.scrollUntilVisible(find.byKey(const ValueKey('recuadro_tiempos')), 300, scrollable: find.byType(Scrollable).first);
     await capturar(t, '5_detalle_historico_linea_base');
   });
 
@@ -181,7 +201,7 @@ void main() {
     await preparar(t, confirmado: true);
     await t.pumpWidget(app(const DetalleScreen(id: 'm1', fila: 30)));
     await t.pump();
-    await t.scrollUntilVisible(find.text('MODIFICACIONES DETECTADAS'), 400, scrollable: find.byType(Scrollable).first);
+    await t.scrollUntilVisible(find.byKey(const ValueKey('recuadro_tiempos')), 400, scrollable: find.byType(Scrollable).first);
     await t.drag(find.byType(Scrollable).first, const Offset(0, -500));
     await capturar(t, '10_v160_detalle_modificaciones');
   });
@@ -272,10 +292,10 @@ void main() {
     await capturar(t, '18_v170_ajustes');
   });
 
-  testWidgets('v1.7 · Horario de detección', (t) async {
+  testWidgets('v1.9.0 · Horario de notificaciones (sin horario de detección)', (t) async {
     await preparar(t, confirmado: true);
     await t.pumpWidget(app(const AjustesScreen(seccion: SeccionAjustes.horario)));
-    await capturar(t, '19_v170_horario_deteccion');
+    await capturar(t, '19_v190_horario_notificaciones');
   });
 
   testWidgets('v1.7 · Tema y apariencia', (t) async {
@@ -308,9 +328,139 @@ void main() {
     t.platformDispatcher.clearTextScaleFactorTestValue();
   });
 
+  Widget appOscuro(Widget home) => MaterialApp(
+        debugShowCheckedModeBanner: false,
+        theme: buildTheme(Brightness.dark).copyWith(textTheme: buildTheme(Brightness.dark).textTheme.apply(fontFamily: 'Roboto')),
+        home: home,
+      );
+
+  testWidgets('v1.8.4 · Pendientes compacto (tema claro)', (t) async {
+    await preparar(t, confirmado: true, tamano: const Size(824, 1600), ppp: 2.0);
+    appState.prefs.areasPendientes = {for (final a in areas) a.clave};
+    await t.pumpWidget(app(const PendientesScreen()));
+    await capturar(t, '30_v184_pendientes_compacto_claro');
+  });
+
+  testWidgets('v1.8.4 · Pendientes compacto (tema oscuro)', (t) async {
+    await preparar(t, confirmado: true, tamano: const Size(824, 1600), ppp: 2.0);
+    appState.prefs.areasPendientes = {for (final a in areas) a.clave};
+    await t.pumpWidget(appOscuro(const PendientesScreen()));
+    await capturar(t, '31_v184_pendientes_compacto_oscuro');
+  });
+
+  testWidgets('v1.8.4 · Detalle: recuadro de tiempos al final (cerrado y desplegado)', (t) async {
+    await preparar(t, confirmado: true, tamano: const Size(824, 1600), ppp: 2.0);
+    await t.pumpWidget(app(const DetalleScreen(id: 'm1', fila: 30)));
+    await t.scrollUntilVisible(find.byKey(const ValueKey('recuadro_tiempos')), 300, scrollable: find.byType(Scrollable).first);
+    await capturar(t, '32_v184_detalle_tiempos_cerrado');
+    await t.tap(find.byKey(const ValueKey('tiempos_info')));
+    await t.pump();
+    await t.scrollUntilVisible(find.byKey(const ValueKey('tiempos_detalles')), 200, scrollable: find.byType(Scrollable).first);
+    await capturar(t, '33_v184_detalle_tiempos_desplegado');
+  });
+
+  testWidgets('v1.8.4 · Formulario de liberación compacto (inicio y final)', (t) async {
+    await preparar(t, confirmado: true, tamano: const Size(824, 1600), ppp: 2.0);
+    final d = appState.data!, s = d.filas.firstWhere((x) => x.id == 'f0');
+    await t.pumpWidget(app(LiberarScreen(d: d, s: s)));
+    await capturar(t, '34_v184_formulario_inicio');
+    await t.scrollUntilVisible(find.byKey(const ValueKey('recuadro_tiempos')), 300, scrollable: find.byType(Scrollable).first);
+    await capturar(t, '35_v184_formulario_final_tiempos');
+  });
+
   testWidgets('v1.7 · Tableta (1280 × 800 dp): Liberaciones', (t) async {
     await preparar(t, confirmado: true, tamano: const Size(2560, 1600), ppp: 2.0);
     await t.pumpWidget(app(SolicitudesScreen(titulo: 'Liberaciones', inicial: Filtro(), enTab: true)));
     await capturar(t, '24_v170_tableta_liberaciones');
+  });
+
+  // ---------------- v1.9.0 ----------------
+  OperacionLiberacion op(String id, String reg, int fila, String estado,
+          {int intentos = 0, String mensaje = '', DateTime? confirmada, int fotos = 0}) =>
+      OperacionLiberacion(
+          idOperacion: id, idRegistro: reg, huella: 'h', fila: fila, codigo: 'COD-$reg', ot: '06$fila-2026',
+          cuerpo: {'cantLiberada': 1, 'cantObservada': 0}, estado: estado, intentos: intentos, mensaje: mensaje,
+          confirmada: confirmada, fotosLib: [for (var i = 0; i < fotos; i++) '/no/existe_$i.jpg'],
+          proximoIntento: intentos > 0 ? DateTime.now().add(const Duration(seconds: 18)) : null);
+
+  testWidgets('v1.9.0 · Pendientes: liberaciones en envío (la pieza sale de la lista)', (t) async {
+    await preparar(t, confirmado: true, tamano: const Size(824, 1600), ppp: 2.0);
+    appState.prefs.areasPendientes = {for (final a in areas) a.clave};
+    colaLiberaciones.todasParaPruebas
+      ..clear()
+      ..addAll([
+        op('11111111-1111-4111-8111-111111111111', 'f0', 20, EstadoOp.enviando, fotos: 2),
+        op('22222222-2222-4222-8222-222222222222', 'f2', 22, EstadoOp.pendiente, intentos: 2, mensaje: 'Sin respuesta del servidor'),
+        op('33333333-3333-4333-8333-333333333333', 'f4', 24, EstadoOp.confirmada, confirmada: DateTime.now()),
+        op('44444444-4444-4444-8444-444444444444', 'm1', 30, EstadoOp.rechazada,
+            mensaje: 'PCP modificó esta solicitud: CANTIDAD 1 → 3. No se escribió nada. Actualice la lista antes de registrar.'),
+      ]);
+    await t.pumpWidget(app(const PendientesScreen()));
+    expect(find.byKey(const ValueKey('tarjeta_pendiente_20')), findsNothing, reason: 'en envío: fuera de la lista');
+    expect(find.byKey(const ValueKey('tarjeta_pendiente_22')), findsNothing, reason: 'reintentando: fuera de la lista');
+    expect(find.byKey(const ValueKey('panel_envios')), findsOneWidget);
+    await capturar(t, '40_v190_pendientes_envios');
+    colaLiberaciones.todasParaPruebas.clear();
+  });
+
+  testWidgets('v1.9.0 · Detalle: liberación en envío (botón bloqueado)', (t) async {
+    await preparar(t, confirmado: true, tamano: const Size(824, 1600), ppp: 2.0);
+    colaLiberaciones.todasParaPruebas
+      ..clear()
+      ..add(op('55555555-5555-4555-8555-555555555555', 'm1', 30, EstadoOp.enviando));
+    await t.pumpWidget(app(const DetalleScreen(id: 'm1', fila: 30)));
+    expect(find.text('LIBERACIÓN EN ENVÍO…'), findsOneWidget);
+    await capturar(t, '41_v190_detalle_en_envio');
+    colaLiberaciones.todasParaPruebas.clear();
+  });
+
+  testWidgets('v1.9.0 · Pendientes: búsqueda por descripción y «Limpiar filtros»', (t) async {
+    await preparar(t, confirmado: true, tamano: const Size(824, 1600), ppp: 2.0);
+    appState.prefs.areasPendientes = {for (final a in areas) a.clave};
+    colaLiberaciones.todasParaPruebas.clear();
+    await t.pumpWidget(app(const PendientesScreen()));
+    // Búsqueda por OT y por código (mientras se escribe, sin pulsar «buscar»).
+    await t.enterText(find.byKey(const ValueKey('buscar_pendientes')), '0601');
+    await t.pump();
+    expect(find.byKey(const ValueKey('tarjeta_pendiente_30')), findsOneWidget, reason: 'busca por OT');
+    await t.enterText(find.byKey(const ValueKey('buscar_pendientes')), '2201-05');
+    await t.pump();
+    expect(find.byKey(const ValueKey('tarjeta_pendiente_30')), findsOneWidget, reason: 'busca por código');
+    await t.enterText(find.byKey(const ValueKey('buscar_pendientes')), 'brida');
+    await t.pump();
+    expect(find.byKey(const ValueKey('tarjeta_pendiente_30')), findsOneWidget, reason: 'busca en la DESCRIPCIÓN');
+    expect(find.byKey(const ValueKey('tarjeta_pendiente_20')), findsNothing);
+    expect(find.byKey(const ValueKey('limpiar_filtros')), findsOneWidget);
+    await capturar(t, '42_v190_pendientes_busqueda');
+    await t.ensureVisible(find.byKey(const ValueKey('limpiar_filtros')));
+    await t.pump();
+    await t.tap(find.byKey(const ValueKey('limpiar_filtros')));
+    await t.pump();
+    expect(find.byKey(const ValueKey('limpiar_filtros')), findsNothing, reason: 'sin filtros activos');
+  });
+
+  testWidgets('v1.9.0 · Ícono nuevo de la app (todas las formas)', (t) async {
+    t.view.physicalSize = const Size(1560, 340);
+    t.view.devicePixelRatio = 1;
+    Widget img(String r, double s) => Padding(padding: const EdgeInsets.all(10), child: Image.file(File(r), width: s, height: s));
+    await t.runAsync(() async {
+      await t.pumpWidget(MaterialApp(
+        debugShowCheckedModeBanner: false,
+        home: Scaffold(
+          backgroundColor: const Color(0xFFF0F0F0),
+          body: Row(children: [
+            img('tool/icono_play_512.png', 288),
+            img('tool/icons/mipmap-xxxhdpi/ic_launcher.png', 192),
+            img('tool/icons/mipmap-xxxhdpi/ic_launcher_round.png', 192),
+            img('tool/icons/mipmap-xxhdpi/ic_launcher.png', 144),
+            img('tool/icons/mipmap-mdpi/ic_launcher.png', 48),
+          ]),
+        ),
+      ));
+      for (final e in find.byType(Image).evaluate()) {
+        await precacheImage((e.widget as Image).image, e);
+      }
+    });
+    await capturar(t, '43_v190_icono');
   });
 }

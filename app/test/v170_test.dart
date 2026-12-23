@@ -2,7 +2,6 @@
 // apertura inmediata de la ventana de pendientes, números regionales y compatibilidad de lectura.
 import 'package:comesa_qc/api.dart' show versionAlMenos;
 import 'package:comesa_qc/models.dart';
-import 'package:comesa_qc/prefs.dart';
 import 'package:comesa_qc/procesos.dart';
 import 'package:comesa_qc/state.dart';
 import 'package:comesa_qc/sync.dart';
@@ -133,53 +132,22 @@ void main() {
     });
   });
 
-  group('Horario de detección (hora de Perú)', () {
-    const h = HorarioDeteccion(activo: true, inicio: 7 * 60, fin: 18 * 60);
-    test('dentro / fuera', () {
-      expect(h.dentro(DateTime(2026, 11, 26, 6, 59)), isFalse);
-      expect(h.dentro(DateTime(2026, 11, 26, 7, 0)), isTrue);
-      expect(h.dentro(DateTime(2026, 11, 26, 17, 59)), isTrue);
-      expect(h.dentro(DateTime(2026, 11, 26, 18, 0)), isFalse);
-      expect(const HorarioDeteccion(activo: false, inicio: 420, fin: 1080).dentro(DateTime(2026, 11, 26, 2)), isTrue);
-    });
-    test('horario que cruza la medianoche', () {
-      const n = HorarioDeteccion(activo: true, inicio: 22 * 60, fin: 6 * 60);
-      expect(n.dentro(DateTime(2026, 11, 26, 23)), isTrue);
-      expect(n.dentro(DateTime(2026, 11, 26, 5, 59)), isTrue);
-      expect(n.dentro(DateTime(2026, 11, 26, 12)), isFalse);
-    });
-    test('tiempo hasta el próximo inicio', () {
-      expect(h.hastaInicio(DateTime(2026, 11, 26, 6, 30)), const Duration(minutes: 30));
-      expect(h.hastaInicio(DateTime(2026, 11, 26, 19, 0)), const Duration(hours: 12));
-      expect(h.hastaInicio(DateTime(2026, 11, 26, 9, 0)), Duration.zero);
-    });
-
-    test('fuera del horario no hay consultas periódicas; al entrar se reanudan; manual siempre funciona', () {
+  group('v1.9.0 · Sin horario de detección en el teléfono', () {
+    test('la consulta periódica corre cada 60 s a cualquier hora con la app visible', () {
       fakeAsync((fa) {
         var consultas = 0;
-        var dentro = false;
         final s = SyncEngine(
           consultar: (b) async {
             consultas++;
             return {'ok': true, 'filas': <Map<String, dynamic>>[], 'datosVersion': 'v1', 'columnas': [], 'campos': {}};
           },
           alAplicar: (_, __) {},
-          enHorario: () => dentro,
-          hastaHorario: () => const Duration(hours: 2),
         );
-        s.iniciar(); // abrir la app: consulta aunque esté fuera del horario (no se pierde nada)
+        s.iniciar();
         fa.elapse(const Duration(seconds: 1));
         expect(consultas, 1);
-        fa.elapse(const Duration(minutes: 30));
-        expect(consultas, 1, reason: 'fuera del horario: sin consultas cada 60 s');
-        s.sincronizar(); // deslizar para actualizar
-        fa.elapse(const Duration(seconds: 1));
-        expect(consultas, 2);
-        dentro = true;
-        fa.elapse(const Duration(hours: 2));
-        expect(consultas, 3, reason: 'al llegar el inicio del horario se reanuda');
         fa.elapse(const Duration(minutes: 5));
-        expect(consultas, 8, reason: 'dentro del horario: cada 60 s');
+        expect(consultas, 6, reason: 'cada 60 s, sin pausa por horario');
         s.detener();
       });
     });
