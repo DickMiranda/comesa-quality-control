@@ -4,7 +4,7 @@
  * se reintentan al volver y el servidor nunca las registra dos veces. */
 (() => {
 'use strict';
-const VERSION = 'web-1.0', BACKEND_MIN = [1, 9, 0], MAX_FOTOS = 5, LADO = 1600, OBJETIVO = 700 * 1024;
+const VERSION = 'web-1.1', BACKEND_MIN = [1, 9, 0], MAX_FOTOS = 5, LADO = 1600, OBJETIVO = 700 * 1024;
 const DEMO = location.hash === '#demo' || window.QC_DEMO === true;
 
 /* ---------- utilidades ---------- */
@@ -231,6 +231,10 @@ function vistaAjustes() {
   const l = E.raw ? E.raw.config.inspectores : [];
   return [h('div', { class: 'panel' }, h('h2', {}, 'Inspector de este teléfono'), h('select', { 'aria-label': 'Inspector', onchange: e => { E.insp = e.target.value; guardar('insp', E.insp); } }, h('option', { value: '' }, 'Elegir…'), l.map(n => h('option', { value: n, selected: n === E.insp }, n)))),
     h('div', { class: 'panel' }, h('h2', {}, 'Agregar a la pantalla de inicio'), h('div', {}, 'En Safari: botón Compartir → «Agregar a inicio». Así se abre como una app.')),
+    !DEMO && h('div', { class: 'panel' }, h('h2', {}, 'Dar acceso a un compañero'), h('div', {}, 'Crea un enlace que entra directo, sin escribir ningún código. Envíelo solo a esa persona: quien lo tenga puede registrar liberaciones.'),
+      h('button', { class: 'boton', id: 'compartir', onclick: async () => { const u = location.origin + location.pathname + '#c=' + codigoDe(E.acc);
+        try { if (navigator.share) await navigator.share({ title: 'COMESA QC', url: u }); else { await navigator.clipboard.writeText(u); brindis('Enlace copiado. Péguelo en el chat de su compañero.'); } }
+        catch (e) { if (e.name !== 'AbortError') prompt('Copie el enlace:', u); } } }, 'Compartir enlace de acceso')),
     h('div', { class: 'panel' }, h('h2', {}, 'Acceso'), h('div', { class: 's' }, `Versión ${VERSION.slice(4)} · servidor ${(E.raw && (E.raw.backend || E.raw.version)) || '—'}`),
       h('button', { class: 'boton sec', onclick: async () => { if (abiertas().length) return brindis('Hay liberaciones o fotografías sin terminar de enviar. Ciérrelas antes de salir.'); if (!confirm('¿Quitar el acceso y los datos guardados en este teléfono?')) return; for (const k of ['acc', 'datos', 'cola']) await borrarK(k); location.replace(location.pathname); } }, 'Cerrar sesión en este teléfono'))];
 }
@@ -332,7 +336,7 @@ const codigoDe = a => btoa(JSON.stringify(a)).replace(/\+/g, '-').replace(/\//g,
 function acceso(msg) {
   const c = h('textarea', { id: 'cod', autocapitalize: 'off', autocomplete: 'off', spellcheck: false, placeholder: 'Pegue aquí el código' }), a = h('div', { class: 'aviso mal', hidden: !msg, role: 'alert' }, msg || '');
   const b = h('button', { class: 'boton', id: 'entrar', onclick: async () => { const x = leerCodigo(c.value); if (!x) { a.hidden = false; a.textContent = 'El código no es válido o está incompleto.'; return; } b.disabled = true; b.textContent = 'Comprobando…'; const e = await probar(x); if (e) { a.hidden = false; a.textContent = e; b.disabled = false; b.textContent = 'Entrar'; } } }, 'Entrar');
-  raiz.replaceChildren(h('header', { class: 'barra' }, h('h1', {}, 'COMESA QC')), h('main', {}, h('div', { class: 'panel' }, h('h2', {}, 'Código de acceso'), h('div', {}, 'Pídalo al administrador de la aplicación. Solo se ingresa una vez en este teléfono.'), h('label', { htmlFor: 'cod' }, 'Código'), c, a, b)));
+  raiz.replaceChildren(h('header', { class: 'barra' }, h('h1', {}, 'COMESA QC')), h('main', {}, h('div', { class: 'panel' }, h('h2', {}, 'Código de acceso'), h('div', {}, 'Si le enviaron un enlace de acceso, ábralo y entrará directo. Si tiene el código, péguelo aquí una sola vez.'), h('label', { htmlFor: 'cod' }, 'Código'), c, a, b)));
 }
 async function probar(x) {
   E.acc = x;
