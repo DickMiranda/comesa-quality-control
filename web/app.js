@@ -4,7 +4,7 @@
  * se reintentan al volver y el servidor nunca las registra dos veces. */
 (() => {
 'use strict';
-const VERSION = 'web-1.2', BACKEND_MIN = [1, 9, 0], MAX_FOTOS = 5, LADO = 1600, OBJETIVO = 700 * 1024;
+const VERSION = 'web-2.0', BACKEND_MIN = [1, 9, 0], MAX_FOTOS = 5, LADO = 1600, OBJETIVO = 700 * 1024;
 const DEMO = location.hash === '#demo' || window.QC_DEMO === true;
 
 /* ---------- utilidades ---------- */
@@ -18,10 +18,10 @@ const h = (tag, props, ...hijos) => {          // todo texto entra como nodo de 
   for (const x of hijos.flat(9)) if (x != null && x !== false) e.append(x.nodeType ? x : String(x));
   return e;
 };
-const ICONOS = { pend: 'M12 3a9 9 0 1 0 0 18a9 9 0 0 0 0-18M12 7v5l3.5 2', buscar: 'M10.5 4a6.5 6.5 0 1 0 0 13a6.5 6.5 0 0 0 0-13M15.5 15.5L21 21', envios: 'M12 16V4M7 9l5-5l5 5M4 16v4h16v-4',
-  ajustes: 'M4 7h9M19 7h1M4 17h1M11 17h9M16 4.5a2.5 2.5 0 1 0 0 5a2.5 2.5 0 0 0 0-5M8 14.5a2.5 2.5 0 1 0 0 5a2.5 2.5 0 0 0 0-5', volver: 'M15 4l-8 8l8 8', recargar: 'M20 11a8 8 0 1 0-2.3 6.7M20 4v7h-7' };
-const icono = (n, t = 24) => { const N = 'http://www.w3.org/2000/svg', s = document.createElementNS(N, 'svg'), p = document.createElementNS(N, 'path');
-  for (const [k, x] of Object.entries({ viewBox: '0 0 24 24', width: t, height: t, fill: 'none', stroke: 'currentColor', 'stroke-width': 2, 'stroke-linecap': 'round', 'stroke-linejoin': 'round', 'aria-hidden': 'true' })) s.setAttribute(k, x); p.setAttribute('d', ICONOS[n]); s.append(p); return s; };
+// Íconos Material (Google, licencia Apache 2.0): los mismos de la app de Android.
+const ICONOS = {"verified_user":"M12 1 3 5v6c0 5.55 3.84 10.74 9 12 5.16-1.26 9-6.45 9-12V5l-9-4zm-2 16-4-4 1.41-1.41L10 14.17l6.59-6.59L18 9l-8 8z","sync":"M12 4V1L8 5l4 4V6c3.31 0 6 2.69 6 6 0 1.01-.25 1.97-.7 2.8l1.46 1.46A7.93 7.93 0 0 0 20 12c0-4.42-3.58-8-8-8zm0 14c-3.31 0-6-2.69-6-6 0-1.01.25-1.97.7-2.8L5.24 7.74A7.93 7.93 0 0 0 4 12c0 4.42 3.58 8 8 8v3l4-4-4-4v3z","dashboard":"M3 13h8V3H3v10zm0 8h8v-6H3v6zm10 0h8V11h-8v10zm0-18v6h8V3h-8z","pending_actions":"M17 12c-2.76 0-5 2.24-5 5s2.24 5 5 5 5-2.24 5-5-2.24-5-5-5zm1.65 7.35L16.5 17.2V14h1v2.79l1.85 1.85-.7.71zM18 3h-3.18C14.4 1.84 13.3 1 12 1s-2.4.84-2.82 2H6c-1.1 0-2 .9-2 2v15c0 1.1.9 2 2 2h6.11a6.743 6.743 0 0 1-1.42-2H6V5h2v3h8V5h2v5.08c.71.1 1.38.31 2 .6V5c0-1.1-.9-2-2-2zm-6 2c-.55 0-1-.45-1-1s.45-1 1-1 1 .45 1 1-.45 1-1 1z","inventory_2":"M20 2H4c-1 0-2 .9-2 2v3.01c0 .72.43 1.34 1 1.69V20c0 1.1 1.1 2 2 2h14c.9 0 2-.9 2-2V8.7c.57-.35 1-.97 1-1.69V4c0-1.1-1-2-2-2zm-5 12H9v-2h6v2zm5-7H4V4h16v3z","fact_check":"M20 3H4c-1.1 0-2 .9-2 2v14c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V5c0-1.1-.9-2-2-2zM10 17H5v-2h5v2zm0-4H5v-2h5v2zm0-4H5V7h5v2zm4.82 6L12 12.16l1.41-1.41 1.41 1.42L17.99 9l1.42 1.42L14.82 15z","insights":"M21 8c-1.45 0-2.26 1.44-1.93 2.51l-3.55 3.56c-.3-.09-.74-.09-1.04 0l-2.55-2.55C12.27 10.45 11.46 9 10 9c-1.45 0-2.27 1.44-1.93 2.52l-4.56 4.55C2.44 15.74 1 16.55 1 18c0 1.1.9 2 2 2 1.45 0 2.26-1.44 1.93-2.51l4.55-4.56c.3.09.74.09 1.04 0l2.55 2.55C12.73 16.55 13.54 18 15 18c1.45 0 2.27-1.44 1.93-2.52l3.56-3.55c1.07.33 2.51-.48 2.51-1.93 0-1.1-.9-2-2-2z m15 9 .94-2.07L18 6l-2.06-.93L15 3l-.92 2.07L12 6l2.08.93zM3.5 11 4 9l2-.5L4 8l-.5-2L3 8l-2 .5L3 9z","settings":"M19.14 12.94c.04-.3.06-.61.06-.94 0-.32-.02-.64-.07-.94l2.03-1.58a.49.49 0 0 0 .12-.61l-1.92-3.32a.488.488 0 0 0-.59-.22l-2.39.96c-.5-.38-1.03-.7-1.62-.94l-.36-2.54a.484.484 0 0 0-.48-.41h-3.84c-.24 0-.43.17-.47.41l-.36 2.54c-.59.24-1.13.57-1.62.94l-2.39-.96c-.22-.08-.47 0-.59.22L2.74 8.87c-.12.21-.08.47.12.61l2.03 1.58c-.05.3-.09.63-.09.94s.02.64.07.94l-2.03 1.58a.49.49 0 0 0-.12.61l1.92 3.32c.12.22.37.29.59.22l2.39-.96c.5.38 1.03.7 1.62.94l.36 2.54c.05.24.24.41.48.41h3.84c.24 0 .44-.17.47-.41l.36-2.54c.59-.24 1.13-.56 1.62-.94l2.39.96c.22.08.47 0 .59-.22l1.92-3.32c.12-.22.07-.47-.12-.61l-2.01-1.58zM12 15.6c-1.98 0-3.6-1.62-3.6-3.6s1.62-3.6 3.6-3.6 3.6 1.62 3.6 3.6-1.62 3.6-3.6 3.6z","chevron_right":"M10 6 8.59 7.41 13.17 12l-4.58 4.59L10 18l6-6z","arrow_back":"M20 11H7.83l5.59-5.59L12 4l-8 8 8 8 1.41-1.41L7.83 13H20v-2z","search":"M15.5 14h-.79l-.28-.27A6.471 6.471 0 0 0 16 9.5 6.5 6.5 0 1 0 9.5 16c1.61 0 3.09-.59 4.23-1.57l.27.28v.79l5 4.99L20.49 19l-4.99-5zm-6 0C7.01 14 5 11.99 5 9.5S7.01 5 9.5 5 14 7.01 14 9.5 11.99 14 9.5 14z","timer":"M9 1h6v2H9zm10.03 6.39 1.42-1.42c-.43-.51-.9-.99-1.41-1.41l-1.42 1.42A8.962 8.962 0 0 0 12 4a9 9 0 0 0-9 9c0 4.97 4.02 9 9 9a8.994 8.994 0 0 0 7.03-14.61zM13 14h-2V8h2v6z","local_fire_department":"m12 12.9-2.13 2.09c-.56.56-.87 1.29-.87 2.07C9 18.68 10.35 20 12 20s3-1.32 3-2.94c0-.78-.31-1.52-.87-2.07L12 12.9z m16 6-.44.55C14.38 8.02 12 7.19 12 5.3V2S4 6 4 13c0 2.92 1.56 5.47 3.89 6.86-.56-.79-.89-1.76-.89-2.8 0-1.32.52-2.56 1.47-3.5L12 10.1l3.53 3.47c.95.93 1.47 2.17 1.47 3.5 0 1.02-.31 1.96-.85 2.75 1.89-1.15 3.29-3.06 3.71-5.3.66-3.55-1.07-6.9-3.86-8.52z","precision_manufacturing":"m19.93 8.21-3.6 1.68L14 7.7V6.3l2.33-2.19 3.6 1.68c.38.18.82.01 1-.36.18-.38.01-.82-.36-1L16.65 2.6a.993.993 0 0 0-1.13.2l-1.74 1.6A.975.975 0 0 0 13 4c-.55 0-1 .45-1 1v1H8.82C8.34 4.65 6.98 3.73 5.4 4.07c-1.16.25-2.15 1.25-2.36 2.43-.22 1.32.46 2.47 1.48 3.08L7.08 18H4v3h13v-3h-3.62L8.41 8.77c.17-.24.31-.49.41-.77H12v1c0 .55.45 1 1 1 .32 0 .6-.16.78-.4l1.74 1.6c.3.3.75.38 1.13.2l3.92-1.83c.38-.18.54-.62.36-1a.753.753 0 0 0-1-.36zM6 8c-.55 0-1-.45-1-1s.45-1 1-1 1 .45 1 1-.45 1-1 1z","help_outline":"M11 18h2v-2h-2v2zm1-16C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm0 18c-4.41 0-8-3.59-8-8s3.59-8 8-8 8 3.59 8 8-3.59 8-8 8zm0-14c-2.21 0-4 1.79-4 4h2c0-1.1.9-2 2-2s2 .9 2 2c0 2-3 1.75-3 5h2c0-2.25 3-2.5 3-5 0-2.21-1.79-4-4-4z","block":"M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zM4 12c0-4.42 3.58-8 8-8 1.85 0 3.55.63 4.9 1.69L5.69 16.9A7.902 7.902 0 0 1 4 12zm8 8c-1.85 0-3.55-.63-4.9-1.69L18.31 7.1A7.902 7.902 0 0 1 20 12c0 4.42-3.58 8-8 8z","today":"M19 3h-1V1h-2v2H8V1H6v2H5c-1.11 0-1.99.9-1.99 2L3 19a2 2 0 0 0 2 2h14c1.1 0 2-.9 2-2V5c0-1.1-.9-2-2-2zm0 16H5V8h14v11zM7 10h5v5H7z","notifications_active":"M7.58 4.08 6.15 2.65C3.75 4.48 2.17 7.3 2.03 10.5h2a8.445 8.445 0 0 1 3.55-6.42zm12.39 6.42h2c-.15-3.2-1.73-6.02-4.12-7.85l-1.42 1.43a8.495 8.495 0 0 1 3.54 6.42zM18 11c0-3.07-1.64-5.64-4.5-6.32V4c0-.83-.67-1.5-1.5-1.5s-1.5.67-1.5 1.5v.68C7.63 5.36 6 7.92 6 11v5l-2 2v1h16v-1l-2-2v-5zm-6 11c.14 0 .27-.01.4-.04.65-.14 1.18-.58 1.44-1.18.1-.24.15-.5.15-.78h-4c.01 1.1.9 2 2.01 2z","notifications_none":"M12 22c1.1 0 2-.9 2-2h-4c0 1.1.9 2 2 2zm6-6v-5c0-3.07-1.63-5.64-4.5-6.32V4c0-.83-.67-1.5-1.5-1.5s-1.5.67-1.5 1.5v.68C7.64 5.36 6 7.92 6 11v5l-2 2v1h16v-1l-2-2zm-2 1H8v-6c0-2.48 1.51-4.5 4-4.5s4 2.02 4 4.5v6z","report_problem":"M1 21h22L12 2 1 21zm12-3h-2v-2h2v2zm0-4h-2v-4h2v4z","verified":"m23 12-2.44-2.79.34-3.69-3.61-.82-1.89-3.2L12 2.96 8.6 1.5 6.71 4.69 3.1 5.5l.34 3.7L1 12l2.44 2.79-.34 3.7 3.61.82L8.6 22.5l3.4-1.47 3.4 1.46 1.89-3.19 3.61-.82-.34-3.69L23 12zm-12.91 4.72-3.8-3.81 1.48-1.48 2.32 2.33 5.85-5.87 1.48 1.48-7.33 7.35z","assignment":"M19 3h-4.18C14.4 1.84 13.3 1 12 1c-1.3 0-2.4.84-2.82 2H5c-1.1 0-2 .9-2 2v14c0 1.1.9 2 2 2h14c1.1 0 2-.9 2-2V5c0-1.1-.9-2-2-2zm-7 0c.55 0 1 .45 1 1s-.45 1-1 1-1-.45-1-1 .45-1 1-1zm2 14H7v-2h7v2zm3-4H7v-2h10v2zm0-4H7V7h10v2z","check_circle":"M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm-2 15-5-5 1.41-1.41L10 14.17l7.59-7.59L19 8l-9 9z","expand_less":"m12 8-6 6 1.41 1.41L12 10.83l4.59 4.58L18 14z","expand_more":"M16.59 8.59 12 13.17 7.41 8.59 6 10l6 6 6-6z","event":"M17 12h-5v5h5v-5zM16 1v2H8V1H6v2H5c-1.11 0-1.99.9-1.99 2L3 19a2 2 0 0 0 2 2h14c1.1 0 2-.9 2-2V5c0-1.1-.9-2-2-2h-1V1h-2zm3 18H5V8h14v11z","history":"M13 3a9 9 0 0 0-9 9H1l3.89 3.89.07.14L9 12H6c0-3.87 3.13-7 7-7s7 3.13 7 7-3.13 7-7 7c-1.93 0-3.68-.79-4.94-2.06l-1.42 1.42A8.954 8.954 0 0 0 13 21a9 9 0 0 0 0-18zm-1 5v5l4.28 2.54.72-1.21-3.5-2.08V8H12z","photo_library":"M22 16V4c0-1.1-.9-2-2-2H8c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h12c1.1 0 2-.9 2-2zm-11-4 2.03 2.71L16 11l4 5H8l3-4zM2 6v14c0 1.1.9 2 2 2h14v-2H4V6H2z","badge":"M20 7h-5V4c0-1.1-.9-2-2-2h-2c-1.1 0-2 .9-2 2v3H4c-1.1 0-2 .9-2 2v11c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V9c0-1.1-.9-2-2-2zM9 12c.83 0 1.5.67 1.5 1.5S9.83 15 9 15s-1.5-.67-1.5-1.5S8.17 12 9 12zm3 6H6v-.75c0-1 2-1.5 3-1.5s3 .5 3 1.5V18zm1-9h-2V4h2v5zm5 7.5h-4V15h4v1.5zm0-3h-4V12h4v1.5z","palette":"M12 2C6.49 2 2 6.49 2 12s4.49 10 10 10a2.5 2.5 0 0 0 2.5-2.5c0-.61-.23-1.2-.64-1.67a.528.528 0 0 1-.13-.33c0-.28.22-.5.5-.5H16c3.31 0 6-2.69 6-6 0-4.96-4.49-9-10-9zm5.5 11c-.83 0-1.5-.67-1.5-1.5s.67-1.5 1.5-1.5 1.5.67 1.5 1.5-.67 1.5-1.5 1.5zm-3-4c-.83 0-1.5-.67-1.5-1.5S13.67 6 14.5 6s1.5.67 1.5 1.5S15.33 9 14.5 9zM5 11.5c0-.83.67-1.5 1.5-1.5s1.5.67 1.5 1.5S7.33 13 6.5 13 5 12.33 5 11.5zm6-4c0 .83-.67 1.5-1.5 1.5S8 8.33 8 7.5 8.67 6 9.5 6s1.5.67 1.5 1.5z","ios_share":"m16 5-1.42 1.42-1.59-1.59V16h-1.98V4.83L9.42 6.42 8 5l4-4 4 4zm4 5v11c0 1.1-.9 2-2 2H6a2 2 0 0 1-2-2V10c0-1.11.89-2 2-2h3v2H6v11h12V10h-3V8h3a2 2 0 0 1 2 2z","logout":"m17 7-1.41 1.41L18.17 11H8v2h10.17l-2.58 2.58L17 17l5-5zM4 5h8V3H4c-1.1 0-2 .9-2 2v14c0 1.1.9 2 2 2h8v-2H4V5z","save":"M17 3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14c1.1 0 2-.9 2-2V7l-4-4zm-5 16c-1.66 0-3-1.34-3-3s1.34-3 3-3 3 1.34 3 3-1.34 3-3 3zm3-10H5V5h10v4z","comment":"M21.99 4c0-1.1-.89-2-1.99-2H4c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h14l4 4-.01-18zM18 14H6v-2h12v2zm0-3H6V9h12v2zm0-3H6V6h12v2z","schedule":"M11.99 2C6.47 2 2 6.48 2 12s4.47 10 9.99 10C17.52 22 22 17.52 22 12S17.52 2 11.99 2zM12 20c-4.42 0-8-3.58-8-8s3.58-8 8-8 8 3.58 8 8-3.58 8-8 8z M12.5 7H11v6l5.25 3.15.75-1.23-4.5-2.67z","cloud_sync":"M21.5 14.98c-.02 0-.03 0-.05.01A3.49 3.49 0 0 0 18 12c-1.4 0-2.6.83-3.16 2.02A2.988 2.988 0 0 0 12 17c0 1.66 1.34 3 3 3l6.5-.02a2.5 2.5 0 0 0 0-5zM10 4.26v2.09C7.67 7.18 6 9.39 6 12c0 1.77.78 3.34 2 4.44V14h2v6H4v-2h2.73A7.942 7.942 0 0 1 4 12c0-3.73 2.55-6.85 6-7.74zM20 6h-2.73a7.98 7.98 0 0 1 2.66 5h-2.02c-.23-1.36-.93-2.55-1.91-3.44V10h-2V4h6v2z","cloud_off":"M19.35 10.04A7.49 7.49 0 0 0 12 4c-1.48 0-2.85.43-4.01 1.17l1.46 1.46a5.497 5.497 0 0 1 8.05 4.87v.5H19c1.66 0 3 1.34 3 3 0 1.13-.64 2.11-1.56 2.62l1.45 1.45C23.16 18.16 24 16.68 24 15c0-2.64-2.05-4.78-4.65-4.96zM3 5.27l2.75 2.74C2.56 8.15 0 10.77 0 14c0 3.31 2.69 6 6 6h11.73l2 2L21 20.73 4.27 4 3 5.27zM7.73 10l8 8H6c-2.21 0-4-1.79-4-4s1.79-4 4-4h1.73z","photo_camera":"M9 2 7.17 4H4c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V6c0-1.1-.9-2-2-2h-3.17L15 2H9zm3 15c-2.76 0-5-2.24-5-5s2.24-5 5-5 5 2.24 5 5-2.24 5-5 5zM8.8 12.0a3.2 3.2 0 1 0 6.4 0a3.2 3.2 0 1 0-6.4 0","close":"M19 6.41 17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z","send":"M2.01 21 23 12 2.01 3 2 10l15 2-15 2z","percent":"M7.5 11C9.43 11 11 9.43 11 7.5S9.43 4 7.5 4 4 5.57 4 7.5 5.57 11 7.5 11zm0-5C8.33 6 9 6.67 9 7.5S8.33 9 7.5 9 6 8.33 6 7.5 6.67 6 7.5 6zM4.002 18.583 18.59 3.996l1.414 1.414L5.417 19.997zM16.5 13c-1.93 0-3.5 1.57-3.5 3.5s1.57 3.5 3.5 3.5 3.5-1.57 3.5-3.5-1.57-3.5-3.5-3.5zm0 5c-.83 0-1.5-.67-1.5-1.5s.67-1.5 1.5-1.5 1.5.67 1.5 1.5-.67 1.5-1.5 1.5z","edit_note":"M3 10h11v2H3v-2zm0-2h11V6H3v2zm0 8h7v-2H3v2zm15.01-3.13.71-.71a.996.996 0 0 1 1.41 0l.71.71c.39.39.39 1.02 0 1.41l-.71.71-2.12-2.12zm-.71.71-5.3 5.3V21h2.12l5.3-5.3-2.12-2.12z","info":"M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm1 15h-2v-6h2v6zm0-8h-2V7h2v2z","outbox":"M19 3H4.99c-1.11 0-1.98.9-1.98 2L3 19c0 1.1.88 2 1.99 2H19c1.1 0 2-.9 2-2V5c0-1.1-.9-2-2-2zm0 12h-4c0 1.66-1.35 3-3 3s-3-1.34-3-3H4.99V5H19v10zM8 11h2v3h4v-3h2l-4-4-4 4z","install_mobile":"M17 18H7V6h7V1H7c-1.1 0-2 .9-2 2v18c0 1.1.9 2 2 2h10c1.1 0 2-.9 2-2v-5h-2v2z m18 14 5-5-1.41-1.41L19 10.17V3h-2v7.17l-2.59-2.58L13 9z"};
+const icono = (n, t = 24, c) => { const N = 'http://www.w3.org/2000/svg', s = document.createElementNS(N, 'svg'), p = document.createElementNS(N, 'path');
+  for (const [k, x] of Object.entries({ viewBox: '0 0 24 24', width: t, height: t, fill: 'currentColor', 'aria-hidden': 'true', class: 'ic ' + (c || '') })) s.setAttribute(k, x); p.setAttribute('d', ICONOS[n]); s.append(p); return s; };
 const norm = s => String(s == null ? '' : s).normalize('NFD').replace(/[\u0300-\u036f]/g, '').toUpperCase().replace(/[^A-Z0-9]+/g, ' ').trim();
 const dos = n => String(n).padStart(2, '0');
 const lima = (t = Date.now()) => { const d = new Date(t - 5 * 3600e3); return { f: `${d.getUTCFullYear()}-${dos(d.getUTCMonth() + 1)}-${dos(d.getUTCDate())}`, h: `${dos(d.getUTCHours())}:${dos(d.getUTCMinutes())}` }; };
@@ -46,11 +46,12 @@ const borrarK = async k => (await abrirBD) ? bd('readwrite', s => s.delete(k)) :
 
 /* ---------- áreas (catálogo de la app) ---------- */
 const CAT = { ACABADOS: 'F', ACABADO: 'F', 'ACABADOS FUNDICION': 'F', 'ACABADO FUNDICION': 'F', MODELERIA: 'F', MONTAJE: 'M', MAESTRANZA: 'M', MESTRANZA: 'M', TORNERIA: 'M', MECANIZADO: 'M', TERCEROS: 'T', ALMACEN: 'T' };
+const ICS = { F: 'local_fire_department', M: 'precision_manufacturing', S: 'help_outline', T: 'block' };
 const NOM = { F: 'Fundición', M: 'Metalmecánica', S: 'Sin clasificar', T: 'Terceros y Almacén' };
 const sector = p => { const n = norm(String(p || '').split(':')[0]); return CAT[n] || (n.startsWith('TERCEROS ') ? 'T' : 'S'); };
 
 /* ---------- estado ---------- */
-const E = { acc: null, insp: '', raw: null, cola: [], vista: 'pend', sel: null, area: '', q: '', filtro: 'todas', sync: 'inicial', ok: null, prelim: null, err: '', ins: '', aviso: '' };
+const E = { acc: null, insp: '', raw: null, cola: [], vista: 'inicio', area: '', q: '', qp: '', filtro: 'todas', periodo: 'mes', cerrados: new Set(), tema: '', sync: 'inicial', ok: null, prelim: null, err: '', ins: '', aviso: '' };
 const v = (f, c) => { const i = E.raw.campos[c]; return i == null ? '' : String(f.v[i] == null ? '' : f.v[i]).trim(); };
 const estadoDe = f => { const c = E.raw.config, e = norm(v(f, 'ESTADO')); return c.estadosPendientes.map(norm).includes(e) ? 'pend' : e === norm(c.estadoObservado) ? 'obs' : e === norm(c.estadoLiberado) ? 'lib' : 'otro'; };
 const desde = f => {
@@ -187,35 +188,88 @@ function textoEstado() {
   if (E.ok && E.sync === 'ok') return ['ok', 'Actualizado a las ' + lima(E.ok).h];
   return ['act', E.raw ? 'Datos guardados · actualizando…' : 'Descargando las solicitudes…'];
 }
-const barraEstado = () => { const [c, t] = textoEstado(); return h('div', { class: 'estado', id: 'estado', role: 'status' }, h('span', { class: 'punto ' + c }), h('span', {}, t)); };
-const pintarEstado = () => { const e = document.getElementById('estado'); if (e) e.replaceWith(barraEstado()); };
+const barraEstado = () => { const [c, t] = textoEstado(); return h('div', { class: 'estado ' + c, id: 'estado', role: 'status' }, icono(c === 'ok' ? 'check_circle' : c === 'mal' ? 'cloud_off' : 'cloud_sync', 17), h('span', {}, t)); };
+const pintarEstado = () => { const e = document.getElementById('estado'); if (e) e.replaceWith(barraEstado()); const g = document.getElementById('recargar'); if (g) g.className = E.sync === 'act' ? 'gira' : ''; };
 
+const DIAS = ['domingo', 'lunes', 'martes', 'miércoles', 'jueves', 'viernes', 'sábado'], MESES = ['enero', 'febrero', 'marzo', 'abril', 'mayo', 'junio', 'julio', 'agosto', 'setiembre', 'octubre', 'noviembre', 'diciembre'];
+const enLima = t => new Date(t - 5 * 3600e3), miles = n => String(n).replace(/(?<=\d)(?=(\d{3})+$)/g, '\u00a0');
+const seccion = t => h('h2', { class: 'sec' }, t);
+const verDetalle = f => abrir(() => detalle(f.k));
+const chipEstado = f => { const es = estadoDe(f), o = opDe(f); return h('span', { class: 'chip ' + (o ? 'pend' : es) }, icono(o ? 'cloud_sync' : { pend: 'pending_actions', lib: 'verified', obs: 'report_problem', otro: 'help_outline' }[es], 15), o ? (o.estado !== 'envio' ? 'A medias' : 'Enviando…') : v(f, 'ESTADO') || 'Pendiente'); };
+const pendientes = () => E.raw.filas.filter(f => estadoDe(f) === 'pend' && !(opDe(f) && opDe(f).estado === 'envio')).map(f => [f, desde(f)]).sort((a, b) => (a[1] || Infinity) - (b[1] || Infinity));
+const tono = t => t && Date.now() - t >= 86400000 ? 'r' : '';
+const avisoEnvios = () => { const l = abiertas(); if (!l.length) return null; const mal = l.some(o => o.estado === 'parcial' || o.estado === 'rechazada' || o.fotoError);
+  return h('button', { class: 'envios' + (mal ? ' mal' : ''), id: 'envios', onclick: verEnvios }, icono(mal ? 'report_problem' : 'cloud_sync', 20), h('span', {}, mal ? 'Un envío necesita su revisión' : l.length === 1 ? '1 envío en curso' : `${l.length} envíos en curso`), icono('chevron_right', 20)); };
+const verEnvios = () => abrir(() => ({ t: 'Envíos', c: vistaEnvios() }));
+const irLib = (filtro, area) => { E.filtro = filtro; E.area = area || ''; E.q = ''; E.vista = 'lib'; pintar(true); scrollTo(0, 0); };
+/** Fila de solicitud con el estilo de Liberaciones. */
 function carta(f) {
-  const es = estadoDe(f), o = opDe(f), t = desde(f), ms = t ? Date.now() - t : null, tarde = ms >= 86400000;
-  const der = o ? h('span', { class: 'txA' }, o.estado !== 'envio' ? 'A medias' : 'Enviando…') : es === 'pend' ? h('span', { class: tarde ? 'txR' : 'txA' }, ms == null ? 'sin fecha' : duracion(ms)) : h('span', { class: es === 'lib' ? 'txV' : es === 'obs' ? 'txR' : '' }, v(f, 'ESTADO'));
-  return h('button', { class: 'carta ' + (es === 'pend' ? (tarde ? 'r' : '') : es === 'lib' ? 'v' : es === 'obs' ? 'o' : 'n'), onclick: () => abrir(() => detalle(f.k)) },
-    h('div', { class: 't' }, h('span', {}, `OT ${v(f, 'OT') || '—'} · COD ${v(f, 'CODIGO') || '—'}`), der),
+  const es = estadoDe(f);
+  return h('button', { class: 'carta ' + (es === 'pend' ? tono(desde(f)) : es === 'lib' ? 'v' : es === 'obs' ? 'o' : 'n'), onclick: () => verDetalle(f) },
+    h('div', { class: 't' }, icono(ICS[sector(v(f, 'PROCESO'))], 19, 'azul'), h('span', { class: 'g' }, `OT ${v(f, 'OT') || '—'} · `, h('span', { class: 'nb' }, `COD ${v(f, 'CODIGO') || '—'}`)), chipEstado(f)),
     h('div', { class: 'd' }, v(f, 'DESCRIPCION')),
-    h('div', { class: 's' }, [v(f, 'PROCESO'), 'Cant. ' + (v(f, 'CANT') || '—'), `Solicitado ${v(f, 'FECHA')} ${v(f, 'HORA_SOL')}`].filter(Boolean).join(' · ')));
+    h('div', { class: 'datos' }, h('span', {}, icono('inventory_2', 15), 'Cant. ' + (v(f, 'CANT') || '—')), v(f, 'PROCESO') && h('span', {}, icono('settings', 15), v(f, 'PROCESO')), v(f, 'FECHA') && h('span', {}, icono('event', 15), v(f, 'FECHA')), v(f, 'LIB_POR') && h('span', {}, icono('badge', 15), v(f, 'LIB_POR'))));
+}
+/** Fila compacta con el recuadro de cantidad (Pendientes). */
+const filaPend = ([f, t]) => h('button', { class: 'fila ' + tono(t), onclick: () => verDetalle(f) }, h('div', { class: 'g' }, h('div', { class: 'ot' }, h('small', {}, v(f, 'OT') || '—'), ' ', v(f, 'CODIGO') || '—'), h('div', { class: 'd' }, v(f, 'DESCRIPCION')), h('div', { class: 's' }, [v(f, 'UBICACION'), v(f, 'PROCESO'), v(f, 'SOLICITADO_POR'), `${v(f, 'FECHA')} ${v(f, 'HORA_SOL')}`.trim()].filter(Boolean).join(' · '))),
+  opDe(f) ? chipEstado(f) : h('div', { class: 'cant' }, h('b', {}, v(f, 'CANT') || '—'), 'CANT'));
+function vistaInicio() {
+  const p = pendientes(), n = {}, d = enLima(Date.now()); p.forEach(([f]) => { const s = sector(v(f, 'PROCESO')); n[s] = (n[s] || 0) + 1; });
+  const urg = p.filter(x => tono(x[1])).length, todas = E.raw.filas, cuenta = e => todas.filter(f => estadoDe(f) === e).length;
+  const cifra = (ic, c, val, tx, ir) => h(ir ? 'button' : 'div', { class: 'cifra', onclick: ir || null }, icono(ic, 21, c), h('b', {}, miles(val)), h('span', {}, tx));
+  const acceso = (ic, tx, val, ir) => h('button', { class: 'acceso', onclick: ir }, h('span', { class: 'cuadro' }, icono(ic, 21)), h('span', { class: 'g' }, tx), h('b', {}, miles(val)), icono('chevron_right', 22));
+  const dia = DIAS[d.getUTCDay()], sec = {}; todas.forEach(f => { const s = sector(v(f, 'PROCESO')); sec[s] = (sec[s] || 0) + 1; });
+  return [h('h2', { class: 'fecha' }, `${dia[0].toUpperCase()}${dia.slice(1)} ${d.getUTCDate()} de ${MESES[d.getUTCMonth()]}`), barraEstado(), avisoEnvios(),
+    h('button', { class: 'heroe', onclick: () => { E.vista = 'pend'; E.area = ''; pintar(true); scrollTo(0, 0); } }, h('div', { class: 'h1' }, h('b', { class: p.length ? '' : 'cero' }, p.length), h('div', { class: 'g' }, h('strong', {}, p.length === 1 ? 'pendiente de liberación' : 'pendientes de liberación'), E.sync !== 'ok' && h('small', {}, 'por confirmar con el Excel')), icono('chevron_right', 28)),
+      h('div', { class: 'pild' }, urg > 0 && h('span', { class: 'urg' }, icono('timer', 15), `${urg} con 24 h o más`), ['F', 'M', 'S', 'T'].filter(s => n[s]).map(s => h('span', {}, icono(ICS[s], 15), `${NOM[s]} ${n[s]}`)), !p.length && h('span', {}, icono('check_circle', 15), 'Sin piezas en espera'))),
+    h('div', { class: 'tres' }, cifra('today', 'verde', (E.raw.resumen || {}).liberacionesHoy || 0, 'Liberadas hoy'), cifra('notifications_active', 'celeste', todas.filter(f => f.nuevo).length, 'Nuevas 24 h', () => irLib('nuevas')), cifra('report_problem', 'rojo', cuenta('obs'), 'Observadas', () => irLib('obs'))),
+    p.length > 0 && [seccion('Las que más esperan'), p.slice(0, 3).map(([f, t]) => h('button', { class: 'carta ' + tono(t), onclick: () => verDetalle(f) }, h('div', { class: 't' }, h('div', { class: 'g' }, h('div', {}, `OT ${v(f, 'OT') || '—'} · `, h('span', { class: 'nb' }, `COD ${v(f, 'CODIGO') || '—'}`)), h('div', { class: 'd una' }, v(f, 'DESCRIPCION'))), h('span', { class: tono(t) ? 'txR' : 'txA' }, t ? duracion(Date.now() - t) : 'sin fecha'))))],
+    seccion('Consultar'), acceso('assignment', 'Todas las solicitudes', todas.length, () => irLib('todas')), acceso('verified', 'Liberadas', cuenta('lib'), () => irLib('lib')), ['F', 'M', 'S', 'T'].filter(s => sec[s]).map(s => acceso(ICS[s], s === 'M' ? 'Metalmecánica / Maestranza' : NOM[s], sec[s], () => irLib('todas', s)))];
+}
+const chipsArea = (n, total) => h('div', { class: 'chips' }, h('button', { class: E.area ? '' : 'on', onclick: () => { E.area = ''; pintar(true); } }, total == null ? 'Todas las áreas' : `Todas · ${total}`), ['F', 'M', 'S', 'T'].filter(s => n[s]).map(s => h('button', { class: E.area === s ? 'on' : '', onclick: () => { E.area = s; pintar(true); } }, icono(ICS[s], 16), total == null ? NOM[s] : `${NOM[s]} · ${n[s]}`)));
+const buscador = (id, clave, tx, re) => h('div', { class: 'busca' }, icono('search', 22), h('input', { type: 'search', id, placeholder: tx, value: E[clave], 'aria-label': 'Buscar', oninput: e => { E[clave] = e.target.value; re(); } }));
+const coincide = (f, q) => { const l = norm(q).split(' ').filter(Boolean); if (!l.length) return true; const t = norm(['OT', 'CODIGO', 'DESCRIPCION', 'CLIENTE', 'UBICACION', 'SOLICITADO_POR', 'LIB_POR'].map(c => v(f, c)).join(' ')); return l.every(x => t.includes(x)); };
+function gruposPend() {
+  const l = pendientes().filter(([f]) => (!E.area || sector(v(f, 'PROCESO')) === E.area) && coincide(f, E.qp)), hoy = Math.floor((Date.now() - 5 * 3600e3) / 86400000), g = new Map();
+  l.forEach(x => { const k = x[1] ? Math.floor((x[1] - 5 * 3600e3) / 86400000) : null; if (!g.has(k)) g.set(k, []); g.get(k).push(x); });
+  const edad = k => k == null ? null : hoy - k, cn = f => l.filter(f).length, H = 3600e3, ms = x => x[1] ? Date.now() - x[1] : 0, dd = x => x[1] ? hoy - Math.floor((x[1] - 5 * H) / 86400000) : null;
+  const uno = (val, tx, c) => h('div', {}, h('b', { class: c }, val), tx); let antes = null;
+  return [h('div', { class: 'resumen' }, h('strong', {}, `${l.length} ${l.length === 1 ? 'PENDIENTE' : 'PENDIENTES'}`), h('div', {}, uno(cn(x => dd(x) != null && dd(x) <= 0), 'Hoy', 'verde'), uno(cn(x => dd(x) === 1), 'Ayer', 'ambar'), uno(cn(x => dd(x) > 1), 'Anteriores', 'naranja'), uno(cn(x => ms(x) > 48 * H), '> 48 h', 'naranja'), uno(cn(x => ms(x) > 72 * H), '> 72 h', 'rojo'))),
+    !l.length && h('div', { class: 'vacio' }, icono('check_circle', 46), h('div', {}, E.qp || E.area ? 'Ninguna pendiente coincide con el filtro.' : E.ok ? 'No hay solicitudes pendientes.' : 'Sin pendientes en los datos guardados. Falta confirmar con el servidor.')),
+    [...g].sort((a, b) => (a[0] == null) - (b[0] == null) || a[0] - b[0]).map(([k, x]) => { const e = edad(k), t = e == null ? 'Sin fecha en el Excel' : e <= 0 ? 'Hoy' : e === 1 ? 'Ayer' : 'Días anteriores', d = k == null ? null : new Date(k * 86400000), cerrado = E.cerrados.has(k), enc = t !== antes; antes = t;
+      return [enc && seccion(t), h('div', { class: 'grupo' }, h('button', { class: 'cab', 'aria-expanded': String(!cerrado), onclick: () => { cerrado ? E.cerrados.delete(k) : E.cerrados.add(k); pintar(true); } }, h('span', { class: 'bola' + (x.some(y => tono(y[1])) ? ' r' : '') }, x.length), h('span', { class: 'g' }, h('strong', {}, d ? `${DIAS[d.getUTCDay()].toUpperCase()} ${dos(d.getUTCDate())}/${dos(d.getUTCMonth() + 1)}/${d.getUTCFullYear()}` : 'SIN FECHA'), h('small', {}, `${x.length} pendiente${x.length > 1 ? 's' : ''}${x[0][1] ? ' · la más antigua: ' + duracion(Date.now() - x[0][1]) : ''}`)), icono(cerrado ? 'expand_more' : 'expand_less', 24)), !cerrado && x.map(filaPend))]; })];
 }
 function vistaPend() {
-  const todas = E.raw.filas.filter(f => estadoDe(f) === 'pend' && !(opDe(f) && opDe(f).estado === 'envio')).map(f => [f, desde(f)]).sort((a, b) => (a[1] || Infinity) - (b[1] || Infinity));
-  const n = {}; todas.forEach(([f]) => { const s = sector(v(f, 'PROCESO')); n[s] = (n[s] || 0) + 1; });
-  if (E.area && !n[E.area]) E.area = '';
-  const l = todas.filter(([f]) => !E.area || sector(v(f, 'PROCESO')) === E.area), urg = todas.filter(x => x[1] && Date.now() - x[1] >= 86400000).length;
-  return [h('div', { class: 'heroe' }, h('b', {}, todas.length), h('div', {}, h('strong', {}, todas.length === 1 ? 'pendiente de liberación' : 'pendientes de liberación'), urg ? h('div', {}, h('span', { class: 'urg' }, `${urg} con 24 h o más`)) : h('small', {}, todas.length ? 'Ninguna pasa de 24 h' : 'Todo al día'))),
-    Object.keys(n).length > 1 && h('div', { class: 'chips' }, h('button', { class: E.area ? '' : 'on', onclick: () => { E.area = ''; pintar(); } }, `Todas ${todas.length}`), ['F', 'M', 'S', 'T'].filter(s => n[s]).map(s => h('button', { class: E.area === s ? 'on' : '', onclick: () => { E.area = s; pintar(); } }, `${NOM[s]} ${n[s]}`))),
-    l.map(([f]) => carta(f)), !l.length && h('div', { class: 'vacio' }, E.ok ? 'No hay solicitudes pendientes.' : 'Sin pendientes en los datos guardados. Falta confirmar con el servidor.')];
+  const n = {}, l = pendientes(); l.forEach(([f]) => { const s = sector(v(f, 'PROCESO')); n[s] = (n[s] || 0) + 1; }); if (E.area && !n[E.area]) E.area = '';
+  const caja = h('div', {}, gruposPend()), re = () => caja.replaceChildren(...gruposPend().flat(9).filter(Boolean));
+  return [buscador('q', 'qp', 'Buscar OT, código, descripción, ubicación…', re), chipsArea(n, l.length), barraEstado(), avisoEnvios(), caja];
 }
-function listaBusqueda() {
-  const q = norm(E.q).split(' ').filter(Boolean);
-  const l = E.raw.filas.filter(f => (E.filtro === 'todas' || estadoDe(f) === E.filtro) && (!q.length || (t => q.every(x => t.includes(x)))(norm([v(f, 'OT'), v(f, 'CODIGO'), v(f, 'DESCRIPCION'), v(f, 'CLIENTE'), v(f, 'LIB_POR')].join(' '))))).reverse();
-  return [h('div', { class: 's', style: 'margin:2px 2px 8px;color:var(--sub);font-size:14px' }, `${l.length} solicitudes${l.length > 60 ? ' · se muestran las 60 más recientes' : ''}`), l.slice(0, 60).map(carta)];
+function listaLib() {
+  const l = E.raw.filas.filter(f => (E.filtro === 'todas' || (E.filtro === 'nuevas' ? f.nuevo : estadoDe(f) === E.filtro)) && (!E.area || sector(v(f, 'PROCESO')) === E.area) && coincide(f, E.q)).reverse();
+  return [h('div', { class: 'cuenta' }, h('strong', {}, `${miles(l.length)} resultados`), h('span', {}, l.length > 60 ? 'Las 60 más recientes' : 'Más recientes primero')), l.slice(0, 60).map(carta), !l.length && h('div', { class: 'vacio' }, 'Ninguna solicitud coincide.')];
 }
-function vistaBuscar() {
-  const caja = h('div', {}, listaBusqueda()); const re = () => caja.replaceChildren(...listaBusqueda().flat().filter(Boolean));
-  return [h('input', { type: 'search', id: 'q', placeholder: 'OT, código, descripción o inspector', value: E.q, 'aria-label': 'Buscar', oninput: e => { E.q = e.target.value; re(); } }),
-    h('div', { class: 'chips', style: 'padding-top:10px' }, [['todas', 'Todas'], ['pend', 'Pendientes'], ['lib', 'Liberadas'], ['obs', 'Observadas']].map(([k, t]) => h('button', { class: E.filtro === k ? 'on' : '', onclick: () => { E.filtro = k; pintar(); } }, t))), caja];
+function vistaLib() {
+  const caja = h('div', {}, listaLib()), re = () => caja.replaceChildren(...listaLib().flat(9).filter(Boolean));
+  return [buscador('q', 'q', 'Buscar OT, código, descripción, cliente…', re),
+    h('div', { class: 'chips' }, [['todas', 'Todas', 'assignment', ''], ['pend', 'Pendiente', 'pending_actions', 'ambar'], ['lib', 'Liberado', 'verified', 'verde'], ['obs', 'Observado', 'report_problem', 'rojo'], ['nuevas', 'Nuevas 24 h', 'notifications_active', 'celeste']].map(([k, t, i, c]) => h('button', { class: E.filtro === k ? 'on' : '', onclick: () => { E.filtro = k; pintar(true); } }, icono(i, 16, c), t))),
+    chipsArea({ F: 1, M: 1, S: 1, T: 1 }), caja];
+}
+/* Dashboard: mismas definiciones que el servidor (solicitudes con ID, período por fecha de solicitud), calculadas en el teléfono. */
+function indicadores(periodo) {
+  const l = lima(), dia = s => { const m = /^(\d{1,2})[/.\-](\d{1,2})(?:[/.\-](\d{2,4}))?$/.exec(s); if (!m) return ''; let a = Number(m[3] || E.raw.hoja.nombre); if (a < 100) a += 2000; return `${a}-${dos(m[2])}-${dos(m[1])}`; };
+  const des = periodo === 'mes' ? l.f.slice(0, 8) + '01' : periodo === 'sem' ? lima(Date.now() - 6 * 86400000).f : '';
+  const filas = E.raw.filas.filter(f => f.id && (!des || (x => x >= des && x <= l.f)(dia(v(f, 'FECHA'))))), n = { lib: 0, obs: 0, pend: 0, otro: 0 }, ins = {}, sec = {}, mes = {};
+  filas.forEach(f => { const e = estadoDe(f), s = sector(v(f, 'PROCESO')), m = dia(v(f, 'FECHA')).slice(0, 7); n[e]++; sec[s] = (sec[s] || 0) + 1; if (m) mes[m] = (mes[m] || 0) + 1; const i = v(f, 'LIB_POR'); if (i && (e === 'lib' || e === 'obs')) ins[i] = (ins[i] || 0) + 1; });
+  return { total: filas.length, ...n, ins, sec, mes, des, has: l.f };
+}
+function vistaDash() {
+  const k = indicadores(E.periodo), pc = x => k.total ? (Math.round(x / k.total * 1000) / 10 + ' %').replace('.', ',') : '—', f = s => s.split('-').reverse().join('/');
+  const barras = (o, nom) => { const l = Object.entries(o).sort(nom === 'mes' ? (a, b) => a[0] < b[0] ? -1 : 1 : (a, b) => b[1] - a[1]).slice(nom === 'mes' ? -12 : 0).slice(0, 12), M = Math.max(1, ...l.map(x => x[1])); return l.length ? l.map(([a, n]) => h('div', { class: 'barraH' }, h('span', {}, nom === 'mes' ? `${MESES[+a.slice(5) - 1].slice(0, 3)} ${a.slice(0, 4)}` : nom ? nom[a] : a), h('i', {}, h('u', { style: `width:${n / M * 100}%` })), h('b', {}, miles(n)))) : h('div', { class: 's' }, 'Sin datos en el período.'); };
+  const kpi = (ic, c, val, tx) => h('div', { class: 'kpi ' + c }, h('span', { class: 'cuadro' }, icono(ic, 20)), h('b', {}, val), h('span', {}, tx));
+  return [h('div', { class: 'chips' }, [['sem', 'Últimos 7 días'], ['mes', 'Este mes'], ['todo', 'Todo el registro']].map(([a, t]) => h('button', { class: E.periodo === a ? 'on' : '', onclick: () => { E.periodo = a; pintar(true); } }, t))), barraEstado(),
+    h('div', { class: 'heroe quieto' }, h('strong', {}, 'CONTROL DE CALIDAD · RESUMEN'), h('small', {}, k.des ? `Del ${f(k.des)} al ${f(k.has)} · por fecha de solicitud` : 'Todas las solicitudes del Excel'), h('div', { class: 'trio' }, [[miles(k.total), 'Solicitudes'], [pc(k.lib), 'Liberación'], [miles(k.pend), 'En espera']].map(([a, b]) => h('div', {}, h('b', {}, a), b)))),
+    h('div', { class: 'dosk' }, kpi('verified', 'verde', miles(k.lib), 'Liberadas'), kpi('report_problem', 'rojo', miles(k.obs), 'Observadas'), kpi('percent', 'verde', pc(k.lib), '% de liberación'), kpi('percent', 'rojo', pc(k.obs), '% de observación')),
+    seccion('Por inspector'), h('div', { class: 'panel' }, barras(k.ins)), seccion('Por área'), h('div', { class: 'panel' }, barras(k.sec, NOM)), E.periodo === 'todo' && [seccion('Solicitudes por mes'), h('div', { class: 'panel' }, barras(k.mes, 'mes'))]];
 }
 function vistaEnvios() {
   if (!E.cola.length) return [h('div', { class: 'vacio' }, 'Aquí verá las liberaciones que registre desde este teléfono.')];
@@ -228,26 +282,32 @@ function vistaEnvios() {
     o.estado === 'rechazada' && !o.recupera && h('button', { class: 'boton sec', onclick: async () => { if (!confirm(`¿Descartar esta liberación${o.fl.length + o.fo.length ? ' y sus fotografías' : ''}? No se registró en el Excel.`)) return; E.cola = E.cola.filter(x => x !== o); await guardarCola(); pintar(); } }, 'Descartar')));
 }
 function vistaAjustes() {
-  const l = E.raw ? E.raw.config.inspectores : [];
-  return [h('div', { class: 'panel' }, h('h2', {}, 'Inspector de este teléfono'), h('select', { 'aria-label': 'Inspector', onchange: e => { E.insp = e.target.value; guardar('insp', E.insp); } }, h('option', { value: '' }, 'Elegir…'), l.map(n => h('option', { value: n, selected: n === E.insp }, n)))),
-    h('div', { class: 'panel' }, h('h2', {}, 'Agregar a la pantalla de inicio'), h('div', {}, 'En Safari: botón Compartir → «Agregar a inicio». Así se abre como una app.')),
-    !DEMO && h('div', { class: 'panel' }, h('h2', {}, 'Dar acceso a un compañero'), h('div', {}, 'Crea un enlace que entra directo, sin escribir ningún código. Envíelo solo a esa persona: quien lo tenga puede registrar liberaciones.'),
-      h('button', { class: 'boton', id: 'compartir', onclick: async () => { const u = location.origin + location.pathname + '#c=' + codigoDe(E.acc);
-        try { if (navigator.share) await navigator.share({ title: 'COMESA QC', url: u }); else { await navigator.clipboard.writeText(u); brindis('Enlace copiado. Péguelo en el chat de su compañero.'); } }
-        catch (e) { if (e.name !== 'AbortError') prompt('Copie el enlace:', u); } } }, 'Compartir enlace de acceso')),
-    h('div', { class: 'panel' }, h('h2', {}, 'Acceso'), h('div', { class: 's' }, `Versión ${VERSION.slice(4)} · servidor ${(E.raw && (E.raw.backend || E.raw.version)) || '—'}`),
-      h('button', { class: 'boton sec', onclick: async () => { if (abiertas().length) return brindis('Hay liberaciones o fotografías sin terminar de enviar. Ciérrelas antes de salir.'); if (!confirm('¿Quitar el acceso y los datos guardados en este teléfono?')) return; for (const k of ['acc', 'datos', 'cola']) await borrarK(k); location.replace(location.pathname); } }, 'Cerrar sesión en este teléfono'))];
+  const l = E.raw ? E.raw.config.inspectores : [], ab = abiertas().length;
+  const linea = (ic, t, s, x) => h(x && x.onclick ? 'button' : 'div', { class: 'linea', ...(x || {}) }, icono(ic, 25, 'azul'), h('span', { class: 'g' }, h('strong', {}, t), h('small', {}, s)), x && x.onclick && icono('chevron_right', 22));
+  const grupo = (t, ...x) => h('div', { class: 'grupo aj' }, h('h2', { class: 'sec' }, t), x);
+  return [grupo('Trabajo', linea('outbox', 'Envíos de este teléfono', ab ? `${ab} sin terminar` : 'Liberaciones y fotos registradas desde aquí', { id: 'ir-envios', onclick: verEnvios })),
+    grupo('Preferencias', h('div', { class: 'linea' }, icono('badge', 25, 'azul'), h('span', { class: 'g' }, h('strong', {}, 'Inspector activo'), h('select', { 'aria-label': 'Inspector activo', onchange: e => { E.insp = e.target.value; guardar('insp', E.insp); } }, h('option', { value: '' }, 'Elegir…'), l.map(n => h('option', { value: n, selected: n === E.insp }, n))))),
+      h('div', { class: 'linea' }, icono('palette', 25, 'azul'), h('span', { class: 'g' }, h('strong', {}, 'Tema'), h('select', { 'aria-label': 'Tema', id: 'tema', onchange: e => { E.tema = e.target.value; guardar('tema', E.tema); tema(); } }, [['', 'Automático (el del teléfono)'], ['claro', 'Claro'], ['oscuro', 'Oscuro']].map(([a, b]) => h('option', { value: a, selected: a === E.tema }, b)))))),
+    grupo('Notificaciones', linea('notifications_none', 'Avisos de solicitudes nuevas', 'Todavía no disponibles en la web')),
+    grupo('Acceso', !DEMO && linea('ios_share', 'Compartir enlace de acceso', 'Entra directo, sin código. Envíelo solo a esa persona: quien lo tenga puede registrar liberaciones.', { id: 'compartir', onclick: async () => { const u = location.origin + location.pathname + '#c=' + codigoDe(E.acc);
+        try { if (navigator.share) await navigator.share({ title: 'COMESA QC', url: u }); else { await navigator.clipboard.writeText(u); brindis('Enlace copiado. Péguelo en el chat de su compañero.'); } } catch (e) { if (e.name !== 'AbortError') prompt('Copie el enlace:', u); } } }),
+      linea('install_mobile', 'Agregar a la pantalla de inicio', 'En Safari: Compartir → «Agregar a inicio». Se abre como una app.'),
+      linea('logout', 'Cerrar sesión en este teléfono', 'Quita el acceso y los datos guardados aquí', { onclick: async () => { if (abiertas().length) return brindis('Hay liberaciones o fotografías sin terminar de enviar. Ciérrelas antes de salir.'); if (!confirm('¿Quitar el acceso y los datos guardados en este teléfono?')) return; for (const k of ['acc', 'datos', 'cola']) await borrarK(k); location.replace(location.pathname); } })),
+    h('div', { class: 'pie' }, `COMESA QUALITY CONTROL · web ${VERSION.slice(4)} · servidor ${(E.raw && (E.raw.backend || E.raw.version)) || '—'}`)];
 }
 function detalle(k) {
   const f = E.raw.filas.find(x => x.k === k); if (!f) return { t: 'Solicitud', c: [h('div', { class: 'vacio' }, 'Esta solicitud ya no está en el Excel.')] };
   const o = opDe(f), nombres = E.raw.columnas || [], cal = ['CANT_LIB', 'CANT_OBS', 'ESTADO', 'FECHA_LIB', 'HORA_LIB', 'LIB_POR', 'OBS', 'PESO_LIB'];
-  const filas = l => h('dl', {}, l.map(c => { const x = String(f.v[c.indice] == null ? '' : f.v[c.indice]).trim(); return x && [h('dt', {}, c.nombre), h('dd', {}, x)]; }));
   const puede = E.raw.escrituraHabilitada && f.id && f.lista && !o, caja = h('div', { class: 'fotos' });
   const falta = !E.raw.escrituraHabilitada ? 'La escritura está bloqueada: el Excel cambió de columnas.' : !f.id || !f.lista ? 'Faltan datos de PCP en esta solicitud; todavía no se puede liberar.' : o ? (o.estado !== 'envio' ? 'La liberación quedó a medias. Ábrala en «Envíos» para completarla.' : 'Hay una liberación enviándose.') : '';
-  return { t: `OT ${v(f, 'OT')}`, c: [h('div', { class: 'panel' }, h('h2', {}, `COD ${v(f, 'CODIGO')}`), filas(nombres.filter(c => !cal.includes(c.campo)))),
-    h('div', { class: 'panel' }, h('h2', {}, 'Calidad'), filas(nombres.filter(c => cal.includes(c.campo))), h('button', { class: 'boton sec', onclick: e => verFotos(f, caja, e.target) }, 'Ver fotografías'), caja),
+  const fx = c => { const x = String(f.v[c.indice] == null ? '' : f.v[c.indice]).trim(), q = cal.includes(c.campo); return h('div', { class: q ? 'cal' : '' }, h('dt', {}, q && icono('verified_user', 15, 'verde'), c.nombre), h('dd', {}, x || '—')); };
+  const x = /^(\d{4})-(\d\d)-(\d\d)[ T](\d\d:\d\d(?::\d\d)?)/.exec(f.d || ''), t = desde(f);
+  return { t: `OT ${v(f, 'OT')}`, c: [h('div', { class: 'heroe quieto' }, h('div', { class: 'h1' }, h('div', { class: 'g' }, h('strong', { class: 'gr' }, `COD ${v(f, 'CODIGO') || '—'}`), h('div', {}, v(f, 'DESCRIPCION'))), h('div', { class: 'cant cl' }, h('b', {}, v(f, 'CANT') || '—'), 'CANT')), h('div', { class: 'pild' }, h('span', {}, icono({ pend: 'pending_actions', lib: 'verified', obs: 'report_problem', otro: 'help_outline' }[estadoDe(f)], 15), v(f, 'ESTADO') || 'Pendiente'), estadoDe(f) === 'pend' && t && h('span', { class: tono(t) ? 'urg' : '' }, icono('timer', 15), duracion(Date.now() - t)))),
     falta && h('div', { class: 'aviso' }, falta),
-    puede && h('button', { class: 'boton', onclick: () => abrir(formulario(f)) }, estadoDe(f) === 'pend' ? 'Registrar liberación' : 'Modificar registro')] };
+    seccion(`Todos los campos del Excel · fila ${f.fila}`), h('dl', { class: 'campos' }, nombres.map(fx)),
+    h('div', { class: 'horas' }, h('div', {}, 'HORA EXCEL', h('b', {}, `${v(f, 'FECHA')} ${v(f, 'HORA_SOL')}`.trim() || '—')), h('div', {}, 'HORA DETECTADA', h('b', {}, x ? `${x[3]}/${x[2]}/${x[1]} ${x[4]}` : '—'))),
+    seccion('Fotografías'), h('button', { class: 'boton sec', onclick: e => verFotos(f, caja, e.currentTarget) }, 'Ver fotografías'), caja,
+    puede && h('div', { class: 'fijo' }, h('button', { class: 'boton', id: 'registrar', onclick: () => abrir(formulario(f)) }, icono('fact_check', 22), estadoDe(f) === 'pend' ? 'REGISTRAR LIBERACIÓN' : 'MODIFICAR REGISTRO'))] };
 }
 async function verFotos(f, caja, b) {
   b.disabled = true; b.textContent = 'Buscando…';
@@ -270,11 +330,11 @@ function formulario(f0, previa) {
   const cF = h('input', { type: 'date', id: 'fecha', value: base ? base.fecha : ahora.f, max: ahora.f }), cH = h('input', { type: 'time', id: 'hora', value: base ? base.hora : ahora.h });
   const cN = h('textarea', { id: 'nota', maxLength: 500, value: base ? base.observacion : v(f0, 'OBS') });
   const cI = h('select', { id: 'insp' }, h('option', { value: '' }, 'Elegir…'), E.raw.config.inspectores.map(n => h('option', { value: n, selected: n === (base ? base.inspector : E.insp) }, n)));
-  const err = h('div', { class: 'aviso mal', hidden: true, role: 'alert' }), bG = h('button', { class: 'boton', id: 'guardar' }, parcial ? 'Completar registro' : 'Guardar liberación');
+  const err = h('div', { class: 'aviso mal', hidden: true, role: 'alert' }), bG = h('button', { class: 'boton', id: 'guardar' }, icono('save', 22), parcial ? 'COMPLETAR REGISTRO' : 'GUARDAR LIBERACIÓN');
   const grupo = (l, titulo, id) => { const caja = h('div', { class: 'fotos' }), tx = h('span', {});
-    const re = () => { caja.replaceChildren(...l.map((b, i) => h('div', {}, h('img', { src: 'data:image/jpeg;base64,' + b, alt: `Foto ${i + 1}` }), h('button', { type: 'button', 'aria-label': 'Quitar foto', onclick: () => { l.splice(i, 1); re(); } }, '×')))); tx.textContent = l.length ? `Agregar más (${l.length} de ${MAX_FOTOS})` : 'Tomar o elegir fotos'; };
+    const re = () => { caja.replaceChildren(...l.map((b, i) => h('div', {}, h('img', { src: 'data:image/jpeg;base64,' + b, alt: `Foto ${i + 1}` }), h('button', { type: 'button', 'aria-label': 'Quitar foto', onclick: () => { l.splice(i, 1); re(); } }, icono('close', 18))))); tx.textContent = l.length ? `Agregar más (${l.length} de ${MAX_FOTOS})` : 'Tomar o elegir fotos'; };
     const inp = h('input', { type: 'file', accept: 'image/*', multiple: true, id, 'aria-label': titulo, onchange: async () => { const a = [...inp.files]; inp.value = ''; bG.disabled = true; tx.textContent = 'Preparando…'; for (const x of a.slice(0, MAX_FOTOS - l.length)) try { l.push(await comprimir(x)); } catch (e) { brindis(e.message); } if (a.length && l.length >= MAX_FOTOS) brindis(`Máximo ${MAX_FOTOS} fotos por grupo.`); bG.disabled = false; re(); } });
-    re(); return [h('label', { htmlFor: id }, titulo), h('div', { class: 'mas' }, tx, inp), caja]; };
+    re(); return [h('label', { htmlFor: id }, titulo), h('div', { class: 'mas' }, icono('photo_camera', 21), tx, inp), caja]; };
   const fallo = t => { err.textContent = t; err.hidden = false; err.scrollIntoView({ block: 'center' }); bG.disabled = false; };
   bG.onclick = async () => {
     if (bG.disabled) return; bG.disabled = true; err.hidden = true;
@@ -299,12 +359,13 @@ function formulario(f0, previa) {
     const n = pantallas.length; if (DEMO) { pantallas.length = 0; } else { pantallas.length = 0; if (n) history.go(-n); }
     pintar(true); scrollTo(0, 0); procesar(true);
   };
-  const cuerpo = [h('div', { class: 'panel' }, h('h2', {}, `COD ${inicio.cod}`), h('div', {}, inicio.desc), h('div', { style: 'margin-top:6px' }, 'Cantidad solicitada: ', h('strong', {}, inicio.cant))),
+  const campo = (n, t, ic, c, el, id) => h('div', { class: 'campo' }, h('label', { htmlFor: id }, `${n}. ${t}`), icono(ic, 22, c), el), resta = h('div', { class: 'resta' });
+  const reResta = () => { const a = num(cLib.value) || 0, b = num(cObs.value) || 0; resta.textContent = sol == null ? '' : a + b > sol ? `Supera lo solicitado por ${fmt(a + b - sol)}` : `Pendiente por inspeccionar: ${fmt(sol - a - b)}`; resta.classList.toggle('txR', sol != null && a + b > sol); };
+  cLib.oninput = cObs.oninput = reResta; reResta();
+  const cuerpo = [h('div', { class: 'tit' }, h('div', { class: 'g' }, h('strong', {}, `${inicio.ot}  ${inicio.cod}`), h('div', {}, inicio.desc)), h('div', { class: 'cant az' }, h('b', {}, inicio.cant || '—'), 'CANT')),
     parcial && h('div', { class: 'aviso mal' }, `Esta operación quedó a medias: ${previa.msg} Ahora en el Excel: liberada «${inicio.previo.lib || 'vacío'}», observada «${inicio.previo.obs || 'vacío'}».`),
-    h('div', { class: 'panel' }, h('div', { class: 'dos' }, h('div', {}, h('label', { htmlFor: 'lib' }, 'Cant. liberada'), cLib), h('div', {}, h('label', { htmlFor: 'obs' }, 'Cant. observada'), cObs)),
-      h('div', { style: 'font-size:13px;color:var(--sub);margin-top:6px' }, 'Escriba el total de la solicitud, no lo que se agrega.'),
-      h('div', { class: 'dos' }, h('div', {}, h('label', { htmlFor: 'fecha' }, 'Fecha'), cF), h('div', {}, h('label', { htmlFor: 'hora' }, 'Hora'), cH)),
-      h('label', { htmlFor: 'insp' }, 'Inspector'), cI, h('label', { htmlFor: 'nota' }, 'Observación'), cN),
+    h('div', { class: 'dos' }, campo(1, 'Liberada', 'verified', 'verde', cLib, 'lib'), campo(2, 'Observada', 'report_problem', 'rojo', cObs, 'obs')), resta, h('div', { class: 's' }, 'Escriba el total de la solicitud, no lo que se agrega.'),
+    h('div', { class: 'dos' }, campo(3, 'Fecha', 'event', '', cF, 'fecha'), campo(4, 'Hora', 'schedule', '', cH, 'hora')), campo(5, 'Liberado por', 'badge', '', cI, 'insp'), campo(6, 'Observaciones', 'comment', '', cN, 'nota'),
     h('div', { class: 'panel' }, grupo(fl, 'Fotos de la liberación', 'f1'), grupo(fo, 'Fotos de la observación', 'f2')), err, bG];
   return () => ({ t: parcial ? 'Completar registro' : `Liberar · OT ${inicio.ot}`, c: cuerpo, fijo: true });
 }
@@ -314,16 +375,20 @@ function pintar(forzar) {
   const p = pantallas[pantallas.length - 1];
   if (p && fijo === p && !forzar) return;      // no se redibuja un formulario mientras se escribe
   if (!forzar && document.activeElement && document.activeElement.id === 'q') { pintarEstado(); return; }
-  const t = { pend: 'COMESA QC', buscar: 'Solicitudes', envios: 'Envíos', ajustes: 'Ajustes' }[E.vista], n = abiertas().length;
+  const t = { inicio: 'COMESA QUALITY CONTROL', pend: 'Pendientes', lib: 'Liberaciones', dash: 'Dashboard', ajustes: 'Ajustes' }[E.vista], n = E.raw ? pendientes().length : 0;
   let x = null; if (p) { x = p.f(); if (typeof x === 'function') x = x(); }
   fijo = x && x.fijo ? p : null;
-  const cont = x ? x.c : !E.raw && E.vista !== 'envios' ? [h('div', { class: 'vacio' }, E.sync === 'mal' ? 'No hay datos guardados todavía.' : 'Descargando las solicitudes…')] : { pend: vistaPend, buscar: vistaBuscar, envios: vistaEnvios, ajustes: vistaAjustes }[E.vista]();
-  const nav = (k, tx) => h('button', { class: E.vista === k ? 'on' : '', 'aria-current': E.vista === k ? 'page' : null, onclick: () => { E.vista = k; pintar(true); scrollTo(0, 0); } }, h('span', {}, icono(k)), tx, k === 'envios' && n ? h('i', {}, n) : null);
+  const cont = x ? x.c : !E.raw && E.vista !== 'ajustes' ? [barraEstado(), h('div', { class: 'vacio' }, E.sync === 'mal' ? 'No hay datos guardados todavía.' : 'Descargando las solicitudes…')] : { inicio: vistaInicio, pend: vistaPend, lib: vistaLib, dash: vistaDash, ajustes: vistaAjustes }[E.vista]();
+  const nav = (k, ic, tx) => h('button', { class: E.vista === k ? 'on' : '', id: 'nav-' + k, 'aria-current': E.vista === k ? 'page' : null, onclick: () => { E.vista = k; if (k === 'pend' || k === 'lib') E.area = ''; pintar(true); scrollTo(0, 0); } }, h('span', {}, icono(ic, 24)), tx, k === 'pend' && n > 0 && h('i', {}, n));
   raiz.replaceChildren(...[DEMO && h('div', { class: 'demo' }, 'DEMOSTRACIÓN · datos inventados, no escribe en el Excel'),
-    h('header', { class: 'barra' }, p && h('button', { 'aria-label': 'Volver', onclick: volver }, icono('volver')), h('h1', {}, x ? x.t : t), !p && h('button', { 'aria-label': 'Actualizar', onclick: () => { sincronizar(); procesar(true); } }, icono('recargar'))),
-    h('main', {}, !p && barraEstado(), !persistente && h('div', { class: 'aviso mal' }, 'Este navegador no permite guardar datos (¿navegación privada?). No cierre la página hasta que la liberación aparezca como registrada.'), cont),
-    !p && h('nav', { class: 'nav' }, nav('pend', 'Pendientes'), nav('buscar', 'Solicitudes'), nav('envios', 'Envíos'), nav('ajustes', 'Ajustes'))].filter(Boolean));
+    h('header', { class: 'barra' }, p ? h('button', { 'aria-label': 'Volver', id: 'volver', onclick: volver }, icono('arrow_back')) : icono({ inicio: 'verified_user', pend: 'pending_actions', lib: 'assignment', dash: 'insights', ajustes: 'settings' }[E.vista], 26, E.vista === 'inicio' ? 'verde' : ''), h('h1', {}, x ? x.t : t), !p && h('button', { 'aria-label': 'Actualizar', class: E.sync === 'act' ? 'gira' : '', id: 'recargar', onclick: () => { sincronizar(); procesar(true); } }, icono('sync'))),
+    h('main', {}, !persistente && h('div', { class: 'aviso mal' }, 'Este navegador no permite guardar datos (¿navegación privada?). No cierre la página hasta que la liberación aparezca como registrada.'), cont),
+    !p && h('nav', { class: 'nav' }, nav('inicio', 'dashboard', 'Inicio'), nav('pend', 'pending_actions', 'Pendientes'), nav('lib', 'assignment', 'Liberaciones'), nav('dash', 'insights', 'Dashboard'), nav('ajustes', 'settings', 'Ajustes'))].filter(Boolean));
 }
+
+const oscuroSO = matchMedia('(prefers-color-scheme: dark)');
+const tema = () => { const o = E.tema ? E.tema === 'oscuro' : oscuroSO.matches; document.documentElement.dataset.tema = o ? 'oscuro' : 'claro'; const m = document.querySelector('meta[name=theme-color]'); if (m) m.content = o ? '#0E1726' : '#0B2545'; };
+oscuroSO.addEventListener('change', tema); tema(); leer('tema').then(t => { E.tema = t || ''; tema(); }).catch(() => {});
 
 /* ---------- acceso ---------- */
 const URL_OK = /^https:\/\/script\.google\.com\/(?:a\/macros\/[^/\s]+\/|a\/[^/\s]+\/macros\/|macros\/)s\/[\w-]+\/exec$/;
