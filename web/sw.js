@@ -1,5 +1,5 @@
 // Guarda la página (no los datos) para que abra aunque la señal sea mala. Siempre intenta primero la versión nueva.
-const C = 'qcweb-4', F = ['./', 'index.html', 'app.css', 'app.js', 'manifest.webmanifest', 'icono-180.png'];
+const C = 'qcweb-5', F = ['./', 'index.html', 'app.css', 'app.js', 'manifest.webmanifest', 'icono-180.png'];
 self.addEventListener('install', e => e.waitUntil(caches.open(C).then(c => c.addAll(F)).then(() => self.skipWaiting())));
 self.addEventListener('activate', e => e.waitUntil(caches.keys().then(k => Promise.all(k.filter(x => x.startsWith('qcweb-') && x !== C).map(x => caches.delete(x)))).then(() => self.clients.claim())));
 self.addEventListener('fetch', e => {

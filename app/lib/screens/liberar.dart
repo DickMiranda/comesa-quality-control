@@ -494,6 +494,17 @@ class _LiberarScreenState extends State<LiberarScreen> {
                   style: TextStyle(color: pendiente < 0 ? rojo : null, fontWeight: FontWeight.w600, fontSize: 12.5),
                 ),
               ),
+            // v1.9.2 · Lo más frecuente en un toque. Solo llena el campo: no guarda nada.
+            if (pendiente != null && pendiente > 0)
+              Align(
+                alignment: Alignment.centerLeft,
+                child: TextButton.icon(
+                  key: const ValueKey('todo_conforme'),
+                  icon: const Icon(Icons.done_all),
+                  label: Text(obsN > 0 ? 'Resto conforme: ${fmtNum(libN + pendiente)}' : 'Todo conforme: ${fmtNum(libN + pendiente)}'),
+                  onPressed: () => setState(() => _lib.text = fmtNum(libN + pendiente)),
+                ),
+              ),
             const SizedBox(height: 10),
             Row(children: [
               Expanded(

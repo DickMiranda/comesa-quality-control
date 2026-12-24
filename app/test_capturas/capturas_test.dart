@@ -4,6 +4,8 @@
 // Datos ficticios: no contienen información de PCP.
 import 'dart:io';
 
+import 'package:comesa_qc/screens/version_web.dart';
+import 'package:comesa_qc/constantes.dart';
 import 'package:comesa_qc/cola_liberaciones.dart';
 import 'package:comesa_qc/main.dart';
 import 'package:comesa_qc/models.dart';
@@ -349,6 +351,30 @@ void main() {
         theme: buildTheme(Brightness.dark).copyWith(textTheme: buildTheme(Brightness.dark).textTheme.apply(fontFamily: 'Roboto')),
         home: home,
       );
+
+  testWidgets('v1.9.2 · Ajustes → Versión web: enlace y QR', (t) async {
+    await preparar(t, confirmado: true);
+    await t.pumpWidget(app(const VersionWebScreen()));
+    expect(find.text(kVersionWebUrl), findsOneWidget);
+    expect(kVersionWebUrl.contains('#'), isFalse, reason: 'el enlace público nunca lleva la clave');
+    await capturar(t, '45_v192_version_web');
+  });
+
+  testWidgets('v1.9.2 · «Todo conforme» llena la cantidad y no guarda', (t) async {
+    await preparar(t, confirmado: true);
+    final d = appState.data!, s = d.filas.firstWhere((x) => x.estado == EstadoQC.pendiente && (parseNum(d.val(x, 'CANT')) ?? 0) > 1);
+    await t.pumpWidget(app(LiberarScreen(d: d, s: s)));
+    await t.pump();
+    await t.enterText(find.byType(TextFormField).at(1), '1');
+    await t.pump();
+    await t.tap(find.byKey(const ValueKey('todo_conforme')));
+    await t.pump();
+    final total = parseNum(d.val(s, 'CANT'))!;
+    expect(t.widget<TextFormField>(find.byType(TextFormField).first).controller!.text, fmtNum(total - 1));
+    expect(find.byKey(const ValueKey('todo_conforme')), findsNothing);
+    expect(colaLiberaciones.operaciones, isEmpty);
+    await capturar(t, '46_v192_todo_conforme');
+  });
 
   testWidgets('v1.9.1 · Inicio (tema oscuro) y acceso a pendientes', (t) async {
     await preparar(t, confirmado: false);

@@ -13,6 +13,7 @@ import 'evidencias.dart';
 import 'historial.dart';
 import 'notificaciones.dart';
 import 'solicitudes.dart';
+import 'version_web.dart';
 
 class MasScreen extends StatelessWidget {
   final void Function(int) onIr;
@@ -71,6 +72,9 @@ class MasScreen extends StatelessWidget {
                   ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('No hay una aplicación para abrir el enlace.')));
                 }
               }),
+            ]),
+            grupo('VERSIÓN WEB', [
+              item(Icons.phone_iphone, 'COMESA QC en iPhone o PC', 'Abrir, copiar o compartir el enlace · código QR', () => _push(context, const VersionWebScreen())),
             ]),
             grupo('NOTIFICACIONES Y DETECCIÓN', [
               item(Icons.notifications_outlined, 'Notificaciones', 'Solicitudes detectadas y tipos de aviso', () => _push(context, const NotificacionesScreen())),
