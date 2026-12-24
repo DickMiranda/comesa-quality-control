@@ -1,0 +1,2 @@
+{ "name": "COMESA QUALITY CONTROL", "short_name": "COMESA QC", "lang": "es", "display": "standalone", "background_color": "#F2F5FA", "theme_color": "#0B2545",
+  "icons": [ { "src": "icono-180.png", "sizes": "180x180", "type": "image/png" }, { "src": "icono-512.png", "sizes": "512x512", "type": "image/png" } ] }

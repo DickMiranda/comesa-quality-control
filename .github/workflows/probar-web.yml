@@ -1,0 +1,23 @@
+# Comprueba, con un navegador real, que una página web de otro origen puede consultar el backend (solo lectura; sin datos en el registro).
+name: Probar acceso web
+
+on:
+  workflow_dispatch:
+  push:
+    branches: ['web-*']
+    paths: ['web/prueba_origen.js', '.github/workflows/probar-web.yml']
+
+permissions:
+  contents: read
+
+jobs:
+  probar:
+    runs-on: ubuntu-latest
+    env:
+      BACKEND_URL: ${{ secrets.BACKEND_URL }}
+      APP_KEY: ${{ secrets.APP_KEY }}
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          npm i --silent --no-save playwright-core
+          node web/prueba_origen.js

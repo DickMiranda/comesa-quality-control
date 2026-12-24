@@ -16,7 +16,7 @@
  */
 
 var QC = {
-  VERSION: '1.9.1',
+  VERSION: '1.9.2',
   TZ: 'America/Lima',
   TOPIC: 'nuevas_solicitudes',
   CANAL_ANDROID: 'nuevas_solicitudes',
@@ -132,6 +132,7 @@ function doGet(e) {
   return handle_(function () {
     var p = (e && e.parameter) || {};
     checkKey_(p.key);
+    permisoWeb_(p.action);
     registrarVersionApp_(p.app, p.ins, p.action);   // v1.6: versiones en uso (actualización coordinada)
     return rutaLectura_(p);
   });
@@ -169,6 +170,7 @@ function doPost(e) {
     // nunca con la clave de la app. Solo lectura de evidencias.
     if (String(body.action || '').indexOf('web') === 0) return rutaWebEvidencias_(body);
     checkKey_(body.key);                // v1.7: autenticar ANTES de invalidar cachés
+    permisoWeb_(body.action);
     registrarVersionApp_(body.app, body.ins, body.action);
     if (ACCIONES_LECTURA.indexOf(String(body.action || '')) >= 0) return rutaLectura_(body);
     if (body.action === 'subirEvidencias') return apiSubirEvidencias_(body);   // v1.8: fuera del bloqueo de liberaciones
@@ -484,7 +486,7 @@ function registrarVersionApp_(app, ins, accion) {
     app = String(app).slice(0, 20);
     if (/^diag/i.test(app)) return;                       // herramientas de diagnóstico: no son teléfonos
     ins = String(ins || 'sin-id').replace(/[^A-Za-z0-9-]/g, '').slice(0, 40) || 'sin-id';
-    var cl = __memo.claveNueva ? 'NUEVA' : 'ANTERIOR';
+    var cl = __memo.claveWeb ? 'WEB' : (__memo.claveNueva ? 'NUEVA' : 'ANTERIOR');
     if (cache.get('APPV_' + ins) === app + cl) return;
     cache.put('APPV_' + ins, app + cl, 1800);
     var m = {};
@@ -1977,9 +1979,27 @@ function mascaraClave_(k) { k = String(k || ''); return k ? k.slice(0, 4) + '…
 function checkKey_(k) {
   var v = clavesValidas_();
   if (!v.length) throw qcErr_('NO_INSTALADO', 'Backend no instalado: ejecute instalar().');
+  var web = prop_('APP_KEY_WEB');
+  __memo.claveWeb = !!(k && web && String(k) === web);      // v1.9.2: página web (iPhone), revocable por separado
+  if (__memo.claveWeb) return;
   if (!k || v.indexOf(String(k)) < 0) throw qcErr_('CLAVE_INVALIDA', 'Clave de aplicación inválida.');
   __memo.claveNueva = String(k) === prop_('APP_KEY_NUEVA');
 }
+
+/** v1.9.2 · La clave de la página web solo permite lo que usa un inspector: consultar, liberar y adjuntar fotografías. */
+var ACCIONES_WEB = ['ping', 'cambios', 'liberar', 'subirEvidencias', 'evidencias', 'fotoEvidencia'];
+function permisoWeb_(accion) {
+  if (__memo.claveWeb && ACCIONES_WEB.indexOf(String(accion || 'ping')) < 0)
+    throw qcErr_('SIN_PERMISO', 'La página web no tiene permiso para esta acción.');
+}
+/** Crea (una vez) el acceso para la página web. La clave queda en Propiedades del script: APP_KEY_WEB. */
+function prepararAccesoWeb() {
+  if (!prop_('APP_KEY')) throw qcErr_('NO_INSTALADO', 'Backend no instalado: ejecute instalar().');
+  if (!prop_('APP_KEY_WEB')) setProp_('APP_KEY_WEB', (Utilities.getUuid() + Utilities.getUuid()).replace(/-/g, ''));
+  Logger.log('Acceso web listo: %s. Copie APP_KEY_WEB desde Configuración del proyecto → Propiedades del script.', mascaraClave_(prop_('APP_KEY_WEB')));
+}
+/** Anula el acceso web (teléfono perdido, enlace compartido por error…). La app de Android no se ve afectada. */
+function revocarAccesoWeb() { deleteProp_('APP_KEY_WEB'); logAux_('ACCESO_WEB_REVOCADO', 'La clave de la página web dejó de aceptarse.'); }
 
 /* v1.9.1 · CAMBIO DE CLAVE SIN CORTAR EL SERVICIO
  *  1. prepararClaveNueva(): crea APP_KEY_NUEVA. Desde ese momento se aceptan la actual y la nueva.
@@ -2000,7 +2020,7 @@ function prepararClaveNueva() {
 function revocarClaveAnterior() {
   if (!prop_('APP_KEY_NUEVA')) throw qcErr_('SIN_CLAVE_NUEVA', 'Primero ejecute prepararClaveNueva() e instale la app nueva.');
   var desde = Utilities.formatDate(new Date(Date.now() - 7 * 86400000), QC.TZ, "yyyy-MM-dd'T'HH:mm:ss");
-  var usan = resumenVersionesApp_().instalaciones.filter(function (x) { return x.clave !== 'NUEVA' && String(x.ultimaVez) >= desde; });
+  var usan = resumenVersionesApp_().instalaciones.filter(function (x) { return x.clave === 'ANTERIOR' && String(x.ultimaVez) >= desde; });
   if (usan.length) throw qcErr_('CLAVE_EN_USO', 'No se revocó: ' + usan.length + ' teléfono(s) usaron la clave anterior en los últimos 7 días (' +
     usan.map(function (x) { return x.id + ' v' + x.version; }).join(', ') + ').');
   setProp_('APP_KEY_ANTERIOR', 'REVOCADA');

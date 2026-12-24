@@ -2262,5 +2262,24 @@ console.log('\n[v1.9.1-B] Cambio de APP_KEY sin cortar el servicio');
   N.restaurarClaveAnterior(); ok(ping(vieja).ok && ping(nueva).ok, 'Reversible: se puede restaurar');
 }
 
+console.log('\n[v1.9.2] Clave propia de la página web (iPhone)');
+{
+  const N = makeContext(); N.instalar(); PROPS.MODO = 'PRODUCCION';
+  const app = PROPS.APP_KEY, q = (o, k) => JSON.parse(N.doPost({ postData: { contents: JSON.stringify(Object.assign({ key: k }, o)) } }).s);
+  ok(q({ action: 'ping' }, 'undefined').code === 'CLAVE_INVALIDA' && q({ action: 'ping' }, '').code === 'CLAVE_INVALIDA', 'Sin preparar: ningún acceso web');
+  N.prepararAccesoWeb(); const web = PROPS.APP_KEY_WEB; N.prepararAccesoWeb();
+  ok(web.length === 64 && web !== app && PROPS.APP_KEY_WEB === web, 'Clave web propia, creada una sola vez');
+  const d = q({ action: 'cambios', base: '', app: 'web-1.0', ins: 'iphoneA' }, web);
+  ok(d.ok && d.filas.length > 1000 && q({ action: 'ping' }, app).ok, 'La web consulta; la app de Android sigue igual');
+  ok(['setInspectores', 'diagnostico', 'historial', 'data', 'dashboard'].every(a => q({ action: a, inspectores: ['X'] }, web).code === 'SIN_PERMISO') &&
+    JSON.parse(N.doGet({ parameter: { action: 'diagnostico', key: web } }).s).code === 'SIN_PERMISO', 'La web no puede administrar ni ver diagnóstico (ni por GET)');
+  ok(N.resumenVersionesApp_().instalaciones.find(x => x.id === 'iphoneA').clave === 'WEB', 'Diagnóstico distingue el iPhone');
+  N.prepararClaveNueva(); let e = null; try { N.revocarClaveAnterior(); } catch (x) { e = x; }
+  ok(!e, 'El iPhone no impide cambiar la clave de Android'); N.restaurarClaveAnterior();
+  ok(web !== N.claveServicioWeb_() && JSON.parse(N.doPost({ postData: { contents: JSON.stringify({ action: 'webRegistro', svc: N.claveServicioWeb_(web), t: 'x' }) } }).s).code === 'CLAVE_INVALIDA', 'La clave web no sirve para la página de evidencias');
+  N.revocarAccesoWeb();
+  ok(q({ action: 'ping' }, web).code === 'CLAVE_INVALIDA' && q({ action: 'ping' }, app).ok, 'Revocada: solo se corta la web');
+}
+
 console.log(`\nRESULTADO: ${pass} pruebas OK, ${fail} fallidas`);
 process.exit(fail ? 1 : 0);
