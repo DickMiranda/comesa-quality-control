@@ -3,6 +3,9 @@ name: Probar acceso web
 
 on:
   workflow_dispatch:
+  push:
+    branches: ['web-*']
+    paths: ['web/prueba_origen.js', '.github/workflows/probar-web.yml']
 
 permissions:
   contents: read
