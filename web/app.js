@@ -4,7 +4,7 @@
  * se reintentan al volver y el servidor nunca las registra dos veces. */
 (() => {
 'use strict';
-const VERSION = 'web-1.1', BACKEND_MIN = [1, 9, 0], MAX_FOTOS = 5, LADO = 1600, OBJETIVO = 700 * 1024;
+const VERSION = 'web-1.2', BACKEND_MIN = [1, 9, 0], MAX_FOTOS = 5, LADO = 1600, OBJETIVO = 700 * 1024;
 const DEMO = location.hash === '#demo' || window.QC_DEMO === true;
 
 /* ---------- utilidades ---------- */
@@ -326,16 +326,27 @@ function pintar(forzar) {
 }
 
 /* ---------- acceso ---------- */
-function leerCodigo(t) {                       // código (base64 de {u,k}), enlace con #c=… o «dirección clave»
-  t = String(t || '').trim(); const m = /#c=([\w-]+)/.exec(t); if (m) t = m[1];
-  let u, k; const p = /(https:\/\/\S+\/exec)\s+(\S{16,})/.exec(t);
-  if (p) { u = p[1]; k = p[2]; } else try { const j = JSON.parse(atob(t.replace(/-/g, '+').replace(/_/g, '/'))); u = j.u; k = j.k; } catch (e) { return null; }
-  return /^https:\/\/script\.google\.com\/macros\/s\/[\w-]+\/exec$/.test(u) && /^\S{16,}$/.test(k) ? { u, k } : null;
+const URL_OK = /^https:\/\/script\.google\.com\/(?:a\/macros\/[^/\s]+\/|a\/[^/\s]+\/macros\/|macros\/)s\/[\w-]+\/exec$/;
+function leerCodigo(t) {                       // código (base64 de {u,k}), enlace con #c=…, o dirección y clave en cualquier orden, juntas o separadas
+  t = String(t || '').replace(/[\u200b-\u200f\u2060\ufeff]/g, '').trim(); const m = /#c=([\w-]+)/.exec(t); if (m) t = m[1];
+  let u, k; const p = /https:\/\/script\.google\.com\/\S*?\/exec/.exec(t);
+  if (p) { u = p[0]; k = (/[0-9a-f]{64}/i.exec(t.replace(u, ' ')) || [])[0]; }
+  else try { const j = JSON.parse(atob(t.replace(/-/g, '+').replace(/_/g, '/'))); u = j.u; k = j.k; } catch (e) { return null; }
+  return URL_OK.test(u || '') && /^\S{16,}$/.test(k || '') ? { u, k } : null;
+}
+function queFalta(t) {                         // explica el problema sin repetir lo que se pegó
+  t = String(t || '').trim(); const clave = /[0-9a-f]{64}/i.test(t.replace(/https?:\/\/\S*?(exec|dev|edit)/g, ' '));
+  if (!t) return 'El cuadro está vacío.';
+  if (/\/s\/[\w-]+\/dev/.test(t)) return 'La dirección termina en /dev y debe terminar en /exec. Cópiela de «Administrar implementaciones».';
+  if (/\/projects\/|\/edit|\/library\//.test(t)) return 'Esa es la dirección del editor o de la biblioteca. Se necesita la de «Aplicación web», que termina en /exec.';
+  if (!/https:\/\/script\.google\.com\//.test(t)) return clave ? 'La clave está bien, pero falta la dirección que empieza con https://script.google.com y termina en /exec.' : 'Falta la dirección que empieza con https://script.google.com y termina en /exec.';
+  if (!/\/exec/.test(t)) return 'La dirección está cortada: debe terminar en /exec.';
+  return `La dirección está bien, pero la clave está incompleta o falta: son 64 caracteres (letras de la a a la f y números).`;
 }
 const codigoDe = a => btoa(JSON.stringify(a)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
 function acceso(msg) {
   const c = h('textarea', { id: 'cod', autocapitalize: 'off', autocomplete: 'off', spellcheck: false, placeholder: 'Pegue aquí el código' }), a = h('div', { class: 'aviso mal', hidden: !msg, role: 'alert' }, msg || '');
-  const b = h('button', { class: 'boton', id: 'entrar', onclick: async () => { const x = leerCodigo(c.value); if (!x) { a.hidden = false; a.textContent = 'El código no es válido o está incompleto.'; return; } b.disabled = true; b.textContent = 'Comprobando…'; const e = await probar(x); if (e) { a.hidden = false; a.textContent = e; b.disabled = false; b.textContent = 'Entrar'; } } }, 'Entrar');
+  const b = h('button', { class: 'boton', id: 'entrar', onclick: async () => { const x = leerCodigo(c.value); if (!x) { a.hidden = false; a.textContent = queFalta(c.value); return; } b.disabled = true; b.textContent = 'Comprobando…'; const e = await probar(x); if (e) { a.hidden = false; a.textContent = e; b.disabled = false; b.textContent = 'Entrar'; } } }, 'Entrar');
   raiz.replaceChildren(h('header', { class: 'barra' }, h('h1', {}, 'COMESA QC')), h('main', {}, h('div', { class: 'panel' }, h('h2', {}, 'Código de acceso'), h('div', {}, 'Si le enviaron un enlace de acceso, ábralo y entrará directo. Si tiene el código, péguelo aquí una sola vez.'), h('label', { htmlFor: 'cod' }, 'Código'), c, a, b)));
 }
 async function probar(x) {
