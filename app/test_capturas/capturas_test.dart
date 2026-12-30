@@ -23,6 +23,7 @@ import 'package:comesa_qc/cambios_pcp.dart';
 import 'package:comesa_qc/verificacion_liberacion.dart';
 import 'package:comesa_qc/sync.dart';
 import 'package:comesa_qc/theme.dart';
+import 'package:comesa_qc/widgets/elegir_inspector.dart';
 import 'package:comesa_qc/widgets/pendientes_modal.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -145,6 +146,16 @@ void main() {
     await preparar(t, confirmado: true);
     await t.pumpWidget(app(DashboardScreen(onIrSolicitudes: () {})));
     await capturar(t, '2_inicio_sincronizado');
+  });
+
+  testWidgets('v1.9.3 · Elegir inspector', (t) async {
+    await preparar(t, confirmado: true);
+    appState.data!.config.inspectores.addAll(['Inspector Dos', 'Inspector Tres', 'Practicante Uno']);
+    await t.pumpWidget(app(const Scaffold(body: ElegirInspectorDialog(obligatorio: true))));
+    await capturar(t, 'v193_elegir');
+    await t.tap(find.byKey(const ValueKey('agregar_inspector')));
+    await t.pump(const Duration(milliseconds: 300));
+    await capturar(t, 'v193_agregar');
   });
 
   testWidgets('Resumen de pendientes · sin confirmar', (t) async {

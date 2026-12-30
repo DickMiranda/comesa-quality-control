@@ -544,6 +544,24 @@ console.log('\n[9] Configuración de inspectores (sexto integrante)');
 r = post(G, { action: 'setInspectores', inspectores: ['Jesús Ccala', 'Dick Miranda', 'Victor Terry', 'Levi Dominguez', 'Paul Perez', 'Nuevo Inspector'] });
 d = get(G, { action: 'data' });
 ok(r.ok && d.config.inspectores.length === 6, 'Lista editable: 6 inspectores');
+{
+  const w0 = origWrites().length, v0 = get(G, { action: 'cambios' });
+  r = post(G, { action: 'agregarInspector', nombre: '  María   Quispe ' });
+  const r2 = post(G, { action: 'agregarInspector', nombre: 'maria quispe' }), r3 = post(G, { action: 'agregarInspector', nombre: 'José Peña' });
+  d = get(G, { action: 'data' });
+  ok(r.ok && r.nombre === 'María Quispe' && r2.ok && r2.yaExistia && r2.nombre === 'María Quispe' && r3.ok &&
+     d.config.inspectores.length === 8 && d.config.inspectores.slice(6).join() === 'María Quispe,José Peña',
+    'v1.9.3 · Agregar inspector: se añade al final sin reemplazar a los demás; repetido (sin tildes ni mayúsculas) no se duplica');
+  ok(['', 'Al', 'x;y;z', '=SUMA(1)', '12345', 'a'.repeat(61)].every(n => post(G, { action: 'agregarInspector', nombre: n }).code === 'NOMBRE_INVALIDO'),
+    'v1.9.3 · Nombres no válidos se rechazan (vacío, corto, separadores, fórmulas, números, demasiado largo)');
+  ok(JSON.parse(G.doPost({ postData: { contents: JSON.stringify({ key: 'mala', action: 'agregarInspector', nombre: 'Intruso Uno' }) } }).s || '{}').ok !== true &&
+     get(G, { action: 'data' }).config.inspectores.length === 8, 'v1.9.3 · Sin la clave de la app no se agrega nada');
+  ok(origWrites().length === w0, 'v1.9.3 · Agregar inspector no escribe en el Excel de PCP');
+  const f = d.filas.find(x => x.pend !== false && Number(String(x.v[d.campos.CANT] || '').replace(',', '.')) >= 1 && !String(x.v[d.campos.CANT_LIB] || '').trim() && !String(x.v[d.campos.CANT_OBS] || '').trim());
+  const cuerpo = liberarBody(d, f, 1, 0, { inspector: 'María Quispe' }); 
+  const sim = G.splitList_(G.getConfig_().INSPECTORES).indexOf(cuerpo.inspector) >= 0;
+  ok(sim, 'v1.9.3 · El inspector nuevo ya es válido para liberar');
+}
 
 console.log('\n[9b] Migración de base auxiliar de la versión anterior');
 {
@@ -1075,16 +1093,15 @@ console.log('\n[22] v1.8 · Evidencias fotográficas: Telegram (dos destinos), �
     'v1.8.2 · Cada registro recibe un token aleatorio propio de 256 bits (64 hex); todas sus fotos comparten el mismo');
   ok(![b.row.id, a.row.id, PROPS.APP_KEY, TG_TOKEN, svcDe()].some(x => tokB.includes(String(x).toLowerCase()) || String(x).includes(tokB)) && !tokB.includes(String(b.row.fila)),
     'El token no contiene ni deriva visiblemente del ID del registro, la fila, la clave de la app, la clave de servicio ni el token del bot');
-  ok(celda.s === 'Sin pieza  📷 Foto 1  📷 Foto 2' && linkUrl === URL_EV + '?t=' + tokB + '&f=1' && celda.rt.links[1].u === URL_EV + '?t=' + tokB + '&f=2' &&
-     !linkUrl.includes(b.row.id) && celda.rt.links[0].a === 'Sin pieza  '.length && celda.rt.links.length === 2 &&
+  ok(celda.s === 'Sin pieza  📷 Foto' && linkUrl === URL_EV + '?t=' + tokB &&
+     !linkUrl.includes(b.row.id) && celda.rt.links[0].a === 'Sin pieza  '.length && celda.rt.links.length === 1 &&
      celda.rt.styles.every(x => x.st.underline === true && x.st.color === '#1155CC'),
-    'Columna U: «Sin pieza» se conserva y a continuación, en la misma línea, «📷 Foto 1  📷 Foto 2» (2 fotos, un enlace por foto) en azul subrayado, por el TOKEN del registro (sin ID ni fila en la URL)');
+    'Columna U: «Sin pieza» se conserva y a continuación, en la misma línea, UN solo «📷 Foto» (aunque haya 2 fotos) en azul subrayado, por el TOKEN del registro (sin ID ni fila en la URL)');
   const wsEnl = origWrites().slice(w0);
   ok(wsEnl.length === 3 && wsEnl.map(w => w.m).join() === 'setRichTextValue,setVerticalAlignment,setHorizontalAlignment' &&
      wsEnl.every(w => w.c === F.OBS + 1 && w.r === 2722 && w.nr === 1 && w.nc === 1) && fotosIdx().filter(x => x[C('TIPO')] === 'OBSERVACION').every(x => x[C('ENLACE_EXCEL')] === 'ESCRITO'),
     'El enlace escribe SOLO la celda OBS de esa fila (texto + alineación) y el índice queda ESCRITO');
-  ok(celda.va === 'middle' && celda.ha === 'left' && celda.s.slice(celda.rt.links[0].a, celda.rt.links[0].b) === '📷 Foto 1' &&
-     celda.s.slice(celda.rt.links[1].a, celda.rt.links[1].b) === '📷 Foto 2' && celda.rt.links[1].b === celda.s.length &&
+  ok(celda.va === 'middle' && celda.ha === 'left' && celda.s.slice(celda.rt.links[0].a, celda.rt.links[0].b) === '📷 Foto' && celda.rt.links[0].b === celda.s.length &&
      sh.cell(2722, F.OBS).va === undefined && sh.cell(2722, F.OBS + 2).va === undefined,
     'v1.8.2 · Texto «📷 Foto» azul y subrayado (solo esas palabras enlazadas), centrado vertical y alineado a la izquierda; celdas vecinas sin cambios');
   assertOnlyWhitelist('Evidencias');
@@ -1095,10 +1112,10 @@ console.log('\n[22] v1.8 · Evidencias fotográficas: Telegram (dos destinos), �
 
   // Nueva liberación del mismo registro: el enlace se conserva
   let rr = post(G, liberarBody(d, rowB, 1, 1, { observacion: 'Sin pieza' }));
-  ok(rr.ok && celda.s === 'Sin pieza  📷 Foto 1  📷 Foto 2' && celda.rt && celda.rt.links.length === 2, 'Liberación posterior con la misma nota → la celda OBS (y su enlace) no se toca');
+  ok(rr.ok && celda.s === 'Sin pieza  📷 Foto' && celda.rt && celda.rt.links.length === 1, 'Liberación posterior con la misma nota → la celda OBS (y su enlace) no se toca');
   d = get(G, { action: 'data' }); rowB = d.filas.find(f => f.id === b.row.id);
   rr = post(G, liberarBody(d, rowB, 1, 1, { observacion: 'Inclusiones NM' }));
-  ok(rr.ok && celda.s === 'Inclusiones NM  📷 Foto 1  📷 Foto 2' && celda.rt.links[0].u === URL_EV + '?t=' + tokB + '&f=1',
+  ok(rr.ok && celda.s === 'Inclusiones NM  📷 Foto' && celda.rt.links[0].u === URL_EV + '?t=' + tokB,
     'Cambio de nota → nueva observación + el MISMO enlace del registro');
 
   // v1.8.3 · PCP retira la observación de la fila (CANT_OBS y OBS vacías) → el enlace NO se vuelve a escribir
@@ -1133,12 +1150,12 @@ console.log('\n[22] v1.8 · Evidencias fotográficas: Telegram (dos destinos), �
     let rl = post(G, { action: 'subirEvidencias', idOperacion: on.r.idOperacion, id: on.row.id, tipo: 'LIBERACION', fotos: [jpg(7), jpg(8)], enlaceExcel: true });
     const tokOn = (fotosIdx().find(x => x[C('ID_REGISTRO')] === on.row.id) || [])[C('TOKEN_ENLACE')];
     ok(on.r.ok && rl.ok && rl.enlaceExcel === 'ESCRITO' && TG_SENT[TG_SENT.length - 1].chat === LIBCHAT &&
-       celOn.s === (antes ? antes + '  ' : '') + '📷 Foto 1  📷 Foto 2' && celOn.rt.links[0].u === URL_EV + '?t=' + tokOn + '&f=1' && celOn.va === 'middle' && celOn.ha === 'left',
+       celOn.s === (antes ? antes + '  ' : '') + '📷 Foto' && celOn.rt.links[0].u === URL_EV + '?t=' + tokOn && celOn.va === 'middle' && celOn.ha === 'left',
       'v1.8.4 · Interruptor ACTIVADO: liberación con 2 fotos confirmadas → enlace en la columna U (misma línea, izquierda, centrado vertical), solo al grupo de liberaciones');
     ok(origWrites().slice(w1).every(w => w.r === filaOn && w.c === F.OBS + 1), 'v1.8.4 · Solo se escribe la celda U de esa fila');
     ok(lecturasCompletas === 0, 'v1.8.4 · Subida rápida: se lee solo la fila del registro, no todo el Excel (lecturas completas: ' + lecturasCompletas + ')');
     rl = post(G, { action: 'subirEvidencias', idOperacion: on.r.idOperacion, id: on.row.id, tipo: 'LIBERACION', fotos: [jpg(7), jpg(8)], enlaceExcel: true });
-    ok(rl.ok && rl.duplicado && celOn.rt.links.length === 2, 'v1.8.4 · Reintento → duplicado, sin enlace repetido');
+    ok(rl.ok && rl.duplicado && celOn.rt.links.length === 1, 'v1.8.4 · Reintento → duplicado, sin enlace repetido');
     const off = liberar(G, filaOff, 1, 0, '');
     const celOff = sheet2026().cell(filaOff, F.OBS + 1), antesOff = celOff.s;
     w1 = origWrites().length;
@@ -1155,7 +1172,7 @@ console.log('\n[22] v1.8 · Evidencias fotográficas: Telegram (dos destinos), �
   const tmp = sh.g[2721]; sh.g[2721] = sh.g[2719]; sh.g[2719] = tmp;   // filas 2722 ↔ 2720
   d = get(G, { action: 'data' }); const movida = d.filas.find(f => f.id === b.row.id);
   rw = web(G, { action: 'webRegistro', t: tokB });
-  ok(movida && movida.fila === 2720 && sh.cell(2720, F.OBS + 1).s.endsWith('📷 Foto 1  📷 Foto 2') && rw.ok && rw.encontrado &&
+  ok(movida && movida.fila === 2720 && sh.cell(2720, F.OBS + 1).s.endsWith('Inclusiones NM  📷 Foto') && rw.ok && rw.encontrado &&
      rw.registro.codigo === b.row.v[F.CODIGO] && rw.registro.ot === b.row.v[F.OT] && rw.registro.observacion === 'Inclusiones NM' && rw.fotos.length === 2,
     'PCP mueve la fila (2722 → 2720): el enlace se mueve con la celda y la página muestra el registro correcto (COD, OT, observación, 2 fotos)');
   ok(rw.registro.proceso !== undefined && rw.registro.ubicacion !== undefined && rw.fotos.every(f => f.tipo === 'OBSERVACION'),
@@ -1321,7 +1338,7 @@ console.log('\n[22] v1.8 · Evidencias fotográficas: Telegram (dos destinos), �
     const est8 = () => filas8().map(x => x[C('ESTADO')]).join(',');
     const clave = x => x[C('CHAT_ID')] + '|' + x[C('MESSAGE_ID')];
     const [f1, f2, f3] = filas8(), tk8 = f1[C('TOKEN_ENLACE')], U8 = PROPS.EVIDENCIAS_URL + '?t=' + tk8;
-    ok(r8.ok && cel8.s === 'Rebaba  📷 Foto 1  📷 Foto 2  📷 Foto 3' && filas8().length === 3, 'P8 · Precondición: observación con 3 fotos y 3 enlaces en la columna U');
+    ok(r8.ok && cel8.s === 'Rebaba  📷 Foto' && cel8.rt.links.length === 1 && filas8().length === 3, 'P8 · Precondición: observación con 3 fotos y un solo enlace en la columna U');
 
     let e0 = TG_EDIT.length;
     const a1 = post(G8, { action: 'fotoEvidencia', idFoto: f1[C('ID_FOTO')], tam: 'mini' });
@@ -1365,9 +1382,9 @@ console.log('\n[22] v1.8 · Evidencias fotográficas: Telegram (dos destinos), �
     // Enlaces del Excel: se reescriben sin la foto eliminada (los números siguen los de la página)
     w8 = origWrites().length;
     G8.reiniciarMemo_(); G8.tareasEvidencias_(G8.getConfig_(), () => false);
-    ok(cel8.s === 'Rebaba  📷 Foto 1  📷 Foto 3' && cel8.rt.links.map(l => l.u).join(' ') === U8 + '&f=1 ' + U8 + '&f=3' &&
+    ok(cel8.s === 'Rebaba  📷 Foto' && cel8.rt.links.map(l => l.u).join(' ') === U8 &&
        origWrites().slice(w8).every(w => w.r === 2722 && w.c === F8.OBS + 1),
-      'P8 · Columna U: «Rebaba  📷 Foto 1  📷 Foto 3» (sin enlace a la eliminada); solo se escribe esa celda; la observación se conserva');
+      'P8 · Columna U: sigue «Rebaba  📷 Foto» con su único enlace; no se escribe ninguna otra celda; la observación se conserva');
 
     // Revisión periódica (una vez por hora, en rotación)
     TG_BORRADOS.add(clave(f1));
@@ -1376,7 +1393,7 @@ console.log('\n[22] v1.8 · Evidencias fotográficas: Telegram (dos destinos), �
     ok(rv && rv.eliminadas === 1 && est8() === 'ELIMINADA,ELIMINADA,DISPONIBLE', 'P8 · Revisión periódica: detecta la foto 1 borrada sin que nadie la abra');
     ok(G8.revisarFotosEliminadas_() === null, 'P8 · La revisión periódica corre como máximo una vez por hora');
     G8.reiniciarMemo_(); G8.tareasEvidencias_(G8.getConfig_(), () => false);
-    ok(cel8.s === 'Rebaba  📷 Foto 3' && cel8.rt.links.length === 1 && cel8.rt.links[0].u === U8 + '&f=3', 'P8 · Queda solo el enlace a la foto que sigue disponible');
+    ok(cel8.s === 'Rebaba  📷 Foto' && cel8.rt.links.length === 1 && cel8.rt.links[0].u === U8 + '&f=3', 'P8 · El enlace abre la primera foto que sigue disponible (la 3.ª)');
 
     // Todas eliminadas: se quita solo la línea de enlaces; nada se borra
     TG_BORRADOS.add(clave(f3)); PROPS.EVID_VERIF_ULT = '0';
@@ -1961,7 +1978,7 @@ const DESTINO = {
   guardarFotos_: 'base auxiliar (índice FOTOS)', marcarFotos_: 'base auxiliar (índice FOTOS)',
   migrarEnlaces182_: 'base auxiliar (índice FOTOS: token y estado del enlace)',
   ensureAuxSheets_: 'base auxiliar', saveRegistry_: 'base auxiliar', appendHistorial_: 'base auxiliar',
-  apiSetInspectores_: 'base auxiliar', setConfig_: 'base auxiliar',
+  apiSetInspectores_: 'base auxiliar', apiAgregarInspector_: 'base auxiliar (CONFIG INSPECTORES)', setConfig_: 'base auxiliar',
   actualizarHistorial_: 'base auxiliar (cierra la fila EN_CURSO de una operación)',
   revisarOperacionesEnCurso_: 'base auxiliar (marca INCOMPLETA_DETECTADA; el Excel solo se lee)'
 };
@@ -2271,7 +2288,7 @@ console.log('\n[v1.9.2] Clave propia de la página web (iPhone)');
   ok(web.length === 64 && web !== app && PROPS.APP_KEY_WEB === web, 'Clave web propia, creada una sola vez');
   const d = q({ action: 'cambios', base: '', app: 'web-1.0', ins: 'iphoneA' }, web);
   ok(d.ok && d.filas.length > 1000 && q({ action: 'ping' }, app).ok, 'La web consulta; la app de Android sigue igual');
-  ok(['setInspectores', 'diagnostico', 'historial', 'data', 'dashboard'].every(a => q({ action: a, inspectores: ['X'] }, web).code === 'SIN_PERMISO') &&
+  ok(['setInspectores', 'agregarInspector', 'diagnostico', 'historial', 'data', 'dashboard'].every(a => q({ action: a, inspectores: ['X'] }, web).code === 'SIN_PERMISO') &&
     JSON.parse(N.doGet({ parameter: { action: 'diagnostico', key: web } }).s).code === 'SIN_PERMISO', 'La web no puede administrar ni ver diagnóstico (ni por GET)');
   ok(N.resumenVersionesApp_().instalaciones.find(x => x.id === 'iphoneA').clave === 'WEB', 'Diagnóstico distingue el iPhone');
   N.prepararClaveNueva(); let e = null; try { N.revocarClaveAnterior(); } catch (x) { e = x; }

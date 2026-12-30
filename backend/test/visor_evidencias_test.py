@@ -32,7 +32,7 @@ def png(w, h, color):
     b = io.BytesIO(); im.save(b, 'JPEG', quality=80)
     return base64.b64encode(b.getvalue()).decode()
 
-def construir_html(estados=None, eliminadas_en_telegram=()):
+def construir_html(estados=None, eliminadas_en_telegram=(), tipos=None, observacion='Prueba'):
     s = open(PAGINA, encoding='utf8').read()
     s = s.replace('<?!= JSON.stringify(t) ?>', json.dumps(TOKEN)).replace('<?!= JSON.stringify(f) ?>', '0')
     assert '<?' not in s, 'quedan scriptlets sin sustituir'
@@ -40,9 +40,9 @@ def construir_html(estados=None, eliminadas_en_telegram=()):
     fotos = {('f%d' % i): {'grande': png(w, h, colores[i]), 'mini': png(w // 10, h // 10, colores[i])} for i, (w, h) in enumerate(TAMANOS)}
     registro = {'ok': True, 'encontrado': True,
                 'registro': {'codigo': '1113-102', 'ot': '0569-2026', 'proceso': 'Acabados', 'ubicacion': 'Acabados Fundición',
-                             'observacion': 'Prueba', 'estado': 'Observado', 'fecha': '2026-11-26T13:48:36', 'inspector': 'QA',
+                             'observacion': observacion, 'estado': 'Observado', 'fecha': '2026-11-26T13:48:36', 'inspector': 'QA',
                              'subidoPor': 'QA', 'descripcion': '', 'enExcel': True},
-                'fotos': [{'id': 'f%d' % i, 'tipo': 'OBSERVACION', 'orden': i + 1, 'fecha': '2026-11-26T13:48:36',
+                'fotos': [{'id': 'f%d' % i, 'tipo': (tipos or ['OBSERVACION'] * 3)[i], 'orden': i + 1, 'fecha': '2026-11-26T13:48:36',
                            'estado': (estados or ['DISPONIBLE'] * 3)[i]} for i in range(3)]}
     simulador = """<script>
   window.__FOTOS = %s; window.__REG = %s; window.__ELIM = %s; window.__PEDIDAS = [];
@@ -288,6 +288,17 @@ def main():
         page.click('#ant'); esperar_grande(page)
         ok(page.text_content('#contador') == '2 de 3', 'P8 · La navegación sigue funcionando')
         ok(not errores, 'P8 · Sin errores de JavaScript')
+
+        # v1.9.3 · Título y bloque de texto según lo que son las fotos
+        L, O = 'LIBERACION', 'OBSERVACION'
+        for tipos, nota, titulo, bloque in [([L] * 3, '', 'EVIDENCIA DE LIBERACIÓN', None), ([L] * 3, 'Conforme', 'EVIDENCIA DE LIBERACIÓN', 'COMENTARIO'),
+                                            ([O] * 3, 'Poros', 'EVIDENCIA DE OBSERVACIÓN', 'OBSERVACIÓN'), ([O, L, L], 'Poros', 'EVIDENCIA DE LIBERACIÓN Y OBSERVACIÓN', 'OBSERVACIÓN')]:
+            pg = ctx.new_page(); pg.set_content(construir_html(tipos=tipos, observacion=nota)); esperar_grande(pg)
+            b = pg.query_selector('.obs b')
+            ok(pg.text_content('#titulo') == 'COMESA – ' + titulo and (b.text_content() if b else None) == bloque and
+               pg.text_content('#tipo') == ('LIBERACIÓN' if tipos[0] == L else 'OBSERVACIÓN'), 'v1.9.3 · Fotos %s → «%s», bloque %s' % ('+'.join(sorted(set(tipos))), titulo, bloque))
+            if tipos == [L] * 3 and nota: pg.screenshot(path='/tmp/evid_lib.png')
+            pg.close()
         ctx.close(); nav.close()
 
     print('\nRESULTADO: ' + ('todas las comprobaciones OK' if not fallos else '%d fallo(s)' % fallos))

@@ -16,6 +16,7 @@ import '../theme.dart';
 import '../widgets/estado_sync.dart';
 import 'diagnostico.dart';
 import 'notificaciones.dart';
+import '../widgets/elegir_inspector.dart';
 
 /// v1.7: sección a mostrar cuando se entra desde el menú Ajustes (null = todas las preferencias).
 enum SeccionAjustes { apariencia, horario, sistema }
@@ -148,6 +149,15 @@ class _AjustesScreenState extends State<AjustesScreen> {
                   ],
                   onChanged: (v) => _guardar(() => p.inspectorActivo = v),
                 ),
+              ),
+              ListTile(
+                leading: const Icon(Icons.person_add, color: verdeComesa),
+                title: const Text('Agregar nuevo inspector', style: TextStyle(fontWeight: FontWeight.w700)),
+                subtitle: const Text('Practicantes o personal nuevo. Queda en la lista de todos los teléfonos.'),
+                trailing: const Icon(Icons.chevron_right),
+                onTap: () async {
+                  if (await elegirInspector(context) && mounted) setState(() {});
+                },
               ),
             ]),
             _Seccion(icono: Icons.photo_camera, titulo: 'Evidencias fotográficas', ayuda: 'Fotos de liberaciones y observaciones.', children: [
