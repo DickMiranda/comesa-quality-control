@@ -20,6 +20,7 @@ import 'screens/pendientes.dart';
 import 'screens/solicitudes.dart';
 import 'state.dart';
 import 'theme.dart';
+import 'widgets/elegir_inspector.dart';
 import 'widgets/pendientes_modal.dart';
 
 final appState = AppState();
@@ -241,34 +242,23 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
         _visitadas.add(i);
       });
 
-  /// Al abrir la app: resumen de pendientes (si está activado) y, una vez por versión, las novedades.
+  /// Al abrir la app: inspector del teléfono (una vez por versión) y resumen de pendientes (si está activado).
   Future<void> _alAbrir() async {
     // v1.9.0 · Liberaciones guardadas en una sesión anterior (o confirmadas por la tarea de Android).
     unawaited(colaLiberaciones.completarConfirmadas().then((_) => colaLiberaciones.procesar(forzar: true)));
     unawaited(colaEvidencias.procesar(forzar: true)); // v1.8: fotos que quedaron pendientes de una sesión anterior
     if (colaEvidencias.pendientes > 0) unawaited(PlanificadorEvidencias.programar('al-abrir'));
+    // v1.9.3 · Al instalar y tras cada actualización: elegir el inspector de este teléfono (o agregar uno nuevo).
+    if (appState.prefs.ultimaVersionVista != kAppVersion || appState.prefs.inspectorActivo == null) {
+      final elegido = await elegirInspector(context, obligatorio: true);
+      if (elegido) {
+        appState.prefs.ultimaVersionVista = kAppVersion;
+        await appState.prefs.guardar();
+      }
+      if (!mounted) return;
+    }
     if (appState.prefs.modalPendientes) {
       await mostrarResumenPendientes(context, onVerPendientes: () => _ir(1));
-    }
-    await appState.cacheLista; // v1.5.1: «primera vez» se decide con la caché ya leída
-    if (!mounted) return;
-    if (appState.prefs.ultimaVersionVista != kAppVersion) {
-      final primera = appState.prefs.ultimaVersionVista.isEmpty && appState.data == null;
-      appState.prefs.ultimaVersionVista = kAppVersion;
-      await appState.prefs.guardar();
-      if (!mounted || primera) return;
-      await showDialog<void>(
-        context: context,
-        builder: (_) => AlertDialog(
-          icon: const Icon(Icons.new_releases, color: verdeComesa),
-          title: const Text('Novedades de COMESA QC $kAppVersion'),
-          content: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
-            for (final n in kNovedades)
-              Padding(padding: const EdgeInsets.symmetric(vertical: 3), child: Text('• $n')),
-          ]),
-          actions: [TextButton(onPressed: () => Navigator.pop(context), child: const Text('ENTENDIDO'))],
-        ),
-      );
     }
   }
 

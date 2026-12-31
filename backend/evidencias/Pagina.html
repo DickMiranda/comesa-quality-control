@@ -31,7 +31,9 @@
   dt { color: var(--suave); font-size: 13px; }
   dd { margin: 0; font-weight: 500; word-break: break-word; }
   .obs { margin: 18px 0 0; padding: 14px 16px; background: #FFF5F5; border-left: 4px solid var(--rojo); border-radius: 6px; }
+  .obs.lib { background: #F1F8F4; border-left-color: var(--verde); }
   .obs b { display: block; font-size: 12px; color: var(--rojo); letter-spacing: .6px; margin-bottom: 4px; }
+  .obs.lib b { color: var(--verde); }
   .obs span { font-size: 17px; font-weight: 600; white-space: pre-wrap; }
   .nota { margin-top: 16px; font-size: 12px; color: var(--suave); }
   .fotos { padding: 16px; display: flex; flex-direction: column; min-height: 520px; }
@@ -89,7 +91,7 @@
 </head>
 <body>
 <header>
-  <div class="marca">COMESA – EVIDENCIA DE OBSERVACIÓN<small>Control de Calidad · Consorcio Metalúrgico S.A.</small></div>
+  <div class="marca"><span id="titulo">COMESA – EVIDENCIA FOTOGRÁFICA</span><small>Control de Calidad · Consorcio Metalúrgico S.A.</small></div>
   <button onclick="cerrar()">Cerrar</button>
 </header>
 <div id="contenido">
@@ -148,6 +150,10 @@
     }
     if (!res.encontrado) { aviso('Sin evidencias fotográficas', 'Este registro no tiene fotografías registradas.'); return; }
     DATOS = res.registro; FOTOS = res.fotos || [];
+    // v1.9.3 · El título dice lo que son las fotos: liberación, observación o ambas.
+    var hayLib = FOTOS.some(function (f) { return f.tipo === 'LIBERACION'; }), hayObs = FOTOS.some(function (f) { return f.tipo !== 'LIBERACION'; });
+    $('titulo').textContent = 'COMESA – EVIDENCIA DE ' + (hayLib && hayObs ? 'LIBERACIÓN Y OBSERVACIÓN' : hayLib ? 'LIBERACIÓN' : 'OBSERVACIÓN');
+    var nota = String(DATOS.observacion || '').trim();
     var d = DATOS, estadoCls = /observ/i.test(d.estado) ? 'observado' : (/liber/i.test(d.estado) ? 'liberado' : '');
     var fecha = d.fechaLib ? d.fechaLib + (d.horaLib ? ' · ' + d.horaLib : '') : (d.fecha || '').replace('T', ' · ').slice(0, 18);
     $('contenido').innerHTML =
@@ -164,7 +170,8 @@
           (d.subidoPor ? '<dt>Fotos subidas por</dt><dd>' + esc(d.subidoPor) + '</dd>' : '') +
           '<dt>Fotografías</dt><dd>' + FOTOS.length + '</dd>' +
         '</dl>' +
-        '<div class="obs"><b>OBSERVACIÓN</b><span>' + esc(d.observacion || '(sin descripción)') + '</span></div>' +
+        (hayObs ? '<div class="obs"><b>OBSERVACIÓN</b><span>' + esc(nota || '(sin descripción)') + '</span></div>'
+          : nota ? '<div class="obs lib"><b>COMENTARIO</b><span>' + esc(nota) + '</span></div>' : '') +
         (d.enExcel ? '' : '<div class="nota">El registro ya no aparece en el Excel PCP; se muestran los datos guardados con las fotografías.</div>') +
       '</section>' +
       '<section class="panel fotos">' +

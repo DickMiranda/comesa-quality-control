@@ -38,6 +38,11 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      # Versión fija: con el Python nuevo de ubuntu-latest, playwright 1.49.1 (greenlet) no se puede instalar.
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
       # v1.8.4 · Pruebas reales del visor (zoom, desplazamiento, navegación) en Chrome ANTES de publicar.
       # Si alguna falla, el flujo se detiene y no se despliega nada.
       - name: Pruebas del visor de fotografías (Chrome, sin conexión a producción)

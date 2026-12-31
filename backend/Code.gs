@@ -16,7 +16,7 @@
  */
 
 var QC = {
-  VERSION: '1.9.2',
+  VERSION: '1.9.3',
   TZ: 'America/Lima',
   TOPIC: 'nuevas_solicitudes',
   CANAL_ANDROID: 'nuevas_solicitudes',
@@ -181,6 +181,7 @@ function doPost(e) {
         catch (el) { invalidarRapida_(); throw el; }      // pudo quedar una escritura parcial: la próxima apertura lee el Excel
         finally { invalidarCompartida_(); }
       case 'setInspectores': return apiSetInspectores_(body);
+      case 'agregarInspector': return apiAgregarInspector_(body);
       default: throw qcErr_('ACCION_DESCONOCIDA', 'Acción no soportada: ' + body.action);
     }
   });
@@ -1440,11 +1441,34 @@ function publicConfig_(cfg) {
   };
 }
 
+/**
+ * v1.9.3 · Agrega UN inspector (p. ej. un practicante) sin reemplazar la lista: dos teléfonos pueden agregar a la vez.
+ * Si ya existe (sin distinguir tildes, mayúsculas ni espacios) devuelve el nombre registrado y no duplica.
+ */
+function apiAgregarInspector_(b) {
+  var nombre = String(b.nombre == null ? '' : b.nombre).replace(/\s+/g, ' ').trim();
+  if (nombre.length < 3 || nombre.length > 60 || !/^[A-Za-zÀ-ÖØ-öø-ÿ][A-Za-zÀ-ÖØ-öø-ÿ .'’-]*$/.test(nombre))
+    throw qcErr_('NOMBRE_INVALIDO', 'Escriba nombre y apellido, solo con letras (3 a 60).');
+  return withLock_(function () {
+    delete __memo.cfg;
+    var lista = splitList_(getConfig_().INSPECTORES), ya = lista.filter(function (n) { return norm_(n) === norm_(nombre); })[0];
+    if (ya) return { ok: true, nombre: ya, yaExistia: true, inspectores: lista };
+    if (lista.length >= 60) throw qcErr_('LISTA_INVALIDA', 'La lista ya tiene 60 inspectores.');
+    lista.push(nombre);
+    var sh = auxSheet_('CONFIG'), keys = sh.getRange(2, 1, Math.max(1, sh.getLastRow() - 1), 1).getValues(), hecho = false;
+    for (var i = 0; i < keys.length && !hecho; i++) if (keys[i][0] === 'INSPECTORES') { sh.getRange(i + 2, 2).setValue(lista.join(';')); hecho = true; }
+    if (!hecho) throw qcErr_('CONFIG_INCOMPLETA', 'No se encontró la lista de inspectores en la configuración.');
+    delete __memo.cfg; invalidarCompartida_(); invalidarRapida_();
+    logAux_('CONFIG', 'Inspector agregado: ' + nombre);
+    return { ok: true, nombre: nombre, inspectores: lista };
+  });
+}
+
 function apiSetInspectores_(b) {
   var list = (b.inspectores || []).map(function (s) { return String(s).replace(/[;\n]/g, ' ').trim(); })
     .filter(function (s) { return s.length >= 3 && s.length <= 60; });
   var uniq = list.filter(function (s, i) { return list.indexOf(s) === i; });
-  if (uniq.length < 1 || uniq.length > 20) throw qcErr_('LISTA_INVALIDA', 'La lista debe tener entre 1 y 20 nombres.');
+  if (uniq.length < 1 || uniq.length > 60) throw qcErr_('LISTA_INVALIDA', 'La lista debe tener entre 1 y 60 nombres.');
   return withLock_(function () {
     var sh = auxSheet_('CONFIG');
     var keys = sh.getRange(2, 1, Math.max(1, sh.getLastRow() - 1), 1).getValues();
@@ -2846,9 +2870,9 @@ function enlacesRegistro_(url, recId) {
   todas.forEach(function (f, i) { if (fotoEnlazable_(f)) { hubo = true; if (f.ESTADO === 'DISPONIBLE' || !f.ESTADO) pos.push(i + 1); } });
   if (!token || !hubo) return null;
   var urls = [];
-  if (pos.length === 1 && pos[0] === 1) urls.push(enlaceRegistro_(url, token));   // una sola foto enlazada y es la 1.ª: enlace simple
-  else pos.forEach(function (k) { urls.push(enlaceRegistro_(url, token, k)); });
-  return { token: token, urls: urls, nums: pos,
+  // v1.9.3 · UN solo «📷 Foto» por registro, tenga las fotos que tenga: la página muestra todas. Abre la 1.ª disponible.
+  if (pos.length) urls.push(enlaceRegistro_(url, token, pos[0] === 1 ? 0 : pos[0]));
+  return { token: token, urls: urls, nums: urls.length ? [1] : [],
     obs: todas.some(function (f) { return f.TIPO === 'OBSERVACION'; }), lib: todas.some(function (f) { return f.TIPO === 'LIBERACION' && fotoEnlazable_(f); }) };
 }
 var TOKEN_ENLACE_RE = /^[0-9a-f]{64}$/;

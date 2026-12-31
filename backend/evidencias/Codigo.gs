@@ -20,7 +20,7 @@ function doGet(e) {
   var f = parseInt(String((e && e.parameter && e.parameter.f) || ''), 10);   // «📷 Foto 2» abre la 2.ª fotografía
   tpl.f = f >= 1 && f <= 200 ? f : 0;
   return tpl.evaluate()
-    .setTitle('COMESA – EVIDENCIA DE OBSERVACIÓN')
+    .setTitle('COMESA – EVIDENCIA FOTOGRÁFICA')   // v1.9.3: el tipo (liberación u observación) lo pone la página
     .addMetaTag('viewport', 'width=device-width, initial-scale=1');   // v1.8.3: HtmlService solo admite ciertas metaetiquetas
                                                                       // («referrer» lanza excepción); va dentro de Pagina.html
 }

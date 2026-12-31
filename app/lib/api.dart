@@ -321,6 +321,13 @@ class ApiClient {
     return base64Decode('${j['b64']}');
   }
 
+  /// v1.9.3 · Agrega un inspector a la lista del equipo. Devuelve el nombre registrado (el existente si ya estaba) y la lista.
+  Future<(String, List<String>)> agregarInspector(String nombre) async {
+    final j = await _post({'action': 'agregarInspector', 'nombre': nombre});
+    _check(j);
+    return ('${j['nombre']}', (j['inspectores'] as List).map((e) => '$e').toList());
+  }
+
   Future<List<String>> setInspectores(List<String> nombres) async {
     final j = await _post({'action': 'setInspectores', 'inspectores': nombres});
     _check(j);
